@@ -342,7 +342,7 @@ func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "migration.imported", job.SourcePanel+":"+job.TargetDomain, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "migration."+job.Status, job.SourcePanel+":"+job.TargetDomain, r.RemoteAddr, "")
 	writeJSON(w, http.StatusCreated, map[string]any{"migration": job})
 }
 

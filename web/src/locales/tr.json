@@ -372,6 +372,8 @@
     "wpPushed": "Staging değişiklikleri canlı siteye aktarıldı.",
     "gitCreated": "Git Auto-Deploy webhook bağlantısı oluşturuldu.",
     "gitDeployed": "Git dağıtımı tamamlandı.",
+    "migPending": "Dosyalar aktarıldı. SQL içe aktarımı bekleniyor.",
+    "migSimulation": "Simülasyon tamamlandı. Canlı aktarım yapılmadı.",
     "migDone": "Göç arşivi başarıyla içe aktarıldı.",
     "secFixed": "Güvenlik sıkılaştırması uygulandı.",
     "alertAdded": "Bildirim kanalı eklendi.",

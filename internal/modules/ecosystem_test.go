@@ -148,12 +148,13 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 	f1, _ := zw.Create("public_html/index.php")
 	_, _ = f1.Write([]byte("<?php echo 'hello';"))
 	f2, _ := zw.Create("mysql/site.sql")
+	t.Setenv("TULPAR_MYSQL_ADMIN_HOST", "")
 	bigSQL := bytes.Repeat([]byte("INSERT INTO t VALUES (1);\n"), 1330885) // ~34.6 MiB > old 32 MiB bug!
 	_, _ = f2.Write(bigSQL)
 	_ = zw.Close()
 
 	mig, err := svc.RunMigrationImport(ctx, admin.ID, "cpanel", "cpmove-demo.zip", "migrated.test", zbuf.Bytes())
-	if err != nil || mig.FilesCount != 2 || mig.DBsCount != 1 || mig.Status != "completed" {
+	if err != nil || mig.FilesCount != 2 || mig.DBsCount != 1 || mig.Status != "pending_import" {
 		t.Fatalf("migration import: %v %+v", err, mig)
 	}
 	extractedSQL := filepath.Join(tmp, "sites", "migrated_test", "mysql", "site.sql")

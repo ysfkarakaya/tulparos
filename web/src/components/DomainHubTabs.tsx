@@ -82,6 +82,7 @@ interface MailboxItem {
 }
 
 interface DBItem {
+  domain_id?: string;
   id: string;
   engine: 'mariadb' | 'postgresql' | 'valkey';
   db_name: string;
@@ -411,7 +412,7 @@ export function DomainHubTabs({
       setCrons(domCrons);
       setDnsRecords(dRecs);
       setMailboxes(mbs);
-      setDatabases(dbs);
+      setDatabases(dbs.filter((db) => db.domain_id === domain.id));
       setBackups(domBks);
       setSftpUsers(domSftp);
       setTunnels(domTuns);
@@ -2338,7 +2339,7 @@ export function DomainHubTabs({
             void runAction('add-db', async () => {
               await api('/api/v1/databases', {
                 method: 'POST',
-                body: JSON.stringify({ engine: dbEngine, db_name: dbName, db_user: dbUser, password: dbPass, remote_access: dbRemote }),
+                body: JSON.stringify({ domain_id: domain.id, engine: dbEngine, db_name: dbName, db_user: dbUser, password: dbPass, remote_access: dbRemote }),
               });
               setDbModal(false);
               onToast(t('modules.dbCreated'));
