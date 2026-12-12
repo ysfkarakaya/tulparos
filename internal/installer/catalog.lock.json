@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "description": "Pinned third-party portable service versions & SHA-256 supply-chain lock (plan.md §11.5 #6)",
+  "services": {
+    "caddy": {
+      "version": "2.9.1",
+      "license": "Apache-2.0",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_windows_amd64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_amd64.tar.gz",
+          "sha256": "pending-release-pin"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_arm64.tar.gz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "coredns": {
+      "version": "1.12.0",
+      "license": "Apache-2.0",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_windows_amd64.tgz",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_linux_amd64.tgz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "restic": {
+      "version": "0.17.3",
+      "license": "BSD-2-Clause",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_windows_amd64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_linux_amd64.bz2",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "sftpgo": {
+      "version": "2.6.6",
+      "license": "AGPL-3.0-isolated-binary",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_windows_x86_64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_linux_x86_64.tar.xz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    }
+  }
+}

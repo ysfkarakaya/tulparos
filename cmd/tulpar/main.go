@@ -1,0 +1,485 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/tulparos/tulparos/internal/api"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/installer"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/web"
+)
+
+func main() {
+	rootCmd := &cobra.Command{
+		Use:   "tulpar",
+		Short: "TulparOS — Lightweight, zero-trace, plugin-first hosting control panel for Windows & Linux",
+	}
+
+	rootCmd.AddCommand(newServeCmd())
+	rootCmd.AddCommand(newSafeModeCmd())
+	rootCmd.AddCommand(newInstallCmd())
+	rootCmd.AddCommand(newUninstallCmd())
+	rootCmd.AddCommand(newStatusCmd())
+	rootCmd.AddCommand(newUpdateCmd())
+	rootCmd.AddCommand(newDoctorCmd())
+	rootCmd.AddCommand(newAuthCmd())
+	rootCmd.AddCommand(newFirewallCmd())
+	rootCmd.AddCommand(newVersionCmd())
+
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print TulparOS version and build info",
+		Run: func(_ *cobra.Command, _ []string) {
+			fmt.Printf("TulparOS %s (%s/%s, commit=%s, built=%s)\n",
+				version.Version, runtime.GOOS, runtime.GOARCH, version.Commit, version.BuildDate)
+		},
+	}
+}
+
+func runServer(ctx context.Context, cfg config.Config, safeMode bool) error {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+
+	store, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("init database: %w", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	vault, err := secrets.OpenOrCreate(cfg.MasterKeyPath())
+	if err != nil {
+		return fmt.Errorf("init secrets vault: %w", err)
+	}
+
+	var adapter osadapter.OSAdapter
+	if cfg.Sandbox {
+		adapter = osadapter.NewSandbox()
+	} else {
+		adapter = osadapter.NewNative()
+	}
+
+	uiFS, err := web.DistFS()
+	if err != nil {
+		logger.Warn("embedded UI dist not available", "error", err)
+	}
+
+	collector := metrics.NewCollector(adapter, 36, 2*time.Second)
+	collector.Start(ctx)
+
+	handler := api.NewServer(cfg, store, vault, adapter, collector, uiFS, logger)
+	httpSrv := &http.Server{
+		Addr:              cfg.Addr(),
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("TulparOS server listening",
+			"url", fmt.Sprintf("http://%s", cfg.Addr()),
+			"mode", adapter.Mode(),
+			"dev", cfg.Dev,
+			"sandbox", cfg.Sandbox,
+			"safe_mode", safeMode,
+			"data_dir", cfg.DataDir,
+		)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		logger.Info("shutting down TulparOS gracefully...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return httpSrv.Shutdown(shutdownCtx)
+	case err := <-errCh:
+		return err
+	}
+}
+
+func newServeCmd() *cobra.Command {
+	cfg := config.DefaultConfig()
+
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Start the TulparOS control panel server",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			handled, err := runMaybeAsService("TulparOS-Core", func(ctx context.Context) error {
+				return runServer(ctx, cfg, false)
+			})
+			if handled {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runServer(ctx, cfg, false)
+		},
+	}
+
+	cmd.Flags().StringVar(&cfg.Host, "host", cfg.Host, "Listen host")
+	cmd.Flags().IntVar(&cfg.Port, "port", cfg.Port, "Listen port")
+	cmd.Flags().BoolVar(&cfg.Dev, "dev", false, "Enable development mode (CORS + Vite proxy)")
+	cmd.Flags().BoolVar(&cfg.Sandbox, "sandbox", false, "Run with in-memory SandboxOSAdapter (zero host changes)")
+	cmd.Flags().StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Directory for tulpar.db and master.key")
+	cmd.Flags().StringVar(&cfg.ViteURL, "vite-url", "", "Optional Vite dev server URL (e.g. http://localhost:5173)")
+	return cmd
+}
+
+func newSafeModeCmd() *cobra.Command {
+	cfg := config.DefaultConfig()
+	cmd := &cobra.Command{
+		Use:   "safe-mode",
+		Short: "Emergency boot with all third-party plugins disabled (plan.md §11.1)",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			fmt.Println("[SAFE MODE] Starting TulparOS with all 3rd-party plugins disabled...")
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runServer(ctx, cfg, true)
+		},
+	}
+	cmd.Flags().StringVar(&cfg.Host, "host", cfg.Host, "Listen host")
+	cmd.Flags().IntVar(&cfg.Port, "port", cfg.Port, "Listen port")
+	cmd.Flags().BoolVar(&cfg.Sandbox, "sandbox", false, "Run in sandbox mode")
+	cmd.Flags().StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Data directory")
+	return cmd
+}
+
+func newInstallCmd() *cobra.Command {
+	var (
+		rootDir     string
+		port        int
+		sandbox     bool
+		noService   bool
+		noFirewall  bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "install",
+		Short: "Install TulparOS into a single encapsulated directory and record install-manifest.json",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			var adapter osadapter.OSAdapter
+			if sandbox {
+				adapter = osadapter.NewSandbox()
+			} else {
+				adapter = osadapter.NewNative()
+			}
+
+			if !sandbox && !noService && !adapter.IsElevated() {
+				return errors.New("administrator/root privileges required for OS service registration (or pass --sandbox / --no-service)")
+			}
+
+			mgr := installer.NewManager(adapter)
+			manifest, err := mgr.Install(context.Background(), installer.InstallOptions{
+				RootDir:         rootDir,
+				PanelPort:       port,
+				RegisterService: !noService,
+				AddFirewall:     !noFirewall,
+			})
+			if err != nil {
+				return err
+			}
+
+			fmt.Printf("TulparOS installed successfully!\n")
+			fmt.Printf("  Mode      : %s\n", adapter.Mode())
+			fmt.Printf("  Root Dir  : %s\n", manifest.RootDir)
+			fmt.Printf("  Manifest  : %s\n", installer.ManifestPath(manifest.RootDir))
+			fmt.Printf("  Panel URL : http://127.0.0.1:%d\n", manifest.PanelPort)
+			fmt.Printf("  Services  : %v\n", manifest.Services)
+			fmt.Printf("  Firewall  : %v\n", manifest.FirewallRules)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory (default: C:\\TulparOS or /opt/tulparos)")
+	cmd.Flags().IntVar(&port, "port", 8443, "Control panel listen port")
+	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter (zero host changes)")
+	cmd.Flags().BoolVar(&noService, "no-service", false, "Skip OS service registration")
+	cmd.Flags().BoolVar(&noFirewall, "no-firewall", false, "Skip OS firewall rule registration")
+	return cmd
+}
+
+func newUninstallCmd() *cobra.Command {
+	var (
+		rootDir   string
+		yes       bool
+		keepData  bool
+		backupDir string
+		sandbox   bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Zero-Trace uninstall using install-manifest.json in strict reverse order",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if !yes {
+				return errors.New("confirmation required: pass --yes to execute Zero-Trace uninstall")
+			}
+
+			var adapter osadapter.OSAdapter
+			if sandbox {
+				adapter = osadapter.NewSandbox()
+			} else {
+				adapter = osadapter.NewNative()
+			}
+
+			mgr := installer.NewManager(adapter)
+			report, err := mgr.Uninstall(context.Background(), installer.UninstallOptions{
+				RootDir:   rootDir,
+				KeepData:  keepData,
+				BackupDir: backupDir,
+			})
+			if err != nil {
+				return err
+			}
+
+			fmt.Println("TulparOS Zero-Trace Uninstall Report:")
+			fmt.Printf("  Root Dir         : %s\n", report.RootDir)
+			fmt.Printf("  Services Removed : %v\n", report.ServicesRemoved)
+			fmt.Printf("  Firewall Removed : %v\n", report.FirewallRemoved)
+			fmt.Printf("  Users Removed    : %v\n", report.UsersRemoved)
+			if report.BackupSavedTo != "" {
+				fmt.Printf("  Data Preserved   : %s\n", report.BackupSavedTo)
+			}
+			fmt.Printf("  Root Removed     : %v (deferred=%v)\n", report.RootDirRemoved, report.DeferredSelfClean)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm removal without interactive prompt")
+	cmd.Flags().BoolVar(&keepData, "keep-data", false, "Preserve sites/ and data/backups/ before removing root")
+	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "Custom directory for --keep-data backup")
+	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter")
+	return cmd
+}
+
+func newStatusCmd() *cobra.Command {
+	var rootDir string
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show TulparOS installation manifest and service status",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			adapter := osadapter.NewNative()
+			if rootDir == "" {
+				rootDir = adapter.DefaultRootDir()
+			}
+			manifest, err := installer.LoadManifest(rootDir)
+			if err != nil {
+				fmt.Printf("TulparOS is not installed at %s (%v)\n", rootDir, err)
+				return nil
+			}
+			fmt.Printf("TulparOS Installation Status\n")
+			fmt.Printf("  Version   : %s\n", manifest.TulparVersion)
+			fmt.Printf("  Installed : %s\n", manifest.InstalledAt)
+			fmt.Printf("  Root Dir  : %s\n", manifest.RootDir)
+			fmt.Printf("  Port      : %d\n", manifest.PanelPort)
+			fmt.Printf("  Services  : %v\n", manifest.Services)
+			fmt.Printf("  Firewall  : %v\n", manifest.FirewallRules)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory")
+	return cmd
+}
+
+func newUpdateCmd() *cobra.Command {
+	var (
+		rootDir   string
+		binary    string
+		sha256Hex string
+		healthURL string
+	)
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Atomic SHA-256 verified update with automatic DB backup and rollback",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			mgr := installer.NewManager(osadapter.NewNative())
+			return mgr.Update(context.Background(), installer.UpdateOptions{
+				RootDir:         rootDir,
+				CandidateBinary: binary,
+				ExpectedSHA256:  sha256Hex,
+				HealthCheckURL:  healthURL,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory")
+	cmd.Flags().StringVar(&binary, "binary", "", "Path to verified candidate binary")
+	cmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected 64-char SHA-256 hex digest")
+	cmd.Flags().StringVar(&healthURL, "health-url", "", "Optional health URL to verify before committing update")
+	return cmd
+}
+
+func newAuthCmd() *cobra.Command {
+	var dataDir string
+	authCmd := &cobra.Command{
+		Use:   "auth",
+		Short: "Offline emergency authentication recovery commands",
+	}
+	resetCmd := &cobra.Command{
+		Use:   "reset-admin",
+		Short: "Mark admin credentials & 2FA for emergency reset on next panel boot (plan.md §11.1)",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			store, err := db.Open(filepath.Join(dataDir, "tulpar.db"))
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+
+			_, err = store.Writer.Exec(
+				`INSERT INTO settings (key, value, encrypted) VALUES ('auth.emergency_reset', 'pending', 0)
+				 ON CONFLICT(key) DO UPDATE SET value = 'pending', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
+			)
+			if err != nil {
+				return err
+			}
+			_, _ = store.Writer.Exec(
+				`INSERT INTO audit_logs (actor, action, target, ip_address) VALUES ('local-cli', 'auth.reset_admin', 'admin', '127.0.0.1')`,
+			)
+			fmt.Println("Emergency admin password & 2FA reset armed in tulpar.db.")
+			return nil
+		},
+	}
+	resetCmd.Flags().StringVar(&dataDir, "data-dir", ".dev-data", "TulparOS data directory")
+	authCmd.AddCommand(resetCmd)
+	return authCmd
+}
+
+func newFirewallCmd() *cobra.Command {
+	fwCmd := &cobra.Command{
+		Use:   "firewall",
+		Short: "Emergency firewall recovery commands",
+	}
+	unbanCmd := &cobra.Command{
+		Use:   "unban <ip>",
+		Short: "Immediately remove a TulparOS ban rule for the given IP (plan.md §11.1)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ip := args[0]
+			if net.ParseIP(ip) == nil {
+				return fmt.Errorf("invalid IP address: %s", ip)
+			}
+			adapter := osadapter.NewNative()
+			if err := adapter.UnbanIP(context.Background(), ip); err != nil {
+				return err
+			}
+			fmt.Printf("Unbanned IP %s via %s adapter.\n", ip, adapter.Mode())
+			return nil
+		},
+	}
+	fwCmd.AddCommand(unbanCmd)
+	return fwCmd
+}
+
+func newDoctorCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Inspect host environment, privileges, resources, and port conflicts (read-only)",
+		Run: func(_ *cobra.Command, _ []string) {
+			ctx := context.Background()
+			adapter := osadapter.NewNative()
+			m, _ := adapter.CollectMetrics(ctx)
+
+			portList := []struct {
+				Port int
+				Role string
+			}{
+				{80, "HTTP (Web)"},
+				{443, "HTTPS (Web/SSL)"},
+				{53, "DNS"},
+				{25, "SMTP (Mail)"},
+				{3306, "MariaDB/MySQL"},
+				{8443, "TulparOS Panel (Prod)"},
+				{9090, "TulparOS Sandbox (Dev)"},
+			}
+
+			checks := make([]osadapter.DoctorPortCheck, 0, len(portList))
+			for _, p := range portList {
+				ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p.Port))
+				if err != nil {
+					hint := adapter.DiagnosePortConflict(ctx, p.Port)
+					if hint == "" {
+						hint = err.Error()
+					}
+					checks = append(checks, osadapter.DoctorPortCheck{
+						Port: p.Port, Role: p.Role, Available: false, Hint: hint,
+					})
+				} else {
+					_ = ln.Close()
+					hint := ""
+					if p.Port == 53 {
+						hint = adapter.DiagnosePortConflict(ctx, p.Port)
+					}
+					checks = append(checks, osadapter.DoctorPortCheck{
+						Port: p.Port, Role: p.Role, Available: true, Hint: hint,
+					})
+				}
+			}
+
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(map[string]any{
+					"version":  version.Version,
+					"elevated": adapter.IsElevated(),
+					"metrics":  m,
+					"ports":    checks,
+				})
+				return
+			}
+
+			fmt.Printf("TulparOS Doctor — Pre-Flight Check (%s/%s)\n", m.OS, m.Arch)
+			fmt.Printf("  Host     : %s (%s)\n", m.Hostname, m.Platform)
+			fmt.Printf("  Local IP : %s | Elevated: %v\n", m.LocalIP, adapter.IsElevated())
+			fmt.Printf("  CPU      : %d cores (%.1f%% used)\n", m.CPUCores, m.CPUPercent)
+			fmt.Printf("  Memory   : %.2f GB / %.2f GB (%.1f%% used)\n",
+				float64(m.MemUsedBytes)/(1<<30), float64(m.MemTotalBytes)/(1<<30), m.MemPercent)
+			fmt.Printf("  Disk     : %.2f GB / %.2f GB (%.1f%% used)\n",
+				float64(m.DiskUsedBytes)/(1<<30), float64(m.DiskTotalBytes)/(1<<30), m.DiskPercent)
+
+			fmt.Println("\nPort Availability:")
+			for _, c := range checks {
+				if c.Available {
+					if c.Hint != "" {
+						fmt.Printf("  [FREE]   :%-5d  %-24s (note: %s)\n", c.Port, c.Role, c.Hint)
+					} else {
+						fmt.Printf("  [FREE]   :%-5d  %s\n", c.Port, c.Role)
+					}
+				} else {
+					fmt.Printf("  [IN USE] :%-5d  %-24s (%s)\n", c.Port, c.Role, c.Hint)
+				}
+			}
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Output report as JSON")
+	return cmd
+}

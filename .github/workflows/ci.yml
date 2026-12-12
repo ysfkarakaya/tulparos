@@ -1,0 +1,110 @@
+name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-test-and-zero-trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install & Build Frontend
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Run Go Unit Tests
+        run: go test -v ./...
+
+      - name: Build TulparOS Binary
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            go build -o bin/tulpar.exe ./cmd/tulpar
+          else
+            go build -o bin/tulpar ./cmd/tulpar
+          fi
+
+      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./bin/tulpar version
+          ./bin/tulpar doctor
+
+          sudo ./bin/tulpar install --root /opt/tulparos --port 18443
+          sudo ./bin/tulpar status --root /opt/tulparos
+
+          sleep 2
+          curl -fsS http://127.0.0.1:18443/api/v1/health | grep '"product":"TulparOS"'
+
+          sudo ./bin/tulpar uninstall --root /opt/tulparos --yes
+
+          # Zero-Trace Verification: fail build if ANY artifact remains
+          if [ -d /opt/tulparos ]; then
+            echo "ZERO-TRACE FAIL: /opt/tulparos still exists!"
+            exit 1
+          fi
+          if [ -f /etc/systemd/system/TulparOS-Core.service ]; then
+            echo "ZERO-TRACE FAIL: TulparOS-Core.service unit still exists!"
+            exit 1
+          fi
+          echo "Linux Zero-Trace E2E PASSED!"
+
+      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\bin\tulpar.exe version
+          .\bin\tulpar.exe doctor
+
+          .\bin\tulpar.exe install --root C:\TulparOS-CI --port 18443
+          .\bin\tulpar.exe status --root C:\TulparOS-CI
+
+          Start-Sleep -Seconds 3
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:18443/api/v1/health" -TimeoutSec 10
+          if ($health.product -ne "TulparOS") {
+            throw "Health check failed: $($health | ConvertTo-Json)"
+          }
+
+          .\bin\tulpar.exe uninstall --root C:\TulparOS-CI --yes
+          Start-Sleep -Seconds 2
+
+          # Zero-Trace Verification: fail build if ANY service, firewall rule, or folder remains
+          if (Test-Path C:\TulparOS-CI) {
+            throw "ZERO-TRACE FAIL: C:\TulparOS-CI still exists!"
+          }
+          $svc = Get-Service -Name "TulparOS-Core" -ErrorAction SilentlyContinue
+          if ($svc) {
+            throw "ZERO-TRACE FAIL: Windows service TulparOS-Core still exists!"
+          }
+          $fw = netsh advfirewall firewall show rule name="TulparOS-Panel-18443" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "ZERO-TRACE FAIL: Firewall rule TulparOS-Panel-18443 still exists!"
+          }
+          Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
