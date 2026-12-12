@@ -1,7 +1,6 @@
 package modules
 
 import (
-	"archive/zip"
 	"context"
 
 	"database/sql"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/filemgr"
 )
 
 // --- 1. 1-Click Backup Restore & Retention Policies ---
@@ -51,18 +49,9 @@ type RestoreResult struct {
 
 // RestoreBackup safely verifies and restores a local ZIP or remote Restic backup archive into domain.DocumentRoot.
 func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, backupID string, targetDomain *core.Domain) (*RestoreResult, error) {
-	var archivePath, engine, target, snapshot, domName, scope string
-	var domID sql.NullString
-	err := h.store.Reader.QueryRowContext(ctx, `
-		SELECT archive_path, engine, target, snapshot_id, domain_name, scope, domain_id
-		FROM backups WHERE id = ?
-	`, backupID).Scan(&archivePath, &engine, &target, &snapshot, &domName, &scope, &domID)
-	if err != nil {
-		return nil, errors.New("backup record not found")
-	}
-	if !domID.Valid || domID.String == "" {
-		return nil, errors.New("panel archives cannot be restored into a single domain")
-	}
+	return h.RestoreSelection(ctx, actor, backupID, targetDomain, RestoreOptions{})
+}
+func (h *HostingService) RestoreSelection(ctx context.Context, actor *core.User, backupID string, targetDomain *core.Domain, opts RestoreOptions) (*RestoreResult, error) {
 	if targetDomain == nil {
 		return nil, errors.New("a target domain is required for 1-click restore")
 	}
@@ -73,38 +62,19 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 		return nil, e
 	}
 
-	zipToOpen := archivePath
-	tempCleanup := ""
-	if engine == "restic" {
-		repo := backupRepository(target)
-		if repo == "" || snapshot == "" {
-			return fail(errors.New("restic repository or snapshot ID missing"))
-		}
-		tmpFile, tErr := os.CreateTemp("", "tulpar-restore-*.zip")
-		if tErr != nil {
-			return fail(tErr)
-		}
-		tmpPath := tmpFile.Name()
-		cmd := resticCommand(ctx, repo, "dump", snapshot, "/backup.zip")
-		cmd.Stdout = tmpFile
-		runErr := cmd.Run()
-		_ = tmpFile.Close()
-		if runErr != nil {
-			_ = os.Remove(tmpPath)
-			return fail(fmt.Errorf("restic dump failed: %w", runErr))
-		}
-		zipToOpen = tmpPath
-		tempCleanup = tmpPath
-		defer func() { _ = os.Remove(tempCleanup) }()
+	zr, closeArchive, err := h.openSiteArchive(ctx, backupID)
+	if err != nil {
+		return fail(err)
 	}
-
-	if _, vErr := verifyZipArchive(zipToOpen); vErr != nil {
-		return fail(fmt.Errorf("cannot restore corrupt backup archive: %w", vErr))
+	defer closeArchive()
+	selected, hasFiles, err := selectEntries(zr.File, opts)
+	if err != nil {
+		return fail(err)
 	}
-
+	var root *os.Root
 	h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 35, "Creating pre-restore safety snapshot")
 	safetyPath := ""
-	if scope != "database" {
+	if hasFiles {
 		entries, readErr := os.ReadDir(targetDomain.DocumentRoot)
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return fail(fmt.Errorf("cannot inspect restore destination: %w", readErr))
@@ -117,87 +87,54 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 			}
 			safetyPath = safety.ArchivePath
 		}
+		if err := os.MkdirAll(targetDomain.DocumentRoot, 0750); err != nil {
+			return fail(err)
+		}
+		root, err = os.OpenRoot(targetDomain.DocumentRoot)
+		if err != nil {
+			return fail(err)
+		}
+		defer root.Close()
 	}
-
-	zr, err := zip.OpenReader(zipToOpen)
-	if err != nil {
-		return fail(err)
-	}
-	defer func() { _ = zr.Close() }()
-
-	if err := os.MkdirAll(targetDomain.DocumentRoot, 0o750); err != nil {
-		return fail(err)
-	}
-
 	h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 65, "Restoring site files & SQL dumps")
 	restoredFiles := 0
 	importedSQL := []string{}
 	pendingSQL := []string{}
 
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
+	for _, f := range selected {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
 		}
-		name := filepath.ToSlash(strings.TrimLeft(f.Name, "/"))
-		if strings.HasPrefix(name, "files/") {
-			rel := strings.TrimPrefix(name, "files/")
-			if rel == "" {
-				continue
-			}
-			dest, jErr := filemgr.SafeJoin(targetDomain.DocumentRoot, rel)
-			if jErr != nil {
-				return fail(fmt.Errorf("zip-slip blocked during restore: %s", f.Name))
-			}
-			if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		if strings.HasPrefix(f.Name, "files/") {
+			if err := restoreFile(root, f); err != nil {
 				return fail(err)
 			}
-			rc, oErr := f.Open()
-			if oErr != nil {
-				return fail(oErr)
-			}
-			out, cErr := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
-			if cErr != nil {
-				_ = rc.Close()
-				return fail(cErr)
-			}
-			_, cpErr := io.Copy(out, rc)
-			if closeErr := out.Close(); cpErr == nil {
-				cpErr = closeErr
-			}
-			_ = rc.Close()
-			if cpErr != nil {
-				return fail(cpErr)
-			}
 			restoredFiles++
-		} else if strings.HasPrefix(name, "databases/") && strings.HasSuffix(strings.ToLower(name), ".sql") {
-			sqlBase := filepath.Base(name)
-			tmpSQL, tErr := os.CreateTemp("", "tulpar-sql-*.sql")
-			if tErr != nil {
-				pendingSQL = append(pendingSQL, sqlBase)
-				continue
-			}
-			rc, oErr := f.Open()
-			if oErr == nil {
-				_, _ = io.Copy(tmpSQL, rc)
-				_ = rc.Close()
-			}
-			_ = tmpSQL.Close()
-			importedDB, _, _ := h.tryImportMigrationSQL(ctx, actor.ID, targetDomain.Name, tmpSQL.Name())
-			if importedDB != "" {
-				importedSQL = append(importedSQL, importedDB)
-			} else {
-				// Save SQL copy inside _restored_sql folder so operator has immediate access
-				sqlSaveDir := filepath.Join(targetDomain.DocumentRoot, "_restored_sql")
-				_ = os.MkdirAll(sqlSaveDir, 0o750)
-				if b, rErr := os.ReadFile(tmpSQL.Name()); rErr == nil {
-					_ = os.WriteFile(filepath.Join(sqlSaveDir, sqlBase), b, 0o640)
-				}
-				pendingSQL = append(pendingSQL, sqlBase)
-			}
+			continue
+		}
+		sqlBase := filepath.Base(f.Name)
+		tmpSQL, tErr := os.CreateTemp("", "tulpar-sql-*.sql")
+		if tErr != nil {
+			return fail(tErr)
+		}
+		rc, oErr := f.Open()
+		if oErr == nil {
+			_, oErr = io.Copy(tmpSQL, rc)
+			_ = rc.Close()
+		}
+		if err = errors.Join(oErr, tmpSQL.Close()); err != nil {
 			_ = os.Remove(tmpSQL.Name())
+			return fail(err)
+		}
+		importedDB, _, _ := h.tryImportMigrationSQL(ctx, actor.ID, targetDomain.Name, tmpSQL.Name())
+		_ = os.Remove(tmpSQL.Name())
+		if importedDB != "" {
+			importedSQL = append(importedSQL, importedDB)
+		} else {
+			// The original verified dump remains in the archive, outside the web root.
+			pendingSQL = append(pendingSQL, sqlBase)
 		}
 	}
-
 	status := "completed"
 	if restoredFiles == 0 && len(importedSQL) == 0 && len(pendingSQL) == 0 {
 		return fail(errors.New("archive has no restorable domain files or SQL dumps"))
@@ -214,11 +151,15 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 		SafetySnapshot: safetyPath,
 		Status:         status,
 	}
-	h.FinishJob(ctx, jobID, JobStatusCompleted, fmt.Sprintf("Restored %d files into %s", restoredFiles, targetDomain.Name), map[string]any{
+	jobStatus, level, title := JobStatusCompleted, "ok", "Yedek Geri Yüklendi: "
+	if len(pendingSQL) > 0 {
+		jobStatus, level, title = JobStatusFailed, "warn", "Geri yükleme tamamlanamadı, SQL aktarımı bekliyor · "
+	}
+	h.FinishJob(ctx, jobID, jobStatus, fmt.Sprintf("%s%s (%d dosya, %d bekleyen SQL)", title, targetDomain.Name, restoredFiles, len(pendingSQL)), map[string]any{
 		"backup_id": backupID, "restored_files": restoredFiles, "imported_sql": len(importedSQL), "pending_sql": len(pendingSQL),
 	})
-	h.AddNotification(ctx, actor.ID, "ok", "backup",
-		"Yedek Geri Yüklendi: "+targetDomain.Name,
+	h.AddNotification(ctx, actor.ID, level, "backup",
+		title+targetDomain.Name,
 		fmt.Sprintf("%d dosya geri yüklendi (%d SQL aktarıldı, %d bekleyen).", restoredFiles, len(importedSQL), len(pendingSQL)),
 		"/domains/"+targetDomain.Name+"/backups")
 	return res, nil

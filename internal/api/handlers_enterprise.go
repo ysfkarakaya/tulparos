@@ -17,15 +17,27 @@ import (
 // --- 1. 1-Click Backup Restore & Retention Policies ---
 
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	s.handleBackupSelection(w, r, false)
+}
+func (s *Server) handleInspectBackup(w http.ResponseWriter, r *http.Request) {
+	s.handleBackupSelection(w, r, true)
+}
+func (s *Server) handleBackupSelection(w http.ResponseWriter, r *http.Request, inspect bool) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "backups", id) {
 		return
 	}
-	var req struct {
+	var req *struct {
 		DomainID string `json:"domain_id"`
+		modules.RestoreOptions
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req == nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeJSON(w, 400, map[string]string{"error": "invalid restore request"})
+		return
+	}
 
 	// Fall back to backup's recorded domain_id if omitted
 	domID := strings.TrimSpace(req.DomainID)
@@ -40,7 +52,16 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	if !ok || dom == nil {
 		return
 	}
-	res, err := s.hostingSvc.RestoreBackup(r.Context(), &ac.User, id, dom)
+	if inspect {
+		entries, err := s.hostingSvc.InspectBackup(r.Context(), id, dom)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"entries": entries})
+		return
+	}
+	res, err := s.hostingSvc.RestoreSelection(r.Context(), &ac.User, id, dom, req.RestoreOptions)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

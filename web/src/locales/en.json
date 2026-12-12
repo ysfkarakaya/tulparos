@@ -352,6 +352,19 @@
     "done": "Done.",
     "wait": "Working…"
   },
+  "archive": {
+    "target": "Destination domain",
+    "inspecting": "Verifying archive and comparing files…",
+    "all": "All",
+    "files": "Files",
+    "database": "Databases",
+    "selected": "Custom selection",
+    "search": "Search files and folders",
+    "replace": "Overwrite",
+    "more": "Show more",
+    "summary": "Archive verified · {{count}} selected · {{conflicts}} existing files",
+    "confirm": "I confirm restoring the selected items to {{name}}."
+  },
   "restore": {
     "action": "Restore",
     "busy": "Restoring…",

@@ -352,6 +352,19 @@
     "done": "İşlem tamamlandı.",
     "wait": "İşlem sürüyor…"
   },
+  "archive": {
+    "target": "Hedef domain",
+    "inspecting": "Yedek doğrulanıyor ve dosyalar karşılaştırılıyor…",
+    "all": "Tümü",
+    "files": "Dosyalar",
+    "database": "Veritabanları",
+    "selected": "Seçerek yükle",
+    "search": "Dosya veya klasör ara",
+    "replace": "Üzerine yazılacak",
+    "more": "Daha fazla göster",
+    "summary": "Arşiv doğrulandı · {{count}} öğe seçildi · {{conflicts}} mevcut dosya",
+    "confirm": "Seçilen içeriğin {{name}} hedefine geri yüklenmesini onaylıyorum."
+  },
   "restore": {
     "action": "Geri Yükle",
     "busy": "Geri yükleniyor…",

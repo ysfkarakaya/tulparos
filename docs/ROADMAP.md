@@ -13,7 +13,7 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 
 ## 2. Yedekleme ve kurtarma
 
-- [ ] Arşiv gezgini, dosya ve klasör seçimi, yalnız veritabanı, farklı domaine yükleme ve çakışma önizlemesi.
+- [x] Arşiv gezgini, dosya ve klasör seçimi, yalnız veritabanı, farklı domaine yükleme ve çakışma önizlemesi.
 - [ ] Artımlı arşivleme, istemci tarafı şifreleme, anahtar kurtarma, Telegram ve e-posta raporları.
 - [ ] Temiz kurulumdan paneli kurtarma, uzaktaki kopyaları yeniden keşfetme, eski sunucu olmadan kurtarma provası.
 - [ ] OneDrive, Dropbox, Backblaze B2, Hetzner Storage Box, WebDAV ve Synology NAS hedefleri.
@@ -54,3 +54,12 @@ Eski tek seferlik site kontrolleri kendiliğinden dış istek üretmez. Site sah
 ![Takvim ve ilk otomatik arşiv](panel-preview/backup-clock.webp)
 
 ![İsteğe bağlı site denetimi](panel-preview/monitor-clock.webp)
+
+### Seçerek geri yükleme
+
+Arşiv doğrulamasından sonra yetkili hedefi seçip dosya ve klasörleri arayın. Çakışma sayısı mevcut hedefe göre hesaplanır. Dosya yazımından önce dolu hedef için yerel dosya yedeği alınır. Bu kopya veritabanını içermez. Aktarılamayan SQL özgün arşivde kalır ve iş başarısız olarak işaretlenir. Canlı veritabanı ve uzak Restic doğrulaması bekliyor.
+
+Sandbox ve Chromium testinde tek dosya ve klasör birlikte seçildi. Üç dosya geri yüklendi, dördüncü dosya korundu. 390 piksel genişlikte pencere taşmadı.
+
+![Arşiv seçimi](panel-preview/browser-restore.webp)
+![Mobil geri yükleme](panel-preview/browser-mobile.webp)
