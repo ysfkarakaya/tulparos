@@ -14,7 +14,8 @@ export type AppPageId =
   | 'tunnels'
   | 'wordpress'
   | 'security'
-  | 'nodes';
+  | 'nodes'
+  | 'tulparos';
 
 const VALID_PAGES = new Set<AppPageId>([
   'overview',
@@ -33,6 +34,7 @@ const VALID_PAGES = new Set<AppPageId>([
   'wordpress',
   'security',
   'nodes',
+  'tulparos',
 ]);
 
 export interface ParsedRoute {

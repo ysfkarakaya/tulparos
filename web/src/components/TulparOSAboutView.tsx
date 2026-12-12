@@ -1,0 +1,458 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+} from 'lucide-react';
+import { api } from '../api';
+import type { User } from '../types';
+
+export interface UpdateCommitItem {
+  sha: string;
+  short_sha: string;
+  message: string;
+  author: string;
+  date: string;
+  url: string;
+  is_current: boolean;
+}
+
+export interface ReleaseInfo {
+  tag_name: string;
+  name: string;
+  published_at: string;
+  html_url: string;
+  body: string;
+}
+
+export interface SystemAboutInfo {
+  app_name: string;
+  version: string;
+  license: string;
+  repo_url: string;
+  repo_slug: string;
+  go_version: string;
+  os: string;
+  arch: string;
+  mode: string;
+  data_dir: string;
+  zero_telemetry: boolean;
+  git_repo_detected: boolean;
+  git_branch: string;
+  current_commit: string;
+  current_short_sha: string;
+  current_message: string;
+  current_date: string;
+  working_tree_dirty: boolean;
+  remote_commit: string;
+  remote_short_sha: string;
+  update_available: boolean;
+  commits_behind: number;
+  last_checked_at: string;
+  check_error?: string;
+  latest_release?: ReleaseInfo | null;
+  recent_commits: UpdateCommitItem[];
+}
+
+interface UpdateApplyResult {
+  updated: boolean;
+  previous_commit: string;
+  new_commit: string;
+  output: string;
+  needs_rebuild: boolean;
+}
+
+interface Props {
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onUpdateStatus?: (available: boolean) => void;
+}
+
+export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Props) {
+  const { t } = useTranslation();
+  const isAdmin = currentUser.role === 'admin';
+
+  const [about, setAbout] = useState<SystemAboutInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyRes, setApplyRes] = useState<UpdateApplyResult | null>(null);
+
+  const checkUpdates = useCallback(
+    async (silent = false) => {
+      setChecking(true);
+      try {
+        const res = await api<{ about: SystemAboutInfo }>('/api/v1/system/update/check', { method: 'POST' });
+        setAbout(res.about);
+        onUpdateStatus?.(Boolean(res.about.update_available));
+        if (!silent) {
+          onToast(
+            res.about.update_available
+              ? t('about.toastFound', { count: res.about.commits_behind || 1 })
+              : t('about.toastUpToDate'),
+          );
+        }
+      } catch (err) {
+        if (!silent) onToast(err instanceof Error ? err.message : 'Update check failed');
+      } finally {
+        setChecking(false);
+      }
+    },
+    [onToast, onUpdateStatus, t],
+  );
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await api<{ about: SystemAboutInfo }>('/api/v1/system/about');
+        setAbout(res.about);
+        onUpdateStatus?.(Boolean(res.about.update_available));
+        // Auto-check GitHub on first visit if never checked yet
+        if (!res.about.last_checked_at) {
+          void checkUpdates(true);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+  }, [checkUpdates, onUpdateStatus]);
+
+  const applyGitUpdate = async () => {
+    setApplying(true);
+    try {
+      const res = await api<{ result: UpdateApplyResult; about: SystemAboutInfo }>('/api/v1/system/update/apply', {
+        method: 'POST',
+      });
+      setApplyRes(res.result);
+      setAbout(res.about);
+      onUpdateStatus?.(Boolean(res.about.update_available));
+      onToast(res.result.updated ? t('about.pullOk') : t('about.toastUpToDate'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Git update failed');
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const copy = (txt: string) => {
+    void navigator.clipboard?.writeText(txt);
+    onToast(t('topbar.copied'));
+  };
+
+  const rebuildCmd =
+    about?.os === 'windows'
+      ? 'cd web; npm.cmd run build; cd ..; go build -o bin/tulpar.exe ./cmd/tulpar'
+      : 'cd web && npm run build && cd .. && go build -o bin/tulpar ./cmd/tulpar';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Hero Banner */}
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 14,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <img
+              src="/logo.png"
+              alt="TulparOS"
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 10,
+                objectFit: 'contain',
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-subtle)',
+                padding: 4,
+              }}
+            />
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>TulparOS</h1>
+                <span className="badge badge-accent mono">v{(about?.version || '0.1.0').replace(/^v/, '')}</span>
+                <span className="badge mono">{about?.license || 'Apache-2.0'}</span>
+                {about?.current_short_sha && (
+                  <span className="badge mono">
+                    <GitBranch size={11} /> {about.git_branch} · {about.current_short_sha}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
+                {t('about.tagline')}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <a
+              href={about?.repo_url || 'https://github.com/ysfkarakaya/tulparos'}
+              target="_blank"
+              rel="noreferrer"
+              className="btn"
+              style={{ textDecoration: 'none' }}
+            >
+              <span>GitHub</span>
+              <ExternalLink size={12} />
+            </a>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={checking || applying}
+              onClick={() => void checkUpdates(false)}
+            >
+              {checking ? <Loader2 size={13} className="t-spin" /> : <RefreshCw size={13} />}
+              {checking ? t('about.checking') : t('about.checkNow')}
+            </button>
+            {isAdmin && about?.git_repo_detected && about.update_available && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={applying || checking}
+                onClick={() => void applyGitUpdate()}
+              >
+                {applying ? <Loader2 size={13} className="t-spin" /> : <Download size={13} />}
+                {applying ? t('about.pulling') : t('about.pullBtn')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Update Status Strip */}
+        {about && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '11px 14px',
+              borderRadius: 9,
+              border: `1px solid ${
+                about.check_error
+                  ? 'rgba(239,68,68,0.35)'
+                  : about.update_available
+                    ? 'rgba(245,158,11,0.4)'
+                    : 'rgba(16,185,129,0.35)'
+              }`,
+              background: about.check_error
+                ? 'var(--status-danger-soft)'
+                : about.update_available
+                  ? 'var(--brand-spark-soft)'
+                  : 'var(--status-ok-soft)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 13 }}>
+              {about.check_error ? (
+                <>
+                  <AlertTriangle size={16} color="var(--status-danger)" />
+                  <span>
+                    <strong>{t('about.checkFailed')}:</strong> {about.check_error}
+                  </span>
+                </>
+              ) : about.update_available ? (
+                <>
+                  <Sparkles size={16} color="var(--brand-spark)" />
+                  <span>
+                    <strong>{t('about.updateFoundTitle')}</strong> —{' '}
+                    {t('about.behindDesc', {
+                      count: about.commits_behind || 1,
+                      cur: about.current_short_sha,
+                      remote: about.remote_short_sha,
+                    })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={16} color="var(--status-ok)" />
+                  <span>
+                    <strong>{t('about.upToDateTitle')}</strong> — {t('about.upToDateDesc', { sha: about.current_short_sha || about.version })}
+                  </span>
+                </>
+              )}
+            </div>
+            {about.last_checked_at && (
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {t('about.lastChecked')}: {new Date(about.last_checked_at).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Dirty working tree hint */}
+        {about?.working_tree_dirty && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <AlertTriangle size={13} color="#f59e0b" />
+            <span>{t('about.dirtyWarn')}</span>
+          </div>
+        )}
+
+        {/* Apply Git Pull Result Banner */}
+        {applyRes && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              padding: 12,
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+              <Terminal size={14} color="var(--accent-primary)" />
+              <strong>
+                git pull: {applyRes.previous_commit} → {applyRes.new_commit}
+              </strong>
+            </div>
+            <pre className="log-box mono" style={{ margin: 0, fontSize: 11.5 }}>{applyRes.output}</pre>
+            {applyRes.needs_rebuild && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>{t('about.rebuildHint')}</span>
+                <button type="button" className="copy-chip mono" onClick={() => copy(rebuildCmd)}>
+                  <span>{rebuildCmd}</span>
+                  <Copy size={11} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 2-Column Grid: System Info + Upstream GitHub Changelog */}
+      <div className="form-grid-2" style={{ alignItems: 'start' }}>
+        {/* Left: System & Architecture Details */}
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <ShieldCheck size={15} color="var(--accent-primary)" />
+            <span>{t('about.sysInfoTitle')}</span>
+          </h3>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {[
+              { k: t('about.colVersion'), v: `v${(about?.version || '0.1.0').replace(/^v/, '')}` },
+              { k: t('about.colBranch'), v: `${about?.git_branch || 'main'} @ ${about?.current_short_sha || 'local'}` },
+              { k: t('about.colGo'), v: about?.go_version || '—' },
+              { k: t('about.colPlatform'), v: about ? `${about.os} / ${about.arch}` : '—' },
+              { k: t('about.colMode'), v: about?.mode || 'sandbox' },
+              { k: t('about.colDataDir'), v: about?.data_dir || '.dev-data' },
+              { k: t('about.colStorage'), v: 'SQLite WAL (1W / 4R Pool)' },
+              { k: t('about.colVault'), v: 'AES-256-GCM Master Vault' },
+              { k: t('about.colLicense'), v: `${about?.license || 'Apache-2.0'} (Open Source)` },
+              { k: t('about.colTelemetry'), v: t('about.zeroTelemetryVal') },
+            ].map((row) => (
+              <div
+                key={row.k}
+                className="kv-row"
+                style={{ paddingBottom: 7, borderBottom: '1px solid var(--border-subtle)' }}
+              >
+                <span>{row.k}</span>
+                <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{row.v}</span>
+              </div>
+            ))}
+          </div>
+
+          {about?.latest_release && (
+            <div
+              style={{
+                marginTop: 4,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-canvas)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>
+                  {t('about.latestRelease')}: <span className="mono">{about.latest_release.tag_name}</span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{about.latest_release.name}</div>
+              </div>
+              <a
+                href={about.latest_release.html_url}
+                target="_blank"
+                rel="noreferrer"
+                className="btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <span>GitHub Release</span>
+                <ExternalLink size={11} />
+              </a>
+            </div>
+          )}
+        </section>
+
+        {/* Right: Live GitHub Commit Changelog */}
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <GitCommitHorizontal size={15} color="var(--accent-primary)" />
+              <span>{t('about.changelogTitle')}</span>
+            </h3>
+            <span className="badge mono">{about?.repo_slug || 'ysfkarakaya/tulparos'}</span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 430, overflowY: 'auto' }}>
+            {(about?.recent_commits || []).map((c) => (
+              <a
+                key={c.sha}
+                href={c.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: '9px 11px',
+                  borderRadius: 8,
+                  border: `1px solid ${c.is_current ? 'rgba(16,185,129,0.4)' : 'var(--border-subtle)'}`,
+                  background: c.is_current ? 'var(--status-ok-soft)' : 'var(--bg-canvas)',
+                  textDecoration: 'none',
+                  color: 'inherit',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="badge mono badge-accent">{c.short_sha}</span>
+                    {c.is_current && <span className="badge badge-ok" style={{ fontSize: 10 }}>{t('about.installedBadge')}</span>}
+                  </div>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {c.date ? new Date(c.date).toLocaleString() : ''}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-primary)', lineHeight: 1.4 }}>
+                  {c.message}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.author}</div>
+              </a>
+            ))}
+            {(!about || about.recent_commits.length === 0) && (
+              <div style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)', fontSize: 12.5 }}>
+                {checking ? t('about.checking') : t('about.noCommits')}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

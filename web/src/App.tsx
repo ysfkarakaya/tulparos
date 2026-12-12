@@ -53,6 +53,7 @@ const HostingModulesView = lazy(() => import('./components/HostingModulesView').
 const PackagesView = lazy(() => import('./components/PackagesView').then((m) => ({ default: m.PackagesView })));
 const PluginsView = lazy(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
 const RuntimesView = lazy(() => import('./components/RuntimesView').then((m) => ({ default: m.RuntimesView })));
+const TulparOSAboutView = lazy(() => import('./components/TulparOSAboutView').then((m) => ({ default: m.TulparOSAboutView })));
 const WebTerminal = lazy(() => import('./components/WebTerminal'));
 import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
 import type {
@@ -160,6 +161,17 @@ export function App() {
 
   const [busyCount, setBusyCount] = useState(0);
   useEffect(() => subscribeBusy(setBusyCount), []);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void fetch('/api/v1/system/about')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { about?: { update_available?: boolean } } | null) => {
+        if (d?.about?.update_available) setUpdateAvailable(true);
+      })
+      .catch(() => {});
+  }, [currentUser]);
 
   const checkSession = useCallback(async () => {
     try {
@@ -417,6 +429,7 @@ export function App() {
     wordpress: t('nav.wordpress'),
     security: t('nav.security'),
     nodes: t('nav.nodes'),
+    tulparos: t('nav.tulparos'),
   };
 
   const activeTitle = route.sub ? `${route.sub} · ${pageTitleMap[activePage]}` : pageTitleMap[activePage];
@@ -595,9 +608,26 @@ export function App() {
             <span>APP {metrics ? `${metrics.panel_ram_mb.toFixed(1)}M` : '—'}</span>
           </div>
           <div className="sidebar-controls">
-            <span className="badge mono" style={{ width: '100%', justifyContent: 'center' }}>
-              SQLite WAL · Zero Telemetry
-            </span>
+            <button
+              type="button"
+              className={`nav-item ${activePage === 'tulparos' ? 'active' : ''}`}
+              style={{
+                width: '100%',
+                padding: '7px 10px',
+                border: '1px solid var(--border-subtle)',
+                background: activePage === 'tulparos' ? undefined : 'var(--bg-canvas)',
+              }}
+              onClick={() => goPage('tulparos')}
+            >
+              <span className="nav-item-left" style={{ gap: 8 }}>
+                <img src="/logo.png" alt="TulparOS" style={{ width: 17, height: 17, borderRadius: 4, objectFit: 'contain' }} />
+                <span style={{ fontWeight: 600 }}>TulparOS</span>
+              </span>
+              <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)' }}>
+                <span className={`dot ${updateAvailable ? 'dot-warn dot-pulse' : 'dot-ok'}`} />
+                {updateAvailable ? t('about.updateShort') : `v${health.version.replace(/^v/, '').replace(/-dev$/, '')}`}
+              </span>
+            </button>
           </div>
         </div>
       </aside>
@@ -788,6 +818,14 @@ export function App() {
           )}
 
           {activePage === 'runtimes' && <RuntimesView me={currentUser} onToast={showToast} />}
+
+          {activePage === 'tulparos' && (
+            <TulparOSAboutView
+              currentUser={currentUser}
+              onToast={showToast}
+              onUpdateStatus={setUpdateAvailable}
+            />
+          )}
 
           {(activePage === 'tunnels' ||
             activePage === 'wordpress' ||
