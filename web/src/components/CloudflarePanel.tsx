@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Cloud,
   Copy,
@@ -8,6 +10,7 @@ import {
   Globe,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Unlink,
   Zap,
 } from 'lucide-react';
@@ -59,6 +62,9 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
   const [ocDomainId, setOcDomainId] = useState('');
   const [ocHostname, setOcHostname] = useState('');
   const [ocTarget, setOcTarget] = useState('http://127.0.0.1:80');
+
+  // Token Setup Guide Modal
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -193,7 +199,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('cf.subtitle')}</div>
         </div>
 
-        {status?.connected && (
+        {status?.connected ? (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
@@ -211,6 +217,9 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
             <button type="button" className="btn" onClick={() => setZoneModal(true)}>
               <Plus size={13} /> {t('cf.addZone')}
             </button>
+            <button type="button" className="btn" onClick={() => setGuideOpen(true)}>
+              <BookOpen size={12} /> {t('cf.guideBtn')}
+            </button>
             <button type="button" className="btn" onClick={() => void load()} title={t('topbar.refresh')}>
               <RefreshCw size={12} />
             </button>
@@ -220,6 +229,10 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               </button>
             )}
           </div>
+        ) : (
+          <button type="button" className="btn" onClick={() => setGuideOpen(true)}>
+            <BookOpen size={13} /> {t('cf.guideBtn')}
+          </button>
         )}
       </div>
 
@@ -237,16 +250,22 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{t('cf.tokenHelp')}</span>
-            <a
-              href="https://dash.cloudflare.com/profile/api-tokens"
-              target="_blank"
-              rel="noreferrer"
-              className="link-btn"
-              style={{ textDecoration: 'none' }}
-            >
-              <span>{t('cf.getTokenLink')}</span>
-              <ExternalLink size={11} />
-            </a>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <button type="button" className="link-btn" onClick={() => setGuideOpen(true)}>
+                <BookOpen size={12} />
+                <span>{t('cf.guideBtn')}</span>
+              </button>
+              <a
+                href="https://dash.cloudflare.com/profile/api-tokens"
+                target="_blank"
+                rel="noreferrer"
+                className="link-btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <span>{t('cf.getTokenLink')}</span>
+                <ExternalLink size={11} />
+              </a>
+            </div>
           </div>
 
           <form
@@ -460,6 +479,284 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
             </label>
           </div>
         </form>
+      </Modal>
+      {/* Cloudflare API Token Setup Guide Modal */}
+      <Modal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        size="lg"
+        title={t('cf.guideTitle')}
+        subtitle={t('cf.guideSub')}
+        icon={<BookOpen size={16} />}
+        footer={
+          <>
+            <a
+              href="https://dash.cloudflare.com/profile/api-tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-primary"
+              style={{ textDecoration: 'none' }}
+            >
+              <span>{t('cf.guideOpenCf')}</span>
+              <ExternalLink size={13} />
+            </a>
+            <button type="button" className="btn" onClick={() => setGuideOpen(false)}>
+              {t('drawer.close')}
+            </button>
+          </>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Step 1 */}
+          <div
+            style={{
+              display: 'flex',
+              gap: 12,
+              padding: 12,
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                background: 'var(--accent-soft, rgba(56,189,248,0.14))',
+                color: 'var(--accent)',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 700,
+                fontSize: 12,
+                flexShrink: 0,
+              }}
+            >
+              1
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{t('cf.guideStep1Title')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                {t('cf.guideStep1Desc')}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="copy-chip mono" onClick={() => copy('TulparOS')}>
+                  <span>TulparOS</span>
+                  <Copy size={11} />
+                </button>
+                <a
+                  href="https://dash.cloudflare.com/profile/api-tokens"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="link-btn"
+                  style={{ textDecoration: 'none', fontSize: 12 }}
+                >
+                  <span>dash.cloudflare.com/profile/api-tokens</span>
+                  <ExternalLink size={11} />
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 2 */}
+          <div
+            style={{
+              display: 'flex',
+              gap: 12,
+              padding: 12,
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                background: 'var(--accent-soft, rgba(56,189,248,0.14))',
+                color: 'var(--accent)',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 700,
+                fontSize: 12,
+                flexShrink: 0,
+              }}
+            >
+              2
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0, flex: 1 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{t('cf.guideStep2Title')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                {t('cf.guideStep2Desc')}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="badge mono badge-ok">Include: All accounts</span>
+                <span className="badge mono">Cloudflare Tunnel: Read + Edit</span>
+                <span className="badge mono">Account Settings: Read</span>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 7,
+                  border: '1px solid rgba(239,68,68,0.35)',
+                  background: 'rgba(239,68,68,0.08)',
+                  fontSize: 12,
+                  color: 'var(--text-primary)',
+                  lineHeight: 1.5,
+                }}
+              >
+                <AlertTriangle size={14} color="#ef4444" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{t('cf.guideDenyWarn')}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3 */}
+          <div
+            style={{
+              display: 'flex',
+              gap: 12,
+              padding: 12,
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                background: 'var(--accent-soft, rgba(56,189,248,0.14))',
+                color: 'var(--accent)',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 700,
+                fontSize: 12,
+                flexShrink: 0,
+              }}
+            >
+              3
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{t('cf.guideStep3Title')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                {t('cf.guideStep3Desc')}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="badge mono badge-ok">Include: All zones</span>
+                <span className="badge mono">Zone: Read + Edit</span>
+                <span className="badge mono">DNS: Read + Edit</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 4 */}
+          <div
+            style={{
+              display: 'flex',
+              gap: 12,
+              padding: 12,
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                background: 'var(--accent-soft, rgba(56,189,248,0.14))',
+                color: 'var(--accent)',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 700,
+                fontSize: 12,
+                flexShrink: 0,
+              }}
+            >
+              4
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{t('cf.guideStep4Title')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                {t('cf.guideStep4Desc')}
+              </div>
+            </div>
+          </div>
+
+          {/* Summary Table */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+              {t('cf.guideTableTitle')}
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t('cf.guideColPolicy')}</th>
+                    <th>{t('cf.guideColPerm')}</th>
+                    <th>{t('cf.guideColLevel')}</th>
+                    <th>{t('cf.guideColPurpose')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="mono">Account</td>
+                    <td className="mono"><strong>Cloudflare Tunnel</strong></td>
+                    <td><span className="badge mono badge-ok">Read + Edit</span></td>
+                    <td style={{ fontSize: 12 }}>{t('cf.guidePurpTunnel')}</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">Account</td>
+                    <td className="mono"><strong>Account Settings</strong></td>
+                    <td><span className="badge mono">Read</span></td>
+                    <td style={{ fontSize: 12 }}>{t('cf.guidePurpAccount')}</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">Zone</td>
+                    <td className="mono"><strong>Zone</strong></td>
+                    <td><span className="badge mono badge-ok">Read + Edit</span></td>
+                    <td style={{ fontSize: 12 }}>{t('cf.guidePurpZone')}</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">Zone</td>
+                    <td className="mono"><strong>DNS</strong></td>
+                    <td><span className="badge mono badge-ok">Read + Edit</span></td>
+                    <td style={{ fontSize: 12 }}>{t('cf.guidePurpDns')}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Security Note */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '9px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+              fontSize: 12,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <ShieldCheck size={15} color="#22c55e" style={{ flexShrink: 0 }} />
+            <span>{t('cf.guideSecurityNote')}</span>
+          </div>
+        </div>
       </Modal>
     </section>
   );
