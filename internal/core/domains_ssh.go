@@ -185,7 +185,7 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 	}
 	indexPath := filepath.Join(docRoot, "index.html")
 	if _, err := os.Stat(indexPath); os.IsNotExist(err) {
-		welcome := fmt.Sprintf("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>%s — TulparOS</title></head><body><h1>%s is live on TulparOS</h1></body></html>\n", name, name)
+		welcome := RenderDefaultWelcomePage(name, req.RuntimeType, req.RuntimeVersion, req.SSLEnabled)
 		_ = os.WriteFile(indexPath, []byte(welcome), 0o640)
 	}
 
