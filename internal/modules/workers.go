@@ -214,6 +214,11 @@ func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox
 
 // StartBackgroundWorkers launches periodic Usage Collector, Cron Scheduler, and DDNS Watcher goroutines.
 func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox bool) {
+	go h.runBackupClock(ctx, sandbox)
+	if !sandbox {
+		go h.runMonitorClock(ctx)
+	}
+
 	// Usage Collector every 5 minutes (plus initial pass after 10s)
 	go func() {
 		select {

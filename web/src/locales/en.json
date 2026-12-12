@@ -267,6 +267,27 @@
     "enableSSLBtn": "Enable SSL & HTTPS",
     "emptyDns": "No local DNS records yet. Click 'Apply Web+Mail+SPF/DKIM/DMARC' or 'Add Record' above."
   },
+  "schedule": {
+    "title": "Automatic backups",
+    "note": "Uses server time. Only copies created by this schedule are rotated",
+    "last": "Last scheduled slot",
+    "waiting": "Waiting",
+    "paused": "Paused",
+    "running": "Running",
+    "completed": "Completed",
+    "failed": "Failed",
+    "skipped": "Skipped",
+    "interrupted": "Interrupted",
+    "retention_warning": "Cleanup warning",
+    "pause": "Pause",
+    "resume": "Resume",
+    "confirm": "Delete schedule? Existing backups will be kept.",
+    "error": "Could not save the change.",
+    "startMonitor": "Enable monitoring",
+    "stopMonitor": "Disable monitoring",
+    "sandbox": "Automatic requests are disabled in the sandbox.",
+    "interval": "The site is checked every 5 minutes."
+  },
   "drive": {
     "errors": {
       "failed": "Operation failed. Check the connection and panel logs.",

@@ -3,7 +3,7 @@ package modules
 import (
 	"archive/zip"
 	"context"
-	"crypto/tls"
+
 	"database/sql"
 	"errors"
 	"fmt"
@@ -34,6 +34,7 @@ type BackupPolicy struct {
 	Enabled        bool   `json:"enabled"`
 	LastRunAt      string `json:"last_run_at,omitempty"`
 	LastStatus     string `json:"last_status,omitempty"`
+	ResumedAt      string `json:"resumed_at,omitempty"`
 	CreatedAt      string `json:"created_at"`
 }
 
@@ -229,12 +230,12 @@ func (h *HostingService) ListBackupPolicies(ctx context.Context, actor *core.Use
 	var err error
 	if actor.Role == core.RoleAdmin {
 		rows, err = h.store.Reader.QueryContext(ctx, `
-			SELECT id, user_id, COALESCE(domain_id,''), domain_name, schedule_cron, scope, target, retention_count, enabled, COALESCE(last_run_at,''), last_status, created_at
+			SELECT id, user_id, COALESCE(domain_id,''), domain_name, schedule_cron, scope, target, retention_count, enabled, COALESCE(last_run_at,''), last_status, created_at, COALESCE(resumed_at,'')
 			FROM backup_policies ORDER BY created_at DESC
 		`)
 	} else {
 		rows, err = h.store.Reader.QueryContext(ctx, `
-			SELECT id, user_id, COALESCE(domain_id,''), domain_name, schedule_cron, scope, target, retention_count, enabled, COALESCE(last_run_at,''), last_status, created_at
+			SELECT id, user_id, COALESCE(domain_id,''), domain_name, schedule_cron, scope, target, retention_count, enabled, COALESCE(last_run_at,''), last_status, created_at, COALESCE(resumed_at,'')
 			FROM backup_policies WHERE user_id = ? ORDER BY created_at DESC
 		`, actor.ID)
 	}
@@ -246,7 +247,7 @@ func (h *HostingService) ListBackupPolicies(ctx context.Context, actor *core.Use
 	for rows.Next() {
 		var p BackupPolicy
 		var en int
-		if err := rows.Scan(&p.ID, &p.UserID, &p.DomainID, &p.DomainName, &p.ScheduleCron, &p.Scope, &p.Target, &p.RetentionCount, &en, &p.LastRunAt, &p.LastStatus, &p.CreatedAt); err == nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.DomainID, &p.DomainName, &p.ScheduleCron, &p.Scope, &p.Target, &p.RetentionCount, &en, &p.LastRunAt, &p.LastStatus, &p.CreatedAt, &p.ResumedAt); err == nil {
 			p.Enabled = en == 1
 			out = append(out, p)
 		}
@@ -259,7 +260,7 @@ func (h *HostingService) SaveBackupPolicy(ctx context.Context, actor *core.User,
 	if strings.TrimSpace(scheduleCron) == "" {
 		scheduleCron = "0 3 * * *"
 	}
-	if len(strings.Fields(scheduleCron)) != 5 {
+	if !validBackupSchedule(scheduleCron) {
 		return nil, errors.New("schedule_cron must be a 5-field cron expression (e.g. '0 3 * * *')")
 	}
 	if scope == "" {
@@ -267,6 +268,9 @@ func (h *HostingService) SaveBackupPolicy(ctx context.Context, actor *core.User,
 	}
 	if target == "" {
 		target = "local"
+	}
+	if !validBackupOptions(scope, target) {
+		return nil, errors.New("invalid backup scope or target")
 	}
 	if retention < 1 {
 		retention = 7
@@ -307,31 +311,6 @@ func (h *HostingService) DeleteBackupPolicy(ctx context.Context, id string) erro
 	return err
 }
 
-// PruneBackupsForDomain enforces retention_count by deleting oldest excess backups for a domain.
-func (h *HostingService) PruneBackupsForDomain(ctx context.Context, domainID string, keep int) int {
-	if keep < 1 {
-		return 0
-	}
-	rows, err := h.store.Reader.QueryContext(ctx, `
-		SELECT id FROM backups WHERE COALESCE(domain_id,'') = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?
-	`, domainID, keep)
-	if err != nil {
-		return 0
-	}
-	var toDelete []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			toDelete = append(toDelete, id)
-		}
-	}
-	_ = rows.Close()
-	for _, id := range toDelete {
-		_ = h.DeleteBackup(ctx, id)
-	}
-	return len(toDelete)
-}
-
 // --- 2. Domain Uptime & SSL Expiry Monitor ---
 
 // DomainMonitorStatus captures live HTTP uptime, latency, and TLS certificate expiration for a domain.
@@ -357,7 +336,7 @@ func (h *HostingService) GetDomainMonitor(ctx context.Context, domain *core.Doma
 	st := &DomainMonitorStatus{
 		DomainID:    domain.ID,
 		DomainName:  domain.Name,
-		Enabled:     true,
+		Enabled:     false,
 		CheckURL:    defaultCheckURL(domain),
 		SSLDaysLeft: -1,
 		UptimePct:   100,
@@ -425,6 +404,9 @@ func defaultCheckURL(d *core.Domain) string {
 
 // CheckDomainHealth executes a real live HTTP + TLS certificate probe for a domain and alerts on downtime or expiring SSL.
 func (h *HostingService) CheckDomainHealth(ctx context.Context, domain *core.Domain, customURL string) (*DomainMonitorStatus, error) {
+	return h.checkDomainHealth(ctx, domain, customURL, &http.Client{Timeout: 8 * time.Second})
+}
+func (h *HostingService) checkDomainHealth(ctx context.Context, domain *core.Domain, customURL string, client *http.Client) (*DomainMonitorStatus, error) {
 	prev, _ := h.GetDomainMonitor(ctx, domain)
 	checkURL := strings.TrimSpace(customURL)
 	if checkURL == "" && prev != nil && prev.CheckURL != "" {
@@ -434,12 +416,6 @@ func (h *HostingService) CheckDomainHealth(ctx context.Context, domain *core.Dom
 		checkURL = defaultCheckURL(domain)
 	}
 
-	client := &http.Client{
-		Timeout: 8 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // Allow inspecting even self-signed/expiring certs
-		},
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
 	if err != nil {
 		return nil, err
@@ -489,7 +465,7 @@ func (h *HostingService) CheckDomainHealth(ctx context.Context, domain *core.Dom
 
 	_, err = h.store.Writer.ExecContext(ctx, `
 		INSERT INTO domain_monitors (domain_id, enabled, check_url, last_status_code, last_latency_ms, ssl_days_left, ssl_issuer, uptime_checks, uptime_ok, consecutive_fails, last_checked_at, last_error)
-		VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(domain_id) DO UPDATE SET
 			check_url = excluded.check_url,
 			last_status_code = excluded.last_status_code,
@@ -512,7 +488,10 @@ func (h *HostingService) CheckDomainHealth(ctx context.Context, domain *core.Dom
 		h.AddNotification(ctx, domain.UserID, "danger", "uptime", "Site Kesintisi: "+domain.Name, msg, "/domains/"+domain.Name+"/web")
 		h.NotifyAlertChannels(ctx, "TulparOS Uptime Uyarısı", msg)
 	}
-	if sslDays >= 0 && sslDays <= 14 {
+	if ok && prev.ConsecutiveFails >= 2 {
+		h.AddNotification(ctx, domain.UserID, "ok", "uptime", "Site yeniden erişilebilir", domain.Name, "/domains/"+domain.Name+"/web")
+	}
+	if sslDays >= 0 && sslDays <= 14 && (prev.SSLDaysLeft < 0 || prev.SSLDaysLeft > 14 || sslDays < prev.SSLDaysLeft) {
 		msg := fmt.Sprintf("%s SSL sertifikasının bitmesine %d gün kaldı (%s)", domain.Name, sslDays, sslIssuer)
 		h.AddNotification(ctx, domain.UserID, "warn", "ssl", "SSL Süresi Yaklaşıyor: "+domain.Name, msg, "/domains/"+domain.Name+"/web")
 		h.NotifyAlertChannels(ctx, "TulparOS SSL Uyarısı", msg)

@@ -1,8 +1,7 @@
 # TulparOS — Canlı Proje Durumu (STATE)
 
-> Bu dosya her çalışma oturumu sonunda güncellenir (~45 satır). Yeni oturumda tüm kodu taramadan doğrudan buradan devam et.
 
-## Proje Durumu: TÜM PLAN (FAZ 0–5 + ÜRETİM PAKETİ A/B/C) TAMAMLANDI ✅
+## Proje durumu ve doğrulama
 - **Faz 0–5:** Çekirdek, OSAdapter (Win/Linux/Sandbox), Zero-Trace Kur/Kaldır, Multi-Tenant RBAC/2FA/Webhooks, WordPress tarzı 2 Katmanlı Eklenti Motoru, Domain Hub, DNS, Mail, MariaDB/PostgreSQL/Valkey, SFTP, Restic Backup, Firewall/Cron, PHP & Runtime Sürüm Yöneticisi, Tüneller, WordPress Toolkit & Staging, Git Auto-Deploy, cPanel/Plesk Göç, Security Advisor, Multi-Server RemoteAgent ve Kaynak İzolasyonu.
   - **UX Standartları:** Global `<Modal />`, `<ConfirmModal />`, aranabilir `<Select />` (`0` native select), `<PasswordInput />`, `<ToggleSwitch />`, minimalist `?` `<InfoTip />`, özel Dark/Light Scrollbar, History API URL Routing, global üst progress bar + yüzen `"İşlem yapılıyor..."` göstergesi, 9 sekmeli tam **Domain Hub (`DomainHubTabs.tsx` + akıllı Kurulum & DNS Yönlendirme Rehberi)** ve tüm modüllerde tam CRUD.
 
@@ -58,3 +57,4 @@
 - Üst menüde 640 px ve altında konsol, yenileme, dil ve tema profil menüsündedir. Hızlı oluşturma dar ekranda artı simgesiyle açılır.
 - Domain ve genel yedek ekranları RestoreBackup kullanır. Panel arşivleri tek bir domaine yüklenemez.
 - Google Drive eklentisi internal/plugin/gdrive, 018_google_drive.sql ve DriveSettings ile çalışır. Kurulum ve test görüntüleri docs/google-drive/README.md içinde. Canlı Google hesabı denenmedi.
+- Zamanlayıcılar 019_backup_schedule.sql, backup_scheduler.go ve monitor_clock.go ile etkinleşir. Sonraki işler ve sınırlar docs/ROADMAP.md içinde.

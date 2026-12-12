@@ -56,7 +56,7 @@ func (s *Server) handleListBackupPolicies(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"policies": list})
+	writeJSON(w, http.StatusOK, map[string]any{"policies": list, "timezone": time.Now().Format("MST -07:00")})
 }
 
 func (s *Server) handleCreateBackupPolicy(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +101,19 @@ func (s *Server) handleDeleteBackupPolicy(w http.ResponseWriter, r *http.Request
 // --- 2. Domain Uptime & SSL Monitor + Live Analytics ---
 
 func (s *Server) handleListDomainMonitors(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"monitors": s.hostingSvc.ListDomainMonitors(r.Context())})
+	domains, err := s.coreSvc.ListDomains(r.Context(), &getAuth(r).User)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "cannot list domains"})
+		return
+	}
+	all := s.hostingSvc.ListDomainMonitors(r.Context())
+	visible := map[string]modules.DomainMonitorStatus{}
+	for _, domain := range domains {
+		if st, ok := all[domain.ID]; ok {
+			visible[domain.ID] = st
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"monitors": visible})
 }
 
 func (s *Server) handleGetDomainMonitor(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +126,7 @@ func (s *Server) handleGetDomainMonitor(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"monitor": st})
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": st, "sandbox": s.cfg.Sandbox})
 }
 
 func (s *Server) handleCheckDomainMonitor(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +143,7 @@ func (s *Server) handleCheckDomainMonitor(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"monitor": st})
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": st, "sandbox": s.cfg.Sandbox})
 }
 
 func (s *Server) handleDomainAnalytics(w http.ResponseWriter, r *http.Request) {
@@ -493,4 +505,51 @@ func (s *Server) handleImportTulparPack(w http.ResponseWriter, r *http.Request) 
 		s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "system.pack_imported", fmt.Sprintf("%d domains", summary.DomainsApplied), r.RemoteAddr, "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"summary": summary})
+}
+
+func readEnabled(w http.ResponseWriter, r *http.Request) *bool {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Enabled == nil {
+		writeJSON(w, 400, map[string]string{"error": "enabled is required"})
+		return nil
+	}
+	return req.Enabled
+}
+func (s *Server) handlePolicyEnabled(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "backup_policies", id) {
+		return
+	}
+	enabled := readEnabled(w, r)
+	if enabled == nil {
+		return
+	}
+	// Resuming starts a new scheduling window without replaying paused slots.
+	res, err := s.store.Writer.ExecContext(r.Context(), `UPDATE backup_policies SET enabled=?,resumed_at=CASE WHEN enabled=0 AND ? THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE resumed_at END WHERE id=?`, *enabled, *enabled, id)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "policy update failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, 404, map[string]string{"error": "unknown policy"})
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"enabled": *enabled})
+}
+func (s *Server) handleMonitorEnabled(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	enabled := readEnabled(w, r)
+	if enabled == nil {
+		return
+	}
+	if err := s.hostingSvc.SetMonitorEnabled(r.Context(), d, *enabled); err != nil {
+		writeJSON(w, 500, map[string]string{"error": "monitor update failed"})
+		return
+	}
+	s.handleGetDomainMonitor(w, r)
 }

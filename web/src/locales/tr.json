@@ -267,6 +267,27 @@
     "enableSSLBtn": "SSL & HTTPS'i Aktifleştir",
     "emptyDns": "Henüz yerel DNS kaydı yok. Yukarıdan 'Web+Mail+SPF/DKIM/DMARC Şablonu' veya 'Kayıt Ekle' ile başlayabilirsin."
   },
+  "schedule": {
+    "title": "Otomatik yedek takvimi",
+    "note": "Sunucu saati kullanılır. Sadece bu takvimin eski kopyaları temizlenir",
+    "last": "Son planlanan çalışma",
+    "waiting": "Bekliyor",
+    "paused": "Duraklatıldı",
+    "running": "Devam ediyor",
+    "completed": "Tamamlandı",
+    "failed": "Hata",
+    "skipped": "Atlandı",
+    "interrupted": "Kesildi",
+    "retention_warning": "Temizleme uyarısı",
+    "pause": "Duraklat",
+    "resume": "Devam et",
+    "confirm": "Takvim silinsin mi? Mevcut yedekler korunur.",
+    "error": "Değişiklik kaydedilemedi.",
+    "startMonitor": "Otomatik denetimi aç",
+    "stopMonitor": "Otomatik denetimi kapat",
+    "sandbox": "Sandbox ortamında otomatik istek gönderilmez.",
+    "interval": "Site adresi 5 dakikada bir kontrol edilir."
+  },
   "drive": {
     "errors": {
       "failed": "İşlem tamamlanamadı. Bağlantıyı ve panel kayıtlarını kontrol edin.",

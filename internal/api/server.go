@@ -394,9 +394,11 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/backups/{id}/restore", s.handleRestoreBackup)
 			r.Get("/backup-policies", s.handleListBackupPolicies)
 			r.Post("/backup-policies", s.handleCreateBackupPolicy)
+			r.Patch("/backup-policies/{id}", s.handlePolicyEnabled)
 			r.Delete("/backup-policies/{id}", s.handleDeleteBackupPolicy)
 
 			r.Get("/monitors", s.handleListDomainMonitors)
+			r.Patch("/domains/{id}/monitor", s.handleMonitorEnabled)
 			r.Get("/domains/{id}/monitor", s.handleGetDomainMonitor)
 			r.Post("/domains/{id}/monitor/check", s.handleCheckDomainMonitor)
 			r.Get("/domains/{id}/analytics", s.handleDomainAnalytics)

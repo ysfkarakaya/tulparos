@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
@@ -252,6 +253,7 @@ export function SQLExplorerModal({
 // =========================================================================
 
 interface MonitorData {
+  enabled: boolean;
   check_url: string;
   last_status_code: number;
   last_latency_ms: number;
@@ -283,6 +285,8 @@ export function DomainUptimeAndAnalytics({
   onPatchDomain: (patch: Partial<DomainItem>) => Promise<void>;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation();
+  const [sandbox,setSandbox] = useState(false);
   const [mon, setMon] = useState<MonitorData | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [checking, setChecking] = useState(false);
@@ -292,13 +296,30 @@ export function DomainUptimeAndAnalytics({
       fetch(`/api/v1/domains/${domain.id}/monitor`),
       fetch(`/api/v1/domains/${domain.id}/analytics`),
     ]);
-    if (mRes.ok) setMon(((await mRes.json()) as { monitor: MonitorData }).monitor);
+    if (mRes.ok) {
+      const data = await mRes.json();
+      setSandbox(data.sandbox);
+      setMon(data.monitor);
+    }
     if (aRes.ok) setAnalytics(((await aRes.json()) as { analytics: AnalyticsData }).analytics);
   }, [domain.id]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const toggleMonitoring = async () => {
+    setChecking(true);
+    try {
+      const res = await fetch(`/api/v1/domains/${domain.id}/monitor`, {
+        method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({enabled: !mon?.enabled}),
+      });
+      if (!res.ok) throw new Error();
+      setMon((await res.json()).monitor);
+    } catch {
+      onToast(t('schedule.error'));
+    } finally { setChecking(false); }
+  };
 
   const checkNow = async () => {
     setChecking(true);
@@ -347,6 +368,13 @@ export function DomainUptimeAndAnalytics({
             <span>Şimdi Denetle</span>
           </button>
         </div>
+
+        {mon && <div style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap' }}>
+          <button type="button" className="btn" aria-pressed={mon.enabled} disabled={checking} onClick={toggleMonitoring}>
+            {t(mon.enabled ? 'schedule.stopMonitor' : 'schedule.startMonitor')}
+          </button>
+          <small>{t(sandbox ? 'schedule.sandbox' : 'schedule.interval')}</small>
+        </div>}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
           <div className="card" style={{ padding: '10px', background: 'var(--bg-canvas)' }}>
@@ -799,10 +827,14 @@ interface PolicyItem {
   scope: string;
   target: string;
   retention_count: number;
+  last_run_at?: string;
+  last_status?: string;
   enabled: boolean;
 }
 
 export function BackupPoliciesCard({ domain, onToast }: { domain: DomainItem; onToast: (msg: string) => void }) {
+  const { t } = useTranslation();
+  const [zone,setZone] = useState('');
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
   const [cron, setCron] = useState('0 3 * * *');
   const [scope, setScope] = useState('files');
@@ -811,14 +843,31 @@ export function BackupPoliciesCard({ domain, onToast }: { domain: DomainItem; on
   const load = useCallback(async () => {
     const res = await fetch('/api/v1/backup-policies');
     if (res.ok) {
-      const all = ((await res.json()) as { policies: PolicyItem[] }).policies || [];
+      const data = await res.json();
+      setZone(data.timezone);
+      const all: PolicyItem[] = data.policies || [];
       setPolicies(all.filter((p) => p.domain_id === domain.id));
     }
   }, [domain.id]);
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 60000);
+    return () => window.clearInterval(timer);
   }, [load]);
+
+  const changePolicy = async (p: PolicyItem, remove = false) => {
+    if (remove && !window.confirm(t('schedule.confirm'))) return;
+    try {
+      const res = await fetch(`/api/v1/backup-policies/${p.id}`, remove ? {method:'DELETE'} : {
+        method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:!p.enabled}),
+      });
+      if (!res.ok) throw new Error();
+      await load();
+    } catch {
+      onToast(t('schedule.error'));
+    }
+  };
 
   const addPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -842,10 +891,10 @@ export function BackupPoliciesCard({ domain, onToast }: { domain: DomainItem; on
         <div>
           <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Clock size={14} color="var(--accent-primary)" />
-            <span>Otomatik Yedek Takvimi &amp; Saklama Politikası (Retention)</span>
+            <span>{t('schedule.title')}</span>
           </h3>
           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-            Belirlenen takvimde otomatik yedek alınır ve saklama limitini aşan en eski arşivler temizlenir.
+            {t('schedule.note')} · {zone}
           </div>
         </div>
       </div>
@@ -898,7 +947,8 @@ export function BackupPoliciesCard({ domain, onToast }: { domain: DomainItem; on
                 <th>Takvim (Cron)</th>
                 <th>Kapsam</th>
                 <th>Saklama</th>
-                <th style={{ textAlign: 'right' }}>Sil</th>
+                <th>{t('schedule.last')}</th>
+                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
               </tr>
             </thead>
             <tbody>
@@ -907,16 +957,17 @@ export function BackupPoliciesCard({ domain, onToast }: { domain: DomainItem; on
                   <td className="mono">{p.schedule_cron}</td>
                   <td><span className="badge mono">{p.scope} → {p.target}</span></td>
                   <td className="mono tabular">Son {p.retention_count} yedek</td>
+                  <td>
+                    <span className={`badge ${!p.enabled ? '' : p.last_status === 'completed' ? 'badge-ok' : p.last_status === 'running' ? 'badge-accent' : p.last_status ? 'badge-spark' : ''}`}>
+                      {t('schedule.' + (!p.enabled ? 'paused' : p.last_status || 'waiting'))}
+                    </span>
+                    {p.last_run_at && <div style={{fontSize:11,color:'var(--text-muted)'}}>{new Date(p.last_run_at).toLocaleString()}</div>}
+                  </td>
                   <td style={{ textAlign: 'right' }}>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-danger-ghost"
-                      onClick={async () => {
-                        await fetch(`/api/v1/backup-policies/${p.id}`, { method: 'DELETE' });
-                        onToast('Takvim silindi');
-                        void load();
-                      }}
-                    >
+                    <button type="button" className="btn" onClick={() => void changePolicy(p)}>
+                      {t(p.enabled ? 'schedule.pause' : 'schedule.resume')}
+                    </button>
+                    <button type="button" className="btn btn-icon btn-danger-ghost" title={t('common.delete')} onClick={() => void changePolicy(p,true)}>
                       <Trash2 size={12} />
                     </button>
                   </td>
