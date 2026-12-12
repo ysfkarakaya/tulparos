@@ -148,8 +148,8 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
   };
 
   return (
-    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div className="section-head" style={{ marginBottom: 0 }}>
+    <section className="plugin-catalog">
+      <div className="section-head page-heading">
         <div>
           <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span>{t('plugins.title')}</span>
@@ -179,7 +179,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
 
       {tab === 'installed' && (
         installed.length === 0 ? (
-          <div className="card" style={{ background: 'var(--bg-elevated)', textAlign: 'center', padding: 28 }}>
+          <div className="card" style={{ textAlign: 'center', padding: 28 }}>
             <Puzzle size={22} color="var(--text-muted)" />
             <div style={{ marginTop: 8, fontWeight: 500 }}>{t('plugins.emptyInstalled')}</div>
             <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => switchTab('marketplace')}>
@@ -191,7 +191,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
             {installed.map((p) => {
               const active = p.status === 'active';
               return (
-                <div key={p.id} className="card" style={{ background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div key={p.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                     <div>
                       <div style={{ fontWeight: 600 }}>{pluginName(p.id, p.name)}</div>
@@ -246,7 +246,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
       {tab === 'marketplace' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 12 }}>
           {marketplace.map((item) => (
-            <div key={item.manifest.id} className="card" style={{ background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div key={item.manifest.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                 <div>
                   <div style={{ fontWeight: 600 }}>{pluginName(item.manifest.id, item.manifest.name)}</div>

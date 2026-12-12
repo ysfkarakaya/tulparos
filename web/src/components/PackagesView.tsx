@@ -128,8 +128,7 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <section className="card">
-        <div className="section-head">
+      <div className="section-head page-heading">
           <div>
             <h2 className="section-title">{t('packages.title')}</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('packages.subtitle')}</div>
@@ -142,6 +141,7 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
           )}
         </div>
 
+      <section className="card data-list">
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -170,16 +170,16 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
               {packages.map((p) => (
                 <tr key={p.id}>
                   <td><strong>{p.name}</strong></td>
-                  <td className="mono tabular">{(p.disk_mb / 1024).toFixed(0)} GB / {(p.bandwidth_mb / 1024).toFixed(0)} GB</td>
-                  <td className="mono tabular">{p.max_inodes.toLocaleString()}</td>
-                  <td>
+                  <td data-label="Disk / BW" className="mono tabular">{(p.disk_mb / 1024).toFixed(0)} GB / {(p.bandwidth_mb / 1024).toFixed(0)} GB</td>
+                  <td data-label="Inodes" className="mono tabular">{p.max_inodes.toLocaleString()}</td>
+                  <td data-label={t('packages.policy')}>
                     <span className={`badge mono ${p.quota_policy === 'hard' ? 'badge-spark' : 'badge-ok'}`}>
                       {p.quota_policy.toUpperCase()}
                     </span>
                   </td>
-                  <td className="mono tabular">{p.max_domains} / {p.max_databases} / {p.max_mailboxes}</td>
-                  <td className="mono tabular">{p.hourly_mail_limit}/h</td>
-                  <td className="mono tabular">{p.cpu_limit_pct}% · {p.ram_limit_mb} MB</td>
+                  <td data-label="Domain / DB / Mail" className="mono tabular">{p.max_domains} / {p.max_databases} / {p.max_mailboxes}</td>
+                  <td data-label={t('packages.mailLimit')} className="mono tabular">{p.hourly_mail_limit}/h</td>
+                  <td data-label="CPU / RAM" className="mono tabular">{p.cpu_limit_pct}% · {p.ram_limit_mb} MB</td>
                   {currentUser.role !== 'customer' && (
                     <td style={{ textAlign: 'right' }}>
                       {canManage(p) && (

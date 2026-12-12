@@ -1,3 +1,4 @@
+import { RowActions } from './RowActions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -867,26 +868,54 @@ export function DomainsView({
   const toggleRowCheck = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
-  const allChecked = domainRows.length > 0 && selectedIds.length === domainRows.length;
+  const allChecked = domainRows.length > 0 && domainRows.every(({ domain }) => selectedIds.includes(domain.id));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {isAdmin && <SiteRouterControl isAdmin={true} onToast={onToast} />}
 
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="section-head" style={{ marginBottom: 0 }}>
+        <div className="section-head page-heading" style={{ marginBottom: 0 }}>
           <div>
             <h2 className="section-title">{t('domains.title')}</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('domains.subtitle')}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            {domains.length > 0 && (
-              <>
+            <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+              <Plus size={14} />
+              {t('domains.newDomain')}
+            </button>
+          </div>
+        </div>
+
+      <section className="card data-list">
+        {domains.length > 0 && (
+          <div className="list-tools">
+            <div className="tabs filter-tabs">
+              {[
+                { id: 'all', label: `${t('directory.all')} (${domains.length})` },
+                { id: 'primary', label: `${t('directory.primary')} (${domains.filter((d) => d.type === 'primary').length})` },
+                { id: 'sub', label: `${t('directory.sub')} (${domains.filter((d) => d.type !== 'primary').length})` },
+                { id: 'php', label: 'PHP' },
+                { id: 'proxy', label: 'Node / Proxy' },
+                { id: 'maint', label: t('directory.maintenance') },
+              ].map((f) => (
+                <button
+                  key={f.id} aria-pressed={listFilter === f.id}
+                  type="button"
+                  className={`tab-btn ${listFilter === f.id ? 'active' : ''}`}
+                  onClick={() => setListFilter(f.id as typeof listFilter)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="view-options">
                 <div className="t-input-wrap has-prefix" style={{ width: 210 }}>
                   <span className="t-input-prefix"><Search size={13} /></span>
                   <input
                     className="input input-sm"
-                    placeholder={t('hub.searchDomains')}
+                    type="search" aria-label={t('hub.searchDomains')} placeholder={t('hub.searchDomains')}
                     value={domainQuery}
                     onChange={(e) => setDomainQuery(e.target.value)}
                   />
@@ -898,7 +927,7 @@ export function DomainsView({
                     onClick={() => setGroupedView(true)}
                     title="Ana domainlerin altında alt domainleri grupla"
                   >
-                    <Layers size={12} /> Gruplu
+                    <Layers size={12} /> {t('directory.grouped')}
                   </button>
                   <button
                     type="button"
@@ -906,41 +935,10 @@ export function DomainsView({
                     onClick={() => setGroupedView(false)}
                     title="Düz liste görünümü"
                   >
-                    <List size={12} /> Düz
+                    <List size={12} /> {t('directory.flat')}
                   </button>
                 </div>
-              </>
-            )}
-            <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
-              <Plus size={14} />
-              {t('domains.newDomain')}
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Chips & Bulk Operations Bar */}
-        {domains.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <div className="tabs">
-              {[
-                { id: 'all', label: `Tümü (${domains.length})` },
-                { id: 'primary', label: `Ana (${domains.filter((d) => d.type === 'primary').length})` },
-                { id: 'sub', label: `Alt (${domains.filter((d) => d.type !== 'primary').length})` },
-                { id: 'php', label: 'PHP' },
-                { id: 'proxy', label: 'Node / Proxy' },
-                { id: 'maint', label: 'Bakım Modu' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`tab-btn ${listFilter === f.id ? 'active' : ''}`}
-                  onClick={() => setListFilter(f.id as typeof listFilter)}
-                >
-                  {f.label}
-                </button>
-              ))}
             </div>
-
             {selectedIds.length > 0 && (
               <div
                 style={{
@@ -994,21 +992,23 @@ export function DomainsView({
             </button>
           </div>
         ) : (
-          <div className="table-wrap">
+          !domainRows.length ? <div className="list-empty">{t('common.emptyList')}
+            <button type="button" className="btn" onClick={() => { setDomainQuery(''); setListFilter('all'); }}>{t('common.resetList')}</button>
+          </div> : <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th style={{ width: 32 }}>
                     <input
                       type="checkbox"
-                      checked={allChecked}
+                      aria-label={t('common.selectRows')} checked={allChecked}
                       onChange={() => setSelectedIds(allChecked ? [] : domainRows.map((r) => r.domain.id))}
                     />
                   </th>
                   <th>Domain</th>
                   <th>Runtime</th>
-                  <th>Durum</th>
-                  <th style={{ textAlign: 'right' }}>Hızlı Erişim &amp; İşlemler</th>
+                  <th>{t('services.status')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('directory.actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1024,14 +1024,14 @@ export function DomainsView({
                       onClick={() => openDomain(d)}
                     >
                       <td onClick={(e) => e.stopPropagation()}>
-                        <input type="checkbox" checked={checked} onChange={() => toggleRowCheck(d.id)} />
+                        <input type="checkbox" aria-label={d.name} checked={checked} onChange={() => toggleRowCheck(d.id)} />
                       </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: isChild ? 20 : 0 }}>
                           {isChild && <CornerDownRight size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span className={`dot ${d.maintenance_mode ? 'dot-warn' : 'dot-ok'}`} />
+                              <Globe size={16} color="var(--text-muted)" /><span className={`dot ${d.maintenance_mode ? 'dot-warn' : 'dot-ok'}`} />
                               <strong className="mono">{d.name}</strong>
                               {d.type !== 'primary' && (
                                 <span className="badge mono" style={{ fontSize: 10 }}>
@@ -1042,7 +1042,7 @@ export function DomainsView({
                                 <span className="badge mono" style={{ fontSize: 10 }}>/{d.custom_root_subpath}</span>
                               )}
                             </div>
-                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            <span className="mono root-path" title={d.document_root}>
                               {d.document_root}
                             </span>
                           </div>
@@ -1062,39 +1062,41 @@ export function DomainsView({
                       </td>
                       <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          <button type="button" className="btn btn-icon" title="Dosya Yöneticisi" onClick={() => openDomain(d, 'files')}>
+                          <button type="button" className="btn btn-icon" title={t('directory.files')} onClick={() => openDomain(d, 'files')}>
                             <FolderOpen size={12} />
                           </button>
-                          <button type="button" className="btn btn-icon" title="DNS & Yayın" onClick={() => openDomain(d, 'dns')}>
-                            <Network size={12} />
-                          </button>
-                          <button type="button" className="btn btn-icon" title="PHP, Web & Güvenlik" onClick={() => openDomain(d, 'web')}>
-                            <Sliders size={12} />
-                          </button>
-                          <button type="button" className="btn btn-icon" title="Yedek & Cron" onClick={() => openDomain(d, 'backups')}>
-                            <Archive size={12} />
-                          </button>
-                          <a
-                            href={`https://${d.name}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-icon"
-                            style={{ textDecoration: 'none' }}
-                            title={`https://${d.name}`}
-                          >
-                            <ExternalLink size={12} />
-                          </a>
-                          <button type="button" className="btn btn-primary" onClick={() => openDomain(d)}>
+                          <button type="button" className="btn manage-link" onClick={() => openDomain(d)}>
                             {t('domains.openHub')}
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-icon btn-danger-ghost"
-                            title={t('common.delete')}
-                            onClick={() => setConfirmDelDom(d)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          <RowActions name={d.name}>
+                            <button type="button" className="btn btn-icon" onClick={() => openDomain(d, 'dns')}>
+                              <Network size={15} />{t('common.dnsAction')}
+                            </button>
+                            <button type="button" className="btn btn-icon" onClick={() => openDomain(d, 'web')}>
+                              <Sliders size={15} />{t('common.webAction')}
+                            </button>
+                            <button type="button" className="btn btn-icon" onClick={() => openDomain(d, 'backups')}>
+                              <Archive size={15} />{t('common.backupAction')}
+                            </button>
+                            <a
+                              href={`https://${d.name}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn btn-icon"
+                              style={{ textDecoration: 'none' }}
+                              title={`https://${d.name}`}
+                            >
+                              <ExternalLink size={15} />{t('common.visitSite')}
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              title={t('common.delete')}
+                              onClick={() => setConfirmDelDom(d)}
+                            >
+                              <Trash2 size={15} />{t('common.delete')}
+                            </button>
+                          </RowActions>
                         </div>
                       </td>
                     </tr>

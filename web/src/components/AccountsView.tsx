@@ -1,6 +1,7 @@
+import { RowActions } from './RowActions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, Pencil, PlayCircle, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Eye, LogIn, PauseCircle, Pencil, PlayCircle, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
 
@@ -41,8 +42,9 @@ export function AccountsView({
   const [packageId, setPackageId] = useState(packages[0]?.id || '');
   const [busy, setBusy] = useState(false);
 
+  const [sort, setSort] = useState<'asc' | 'desc' | null>(null);
   const visible = useMemo(() => {
-    return users.filter((u) => {
+    const rows = users.filter((u) => {
       if (filter === 'reseller' && u.role !== 'reseller') return false;
       if (filter === 'customer' && u.role !== 'customer') return false;
       if (filter === 'suspended' && u.status !== 'suspended') return false;
@@ -52,7 +54,9 @@ export function AccountsView({
       }
       return true;
     });
-  }, [users, filter, query]);
+    if (!sort) return rows;
+    return rows.sort((a, b) => a.username.localeCompare(b.username, undefined, { numeric: true }) * (sort === 'asc' ? 1 : -1));
+  }, [users, filter, query, sort]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,27 +158,13 @@ export function AccountsView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <section className="card">
-        <div className="section-head">
+      <div className="section-head page-heading">
           <div>
             <h2 className="section-title">{t('accounts.title')}</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('accounts.subtitle')}</div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="tabs">
-              {(['all', 'reseller', 'customer', 'suspended'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`tab-btn ${filter === tab ? 'active' : ''}`}
-                  onClick={() => setFilter(tab)}
-                >
-                  {t(`accounts.filter_${tab}`)}
-                </button>
-              ))}
-            </div>
-
             {canCreate && (
               <button
                 type="button"
@@ -191,22 +181,44 @@ export function AccountsView({
           </div>
         </div>
 
-        <div style={{ marginBottom: 12, maxWidth: 320, position: 'relative' }}>
+      <section className="card data-list">
+        <div className="list-tools">
+            <div className="tabs filter-tabs">
+              {(['all', 'reseller', 'customer', 'suspended'] as const).map((tab) => (
+                <button
+                  key={tab} aria-pressed={tab === filter}
+                  type="button"
+                  className={`tab-btn ${filter === tab ? 'active' : ''}`}
+                  onClick={() => setFilter(tab)}
+                >
+                  {t(`accounts.filter_${tab}`)}
+                  <span>{tab === 'all' ? users.length : users.filter(u => tab === 'suspended' ? u.status === tab : u.role === tab).length}</span>
+                </button>
+              ))}
+            </div>
+
+          <div className="list-search">
           <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
           <input
             className="input"
             style={{ paddingLeft: 30 }}
-            placeholder={t('accounts.searchPlaceholder')}
+            type="search" aria-label={t('accounts.searchPlaceholder')} placeholder={t('accounts.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          </div>
         </div>
 
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>{t('accounts.colUser')}</th>
+                <th aria-sort={sort === 'asc' ? 'ascending' : sort === 'desc' ? 'descending' : 'none'}>
+                  <button type="button" className="sort-name" onClick={() => setSort(sort === null ? 'asc' : sort === 'asc' ? 'desc' : null)}>
+                    {t('accounts.colUser')}
+                    {sort === 'asc' ? <ArrowUp size={14} /> : sort === 'desc' ? <ArrowDown size={14} /> : <ArrowUpDown size={14} />}
+                  </button>
+                </th>
                 <th>{t('accounts.colRole')}</th>
                 <th>{t('accounts.colPackage')}</th>
                 <th>
@@ -225,6 +237,10 @@ export function AccountsView({
               </tr>
             </thead>
             <tbody>
+              {!visible.length && <tr><td colSpan={6}><div className="list-empty">
+                {t('common.emptyList')}
+                {(query || filter !== 'all') && <button type="button" className="btn" onClick={() => { setQuery(''); setFilter('all'); }}>{t('common.resetList')}</button>}
+              </div></td></tr>}
               {visible.map((u) => {
                 const diskPct = u.quota && u.quota.disk_mb > 0 ? Math.min(100, (u.quota.used_disk_mb / u.quota.disk_mb) * 100) : 0;
                 const warnColor =
@@ -241,14 +257,14 @@ export function AccountsView({
                 return (
                   <tr key={u.id}>
                     <td>
-                      <div style={{ fontWeight: 500 }}>{u.username}</div>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {u.email}
-                      </div>
+                      <button type="button" className="user-link" onClick={() => setInspectUser(u)}>
+                        <span className="avatar-mark" aria-hidden="true">{u.username.slice(0, 2).toUpperCase()}</span>
+                        <span>{u.username}<small>{u.email}</small></span>
+                      </button>
                     </td>
                     <td>
-                      <span className={`badge mono ${u.role === 'admin' ? 'badge-spark' : u.role === 'reseller' ? 'badge-accent' : ''}`}>
-                        {u.role}
+                      <span className={`badge ${u.role === 'admin' ? 'badge-spark' : u.role === 'reseller' ? 'badge-accent' : ''}`}>
+                        {t(`directory.${u.role}`, u.role)}
                       </span>
                     </td>
                     <td>
@@ -274,13 +290,13 @@ export function AccountsView({
                           </div>
                         </div>
                       ) : (
-                        <span className="mono" style={{ color: 'var(--text-muted)' }}>Unlimited</span>
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>{t('directory.unlimited')}</span>
                       )}
                     </td>
                     <td>
                       <span className={`badge ${u.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>
                         <span className={`dot ${u.status === 'active' ? 'dot-ok' : 'dot-warn'}`} />
-                        {u.status}
+                        {t(`directory.${u.status}`, u.status)}
                       </span>
                     </td>
                     <td style={{ textAlign: 'right' }}>
@@ -291,24 +307,26 @@ export function AccountsView({
                               <LogIn size={12} />
                               {t('accounts.impersonate')}
                             </button>
-                            <button type="button" className="btn" onClick={() => openEditUser(u)} title={t('common.edit')}>
-                              <Pencil size={12} />
-                            </button>
-                            <button type="button" className="btn" onClick={() => void toggleSuspend(u)}>
-                              {u.status === 'active' ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
-                              {u.status === 'active' ? t('accounts.suspend') : t('accounts.unsuspend')}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-icon btn-danger-ghost"
-                              onClick={() => setDeleteUser(u)}
-                              title={t('common.delete')}
-                            >
-                              <Trash2 size={12} />
-                            </button>
+                            <RowActions name={u.username}>
+                              <button type="button" className="btn" onClick={() => openEditUser(u)} title={t('common.edit')}>
+                                <Pencil size={14} />{t('common.edit')}
+                              </button>
+                              <button type="button" className="btn" onClick={() => void toggleSuspend(u)}>
+                                {u.status === 'active' ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
+                                {u.status === 'active' ? t('accounts.suspend') : t('accounts.unsuspend')}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-icon btn-danger-ghost"
+                                onClick={() => setDeleteUser(u)}
+                                title={t('common.delete')}
+                              >
+                                <Trash2 size={14} />{t('common.delete')}
+                              </button>
+                            </RowActions>
                           </>
                         )}
-                        <button type="button" className="btn" onClick={() => setInspectUser(u)}>
+                        <button type="button" className="btn btn-icon" title={t('services.inspect')} onClick={() => setInspectUser(u)}>
                           <Eye size={12} />
                         </button>
                       </div>

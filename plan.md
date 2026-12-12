@@ -605,3 +605,7 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 ## Geliştirici dosya çalışma alanı
 - [x] Klasör ağacı, çoklu seçim, sekmeli CodeMirror ve toplu kaydetme
 - [x] Sürüm denetimli kayıt, yeni dosya çakışması ve kaydedilmemiş sekme uyarıları
+
+## Panel tasarımı
+- [x] İçerik kartları, tablolar, sekmeler, form kontrolleri ve işlem menüleri
+- [x] Dar ekranlarda hesap, domain ve paket kartları

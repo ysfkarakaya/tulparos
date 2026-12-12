@@ -1,3 +1,4 @@
+import { RowActions } from './components/RowActions';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1182,7 +1183,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="content-scroll">
+        <main className="content-scroll" data-page={activePage}>
           <Suspense fallback={<div className="card mono" style={{ padding: 24, color: 'var(--text-muted)' }}>Loading module...</div>}>
           {activePage === 'domains' && (
             <DomainsView
@@ -1281,7 +1282,7 @@ export function App() {
               <section className="hero-strip">
                 <div className="hero-top">
                   <div className="hero-identity">
-                    <span className="dot dot-ok dot-pulse" />
+                    <span className="server-mark"><Server size={20} /></span>
                     <h1 className="hero-host mono">{metrics?.hostname || 'tulpar-node'}</h1>
                     <span className="badge mono">{metrics?.platform || `${health.os}/${health.arch}`}</span>
                     <span className="badge badge-accent mono">{t('hero.liveStream')}</span>
@@ -1389,7 +1390,7 @@ export function App() {
                 <div className="card">
                   <div className="section-head">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <h2 className="section-title">{t('chart.title')}</h2>
+                      <h2 className="section-title"><Activity size={17} />{t('chart.title')}</h2>
                       <span className="badge badge-ok mono">LIVE</span>
                     </div>
                     <div className="tabs">
@@ -1432,7 +1433,7 @@ export function App() {
                 <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                   <div>
                     <div className="section-head">
-                      <h2 className="section-title">{t('security.title')}</h2>
+                      <h2 className="section-title"><Shield size={17} />{t('security.title')}</h2>
                       <span className="badge badge-spark mono">{health.mode}</span>
                     </div>
 
@@ -1498,7 +1499,7 @@ export function App() {
               <section className="grid-ops">
                 <div className="card">
                   <div className="section-head">
-                    <h2 className="section-title">{t('services.title')}</h2>
+                    <h2 className="section-title"><Server size={17} />{t('services.title')}</h2>
                     <div className="tabs">
                       <button type="button" className={`tab-btn ${svcFilter === 'all' ? 'active' : ''}`} onClick={() => setSvcFilter('all')}>
                         {t('services.filterAll')} ({services.length})
@@ -1549,16 +1550,16 @@ export function App() {
                                         <Play size={12} />{t('services.start')}
                                       </button>
                                     ) : (
-                                      <>
+                                      <RowActions name={svc.display_name}>
                                         <button type="button" className="btn" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'restart')}>
                                           <RotateCw size={12} />{t('services.restart')}
                                         </button>
                                         {svc.name !== 'TulparOS-Core' && (
-                                          <button type="button" className="btn" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'stop')}>
+                                          <button type="button" className="btn btn-danger-ghost" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'stop')}>
                                             <Square size={12} />{t('services.stop')}
                                           </button>
                                         )}
-                                      </>
+                                      </RowActions>
                                     )
                                   )}
                                   <button type="button" className="btn" onClick={() => setSelectedSvc(svc)}>
@@ -1577,7 +1578,7 @@ export function App() {
                 <div className="card">
                   <div className="section-head">
                     <div>
-                      <h2 className="section-title">{t('audit.title')}</h2>
+                      <h2 className="section-title"><Clock size={17} />{t('audit.title')}</h2>
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{t('audit.subtitle')}</div>
                     </div>
                     <span className="badge mono tabular">{audit.length}</span>

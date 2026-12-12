@@ -230,9 +230,9 @@ export function RuntimesView({ me, onToast }: Props) {
       </div>
 
       {/* Catalog Table */}
-      <div className="card">
-        <div className="section-head">
-          <div className="tabs">
+      <div className="card data-list">
+        <div className="list-tools">
+          <div className="tabs filter-tabs">
             {(['all', 'php', 'node', 'python'] as const).map((eng) => (
               <button
                 key={eng}

@@ -50,3 +50,8 @@
 - DomainFileManager ile CodeEditor ortak FileExplorer kullanır. Ctrl+P yüklenen klasörleri filtreler. Ctrl+S etkin sekmeyi, Ctrl+Shift+S değişen sekmeleri kaydeder.
 - Dosya API'si ETag, If-Match ve If-None-Match destekler. Editör UTF-8 metin ve dosya başına 2 MiB ile sınırlıdır. Kaydedilmemiş içerik yalnızca açık sekmede tutulur.
 - Chromium ve geçici Go sandbox ile iki dosya kaydı, sekmeler arası geri alma, arama, yeni dosya, kayıt çakışması ve kapatma uyarısı sınandı.
+
+## Panel görünümü
+- Ortak içerik stilleri web/src/styles/panel.css içinde. Header ve ana navigasyon tokens.css kullanıyor.
+- RowActions satır menüsü hesap, domain ve servis listelerinde kullanılır. Hesap ve domain listeleri 880 px, paketler 940 px kapsayıcı genişliğinde kart düzenine geçer.
+- Sandbox görüntüleri ve karşılaştırma docs/panel-preview/README.md içinde.
