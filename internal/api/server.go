@@ -83,6 +83,7 @@ func NewServer(
 		startedAt: time.Now(),
 	}
 	s.hostingSvc.SeedDefaultRuntimes(context.Background(), filepath.Join(cfg.DataDir, "runtimes"))
+	s.hostingSvc.StartBackgroundWorkers(context.Background(), cfg.Sandbox)
 	s.seedInitialAudit()
 	s.router = s.buildRouter()
 	return s
@@ -131,6 +132,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Post("/auth/setup", s.handleSetup)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/webhooks/git/{token}", s.handlePublicGitWebhook)
+		r.Post("/agent/heartbeat", s.handleAgentHeartbeat)
 
 		// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
 		r.Group(func(r chi.Router) {
@@ -289,6 +291,15 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/system/metrics", s.handleMetrics)
 			r.Get("/system/timeseries", s.handleTimeSeries)
 			r.Get("/system/overview", s.handleOverview)
+			r.Post("/system/usage-scan", s.handleUsageScan)
+			r.Get("/dns/ddns", s.handleGetDDNS)
+			r.Put("/dns/ddns", s.handleSaveDDNS)
+			r.Post("/dns/ddns/sync", s.handleSyncDDNS)
+			r.Get("/mail/queue", s.handleListMailQueue)
+			r.Post("/mail/queue", s.handleEnqueueMail)
+			r.Post("/mail/queue/{id}/retry", s.handleRetryMailQueue)
+			r.Delete("/mail/queue/{id}", s.handleDeleteMailQueue)
+			r.Get("/terminal/ws", s.handleTerminalWS)
 			r.Get("/services", s.handleListServices)
 			r.Get("/services/{name}/logs", s.handleServiceLogs)
 			r.Post("/services/{name}/{action}", s.handleServiceAction)

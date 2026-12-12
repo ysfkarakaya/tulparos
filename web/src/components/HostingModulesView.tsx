@@ -114,6 +114,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
+  const [ddns, setDdns] = useState<{ enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
   const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
   const [dnsType, setDnsType] = useState('A');
@@ -122,6 +123,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
   const [dnsPrio, setDnsPrio] = useState(10);
 
   // Mail
+  const [mailTab, setMailTab] = useState<'mailboxes' | 'queue'>('mailboxes');
+  const [mailQueue, setMailQueue] = useState<Array<{ id: string; sender: string; recipient: string; subject: string; status: string; attempts: number; created_at: string }>>([]);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
   const [editMb, setEditMb] = useState<(Mailbox & { password: string }) | null>(null);
   const [mailHealth, setMailHealth] = useState<MailHealth | null>(null);
@@ -179,13 +182,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   const loadModuleData = useCallback(async () => {
     if (page === 'dns' && domainId) {
-      const r = await fetch(`/api/v1/domains/${domainId}/dns`);
+      const [r, dRes] = await Promise.all([
+        fetch(`/api/v1/domains/${domainId}/dns`),
+        fetch('/api/v1/dns/ddns'),
+      ]);
       if (r.ok) setDnsRecords(((await r.json()) as { records: DNSRecord[] }).records || []);
+      if (dRes.ok) setDdns(((await dRes.json()) as { ddns: typeof ddns }).ddns || null);
     } else if (page === 'mail' && domainId) {
-      const [mRes, hRes, rRes] = await Promise.all([
+      const [mRes, hRes, rRes, qRes] = await Promise.all([
         fetch(`/api/v1/domains/${domainId}/mailboxes`),
         fetch(`/api/v1/domains/${domainId}/mail/health`),
         fetch('/api/v1/mail/relay'),
+        fetch(`/api/v1/mail/queue?domain_id=${domainId}`),
       ]);
       if (mRes.ok) setMailboxes(((await mRes.json()) as { mailboxes: Mailbox[] }).mailboxes || []);
       if (hRes.ok) setMailHealth((await hRes.json()) as MailHealth);
@@ -193,6 +201,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
         const rd = (await rRes.json()) as { enabled: boolean; host: string; port: number; username: string };
         setRelay({ ...rd, password: '' });
       }
+      if (qRes.ok) setMailQueue(((await qRes.json()) as { queue: typeof mailQueue }).queue || []);
     } else if (page === 'databases') {
       const r = await fetch('/api/v1/databases');
       if (r.ok) setDbs(((await r.json()) as { databases: HostedDB[] }).databases || []);
@@ -284,6 +293,60 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             </button>
             <button type="button" className="btn" onClick={() => void openBind()}>
               <Code2 size={13} /> BIND Export
+            </button>
+          </div>
+        </div>
+
+        {/* DDNS Watcher Bar (plan.md §11.3) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '9px 12px',
+            borderRadius: 8,
+            border: '1px solid var(--border-subtle)',
+            background: 'var(--bg-canvas)',
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <strong>DDNS Watcher</strong>
+            <span className="mono" style={{ color: 'var(--text-muted)' }}>
+              IP: {ddns?.last_ip || 'auto'} · updates: {ddns?.updated_count ?? 0}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {currentUser.role === 'admin' && (
+              <ToggleSwitch
+                checked={Boolean(ddns?.enabled)}
+                ariaLabel="DDNS Watcher"
+                onChange={async (next) => {
+                  await fetch('/api/v1/dns/ddns', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: next, provider: ddns?.provider || 'local', interval_sec: 300 }),
+                  });
+                  onToast(t('common.updatedOk'));
+                  void loadModuleData();
+                }}
+              />
+            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                const res = await fetch('/api/v1/dns/ddns/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                if (res.ok) {
+                  const data = (await res.json()) as { changed: number };
+                  onToast(`DDNS IP synced (${data.changed} record(s))`);
+                  void loadModuleData();
+                }
+              }}
+            >
+              Sync IP
             </button>
           </div>
         </div>
@@ -461,6 +524,14 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Stalwart Mail · DKIM/SPF/DMARC · Outbound Rate Limit · SMTP Relay</div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div className="tabs">
+                <button type="button" className={`tab-btn ${mailTab === 'mailboxes' ? 'active' : ''}`} onClick={() => setMailTab('mailboxes')}>
+                  Mailboxes ({mailboxes.length})
+                </button>
+                <button type="button" className={`tab-btn ${mailTab === 'queue' ? 'active' : ''}`} onClick={() => setMailTab('queue')}>
+                  Mail Queue ({mailQueue.length})
+                </button>
+              </div>
               <Select
                 mono
                 size="sm"
@@ -495,7 +566,85 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             </div>
           )}
 
-          <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }} onSubmit={createMb}>
+          {mailTab === 'queue' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    await fetch('/api/v1/mail/queue', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        domain_id: domainId,
+                        sender: `noreply@${activeDom?.name || 'example.com'}`,
+                        recipient: 'test@example.com',
+                        subject: 'TulparOS SMTP Queue Health Check',
+                      }),
+                    });
+                    void loadModuleData();
+                  }}
+                >
+                  <Plus size={12} /> Queue Test Mail
+                </button>
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Sender → Recipient</th>
+                      <th>Subject</th>
+                      <th>Status</th>
+                      <th>Attempts</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mailQueue.map((q) => (
+                      <tr key={q.id}>
+                        <td className="mono" style={{ fontSize: 12 }}>{q.sender} → {q.recipient}</td>
+                        <td>{q.subject}</td>
+                        <td><span className={`badge mono ${q.status === 'sent' ? 'badge-ok' : 'badge-spark'}`}>{q.status}</span></td>
+                        <td className="mono tabular">{q.attempts}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            {q.status !== 'sent' && (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={async () => {
+                                  await fetch(`/api/v1/mail/queue/${q.id}/retry`, { method: 'POST' });
+                                  void loadModuleData();
+                                }}
+                              >
+                                <Play size={11} /> Retry
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={async () => {
+                                await fetch(`/api/v1/mail/queue/${q.id}`, { method: 'DELETE' });
+                                void loadModuleData();
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {mailQueue.length === 0 && (
+                      <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>Mail kuyruğu temiz (0 bekleyen).</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <>
+              <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }} onSubmit={createMb}>
             <input className="input mono" style={{ width: 150 }} placeholder="info" value={mbPrefix} onChange={(e) => setMbPrefix(e.target.value)} required />
             <span className="mono" style={{ alignSelf: 'center', color: 'var(--text-muted)' }}>@{activeDom?.name}</span>
             <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
@@ -532,6 +681,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
               </tbody>
             </table>
           </div>
+            </>
+          )}
         </section>
 
         <Modal

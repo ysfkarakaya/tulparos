@@ -7,12 +7,13 @@ import (
 
 // Config holds runtime configuration for the TulparOS server.
 type Config struct {
-	Host    string
-	Port    int
-	Dev     bool
-	Sandbox bool
-	DataDir string
-	ViteURL string
+	Host       string
+	Port       int
+	Dev        bool
+	Sandbox    bool
+	TLSEnabled bool
+	DataDir    string
+	ViteURL    string
 }
 
 // DefaultConfig returns safe development-friendly defaults.

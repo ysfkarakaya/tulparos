@@ -104,6 +104,25 @@ func runServer(ctx context.Context, cfg config.Config, safeMode bool) error {
 
 	errCh := make(chan error, 1)
 	go func() {
+		if cfg.TLSEnabled {
+			hostname, _ := os.Hostname()
+			certPath, keyPath, tlsErr := api.EnsureSelfSignedTLS(filepath.Join(cfg.DataDir, "certs"), hostname)
+			if tlsErr != nil {
+				errCh <- tlsErr
+				return
+			}
+			logger.Info("TulparOS server listening (HTTPS/TLS)",
+				"url", fmt.Sprintf("https://%s", cfg.Addr()),
+				"cert", certPath,
+				"mode", adapter.Mode(),
+				"sandbox", cfg.Sandbox,
+				"safe_mode", safeMode,
+			)
+			if err := httpSrv.ListenAndServeTLS(certPath, keyPath); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+			return
+		}
 		logger.Info("TulparOS server listening",
 			"url", fmt.Sprintf("http://%s", cfg.Addr()),
 			"mode", adapter.Mode(),
@@ -151,6 +170,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().IntVar(&cfg.Port, "port", cfg.Port, "Listen port")
 	cmd.Flags().BoolVar(&cfg.Dev, "dev", false, "Enable development mode (CORS + Vite proxy)")
 	cmd.Flags().BoolVar(&cfg.Sandbox, "sandbox", false, "Run with in-memory SandboxOSAdapter (zero host changes)")
+	cmd.Flags().BoolVar(&cfg.TLSEnabled, "tls", false, "Serve panel over HTTPS with automatic ECDSA self-signed certificate")
 	cmd.Flags().StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Directory for tulpar.db and master.key")
 	cmd.Flags().StringVar(&cfg.ViteURL, "vite-url", "", "Optional Vite dev server URL (e.g. http://localhost:5173)")
 	return cmd

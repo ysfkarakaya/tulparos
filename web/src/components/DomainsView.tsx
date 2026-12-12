@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
@@ -21,6 +21,8 @@ import {
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
+
+const CodeEditor = lazy(() => import('./CodeEditor'));
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
@@ -663,18 +665,14 @@ export function DomainsView({
           }
         >
           {editingFile && (
-            <textarea
-              className="input mono"
-              rows={18}
-              value={editingFile.content}
-              onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                  e.preventDefault();
-                  void saveEditor();
-                }
-              }}
-            />
+            <Suspense fallback={<div className="mono" style={{ padding: 16, color: 'var(--text-muted)' }}>CodeMirror 6 loading...</div>}>
+              <CodeEditor
+                path={editingFile.path}
+                value={editingFile.content}
+                onChange={(next) => setEditingFile({ ...editingFile, content: next })}
+                onSave={() => void saveEditor()}
+              />
+            </Suspense>
           )}
         </Modal>
         <ConfirmModal

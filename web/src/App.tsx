@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -39,17 +39,19 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { AccountsView } from './components/AccountsView';
 import { AuthViews } from './components/AuthViews';
-import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
-import { DomainsView } from './components/DomainsView';
-import { EcosystemView } from './components/EcosystemView';
-import { HostingModulesView } from './components/HostingModulesView';
-import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
-import { PluginsView } from './components/PluginsView';
-import { RuntimesView } from './components/RuntimesView';
+
+const AccountsView = lazy(() => import('./components/AccountsView').then((m) => ({ default: m.AccountsView })));
+const AutomationView = lazy(() => import('./components/AutomationView').then((m) => ({ default: m.AutomationView })));
+const DomainsView = lazy(() => import('./components/DomainsView').then((m) => ({ default: m.DomainsView })));
+const EcosystemView = lazy(() => import('./components/EcosystemView').then((m) => ({ default: m.EcosystemView })));
+const HostingModulesView = lazy(() => import('./components/HostingModulesView').then((m) => ({ default: m.HostingModulesView })));
+const PackagesView = lazy(() => import('./components/PackagesView').then((m) => ({ default: m.PackagesView })));
+const PluginsView = lazy(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
+const RuntimesView = lazy(() => import('./components/RuntimesView').then((m) => ({ default: m.RuntimesView })));
+const WebTerminal = lazy(() => import('./components/WebTerminal'));
 import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
 import type {
   ActiveSlotItem,
@@ -130,8 +132,6 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const [consoleInput, setConsoleInput] = useState('');
-  const [consoleLines, setConsoleLines] = useState<string[]>([]);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -312,33 +312,6 @@ export function App() {
   };
 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-
-  const handleConsoleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cmd = consoleInput.trim().toLowerCase();
-    if (!cmd) return;
-    setConsoleInput('');
-    if (cmd === 'clear') {
-      setConsoleLines([]);
-      return;
-    }
-    const next: string[] = [`$ tulpar ${cmd}`];
-    if (cmd === 'status') {
-      next.push(
-        `TulparOS ${health?.version ?? '0.1.0'} | user=${currentUser?.username} (${currentUser?.role}) | mode=${health?.mode} | panel_ram=${metrics?.panel_ram_mb.toFixed(1) ?? '0'}MB`
-      );
-    } else if (cmd === 'services') {
-      services.forEach((s) => next.push(`  [${s.status.toUpperCase()}] ${s.name.padEnd(20)} :${s.port ?? '-'}`));
-    } else if (cmd === 'doctor') {
-      next.push(
-        `Host=${metrics?.hostname} (${metrics?.platform}) | CPU=${metrics?.cpu_cores} cores (${metrics?.cpu_percent.toFixed(1)}%) | RAM=${metrics?.mem_percent.toFixed(1)}%`
-      );
-      next.push(`Security Score: ${overview?.security_score ?? 80}/100 | Zero-Telemetry: ON`);
-    } else {
-      next.push(`Unknown sandbox command '${cmd}'. Try: status, doctor, services, clear`);
-    }
-    setConsoleLines((prev) => [...prev, ...next]);
-  };
 
   const timestamps = useMemo(() => samples.map((s) => s.timestamp), [samples]);
   const cpuSeries = useMemo(() => samples.map((s) => s.cpu_percent), [samples]);
@@ -797,6 +770,7 @@ export function App() {
         </header>
 
         <main className="content-scroll">
+          <Suspense fallback={<div className="card mono" style={{ padding: 24, color: 'var(--text-muted)' }}>Loading module...</div>}>
           {activePage === 'domains' && (
             <DomainsView
               uiSlots={uiSlots}
@@ -1209,6 +1183,7 @@ export function App() {
               </section>
             </>
           )}
+          </Suspense>
         </main>
 
         {consoleOpen && (
@@ -1216,30 +1191,15 @@ export function App() {
             <div className="console-head">
               <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 <Terminal size={13} color="#38bdf8" />
-                {t('console.title')}
+                {t('console.title')} · xterm.js WebSocket
               </span>
               <button type="button" className="btn btn-icon" onClick={() => setConsoleOpen(false)}>
                 <X size={13} />
               </button>
             </div>
-            <div className="console-body mono">
-              <div style={{ color: '#64748b' }}>{t('console.ready')}</div>
-              {consoleLines.map((line, i) => (
-                <div key={i} style={{ color: line.startsWith('$') ? '#38bdf8' : '#cbd5e1', whiteSpace: 'pre-wrap' }}>
-                  {line}
-                </div>
-              ))}
-            </div>
-            <form className="console-input-row" onSubmit={handleConsoleSubmit}>
-              <span className="mono" style={{ color: '#10b981' }}>tulpar&gt;</span>
-              <input
-                className="console-input mono"
-                placeholder={t('console.hint')}
-                value={consoleInput}
-                onChange={(e) => setConsoleInput(e.target.value)}
-                autoFocus
-              />
-            </form>
+            <Suspense fallback={<div className="console-body mono">Connecting WebSocket terminal...</div>}>
+              <WebTerminal />
+            </Suspense>
           </section>
         )}
       </div>
