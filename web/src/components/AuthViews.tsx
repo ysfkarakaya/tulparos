@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import type { HealthInfo, User } from '../types';
+import { PasswordInput } from './UI';
 
 interface AuthViewsProps {
   health: HealthInfo;
@@ -131,9 +132,7 @@ export function AuthViews({ health, theme, onToggleTheme, onToggleLang, onAuthen
               </label>
               <label className="field">
                 <span>{t('auth.password')}</span>
-                <input
-                  className="input"
-                  type="password"
+                <PasswordInput
                   minLength={8}
                   placeholder="••••••••"
                   value={setupPass}
@@ -177,9 +176,7 @@ export function AuthViews({ health, theme, onToggleTheme, onToggleLang, onAuthen
               </label>
               <label className="field">
                 <span>{t('auth.password')}</span>
-                <input
-                  className="input"
-                  type="password"
+                <PasswordInput
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required

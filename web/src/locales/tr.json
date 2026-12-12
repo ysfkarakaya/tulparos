@@ -136,7 +136,10 @@
     "default": "Varsayılan",
     "installed": "Yüklü",
     "available": "Kurulabilir",
-    "updateAvailable": "Güncelleme Var"
+    "updateAvailable": "Güncelleme Var",
+    "selectPlaceholder": "Seçiniz...",
+    "searchOptions": "Seçeneklerde ara...",
+    "noOptions": "Eşleşen seçenek bulunamadı."
   },
   "runtimes": {
     "title": "PHP & Runtime Sürüm Yöneticisi",

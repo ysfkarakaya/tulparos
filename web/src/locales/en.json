@@ -136,7 +136,10 @@
     "default": "Default",
     "installed": "Installed",
     "available": "Available",
-    "updateAvailable": "Update Available"
+    "updateAvailable": "Update Available",
+    "selectPlaceholder": "Select...",
+    "searchOptions": "Search options...",
+    "noOptions": "No matching options found."
   },
   "runtimes": {
     "title": "PHP & Runtime Version Manager",

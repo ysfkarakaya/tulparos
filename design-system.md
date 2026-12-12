@@ -206,3 +206,15 @@ Kullanıcı bir domaine tıkladığında her şeyi tek bir merkezden yönetir:
 - **Büyük Tablolarda Sayfalama & Anlık Filtre:** 500+ domain veya 1000+ DNS kaydı olan sunucularda donma olmadan hızlı filtreleme.
 - **Erişilebilirlik:** Tüm butonlarda `aria-label`, klavye `Tab` navigasyonu, net `:focus-visible` halkası, `prefers-reduced-motion` desteği.
 - **Tam Responsive:** Telefondan/tabletten acil durumda servis yeniden başlatma, site askıya alma ve log okuma sorunsuz çalışır (sidebar mobil drawer'a dönüşür).
+
+---
+
+## 10. Global Form & Etkileşim Bileşenleri Standardı (`web/src/components/UI.tsx`)
+
+Panel genelinde tutarlı kullanıcı alışkanlığı ve modern görünüm için tüm ekranlar aşağıdaki ortak global bileşen ve CSS kurallarını kullanır; **ham tarayıcı `<select>` veya düz şifre input'u yasaktır**:
+
+- **Genel `<Modal />`:** Ortalanmış dialog, cam efektli arka plan (`backdrop-filter: blur(4px)`), ikonlu başlık + alt açıklama, kaydırılabilir gövde, sabit alt aksiyon şeridi, `Esc` ve dış tıklama ile kapanma (`createPortal`).
+- **Aranabilir Global `<Select />`:** Tüm açılır listelerde dahili Türkçe uyumlu canlı arama kutusu, klavye navigasyonu (`↑`/`↓`/`Enter`/`Esc`), alt açıklama ve rozet (`badge`) desteği, `createPortal` ile Modal/Tablo içinde taşmadan otomatik yukarı/aşağı konumlanma.
+- **Minimalist `?` `<InfoTip />` & `<FieldLabel />`:** Teknik kavramların yanında 15px `?` rozeti; hover ve odaklanmada ekran kenarından taşmadan açıklayıcı ipucu gösterir.
+- **`<PasswordInput />` & `<ToggleSwitch />` & Özel Checkbox:** Şifre alanlarında göz ikonuyla göster/gizle, tüm form kontrollerinde tutarlı `38px` (`33px` compact) yükseklik, yumuşak odak halkası (`0 0 0 3px var(--accent-soft)`) ve özel stilize edilmiş checkbox'lar.
+- **History API URL Yönlendirmesi (`web/src/router.ts`):** Tüm menü, domain alt sayfaları (`/domains/<domain>`) ve sekmeler (`?tab=...`) tarayıcı URL geçmişi ve `F5` yenileme ile tam senkronizedir.

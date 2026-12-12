@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
 
 export interface ModalProps {
   open: boolean;
@@ -178,5 +187,291 @@ export function ToggleSwitch({
     >
       <span className="t-switch-thumb" />
     </button>
+  );
+}
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  description?: string;
+  badge?: string;
+  disabled?: boolean;
+  keywords?: string;
+}
+
+export interface SelectProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: SelectOption[];
+  placeholder?: string;
+  searchPlaceholder?: string;
+  searchable?: boolean;
+  disabled?: boolean;
+  mono?: boolean;
+  size?: 'md' | 'sm';
+  width?: number | string;
+  className?: string;
+}
+
+export function Select({
+  value,
+  onChange,
+  options,
+  placeholder,
+  searchPlaceholder,
+  searchable = true,
+  disabled = false,
+  mono = false,
+  size = 'md',
+  width,
+  className = '',
+}: SelectProps) {
+  const { t } = useTranslation();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number; openAbove: boolean }>({
+    top: 0,
+    left: 0,
+    width: 240,
+    openAbove: false,
+  });
+
+  const selectedOpt = useMemo(
+    () => options.find((o) => o.value === value) || null,
+    [options, value],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase('tr');
+    if (!q) return options;
+    return options.filter((o) => {
+      const hay = `${o.label} ${o.description || ''} ${o.badge || ''} ${o.value} ${o.keywords || ''}`.toLocaleLowerCase('tr');
+      return hay.includes(q);
+    });
+  }, [options, query]);
+
+  const reposition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const menuW = Math.max(r.width, 220);
+    const clampedLeft = Math.max(8, Math.min(window.innerWidth - 8 - menuW, r.left));
+    const spaceBelow = window.innerHeight - r.bottom;
+    const openAbove = spaceBelow < 260 && r.top > spaceBelow;
+    setCoords({
+      top: openAbove ? r.top - 6 : r.bottom + 6,
+      left: clampedLeft,
+      width: menuW,
+      openAbove,
+    });
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    setOpen(false);
+    setQuery('');
+  }, []);
+
+  const openMenu = () => {
+    if (disabled) return;
+    reposition();
+    const curIndex = options.findIndex((o) => o.value === value);
+    setActiveIdx(curIndex >= 0 ? curIndex : 0);
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      if (searchable) searchRef.current?.focus();
+    }, 10);
+
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      closeMenu();
+    };
+    const onResizeOrScroll = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      reposition();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeMenu();
+        triggerRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('resize', onResizeOrScroll);
+    window.addEventListener('scroll', onResizeOrScroll, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('resize', onResizeOrScroll);
+      window.removeEventListener('scroll', onResizeOrScroll, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [open, searchable, closeMenu, reposition]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  const commitOption = (opt: SelectOption) => {
+    if (opt.disabled) return;
+    onChange(opt.value);
+    closeMenu();
+    triggerRef.current?.focus();
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (filtered[activeIdx]) commitOption(filtered[activeIdx]);
+    }
+  };
+
+  return (
+    <div style={{ width: width ?? '100%', minWidth: 0 }}>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        disabled={disabled}
+        className={`t-select-trigger ${size === 'sm' ? 'sm' : ''} ${open ? 'open' : ''} ${mono ? 'mono' : ''} ${className}`}
+        onClick={() => (open ? closeMenu() : openMenu())}
+      >
+        <span className="t-select-val">
+          {selectedOpt ? (
+            <>
+              <span className="t-select-label">{selectedOpt.label}</span>
+              {selectedOpt.badge && <span className="t-select-pill">{selectedOpt.badge}</span>}
+            </>
+          ) : (
+            <span className="t-select-label t-select-placeholder">
+              {placeholder || t('common.selectPlaceholder')}
+            </span>
+          )}
+        </span>
+        <ChevronDown size={15} className="t-select-chevron" />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="t-select-menu"
+            role="listbox"
+            style={{
+              top: coords.top,
+              left: coords.left,
+              width: coords.width,
+              transform: coords.openAbove ? 'translateY(-100%)' : undefined,
+            }}
+            onKeyDown={handleMenuKeyDown}
+          >
+            {searchable && (
+              <div className="t-select-search-wrap">
+                <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  className="t-select-search"
+                  placeholder={searchPlaceholder || t('common.searchOptions')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="t-select-clear"
+                    onClick={() => {
+                      setQuery('');
+                      searchRef.current?.focus();
+                    }}
+                    aria-label="Clear search"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="t-select-list">
+              {filtered.length === 0 ? (
+                <div className="t-select-empty">{t('common.noOptions')}</div>
+              ) : (
+                filtered.map((opt, idx) => {
+                  const isSel = opt.value === value;
+                  const isAct = idx === activeIdx;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSel}
+                      disabled={opt.disabled}
+                      className={`t-select-opt ${isSel ? 'selected' : ''} ${isAct ? 'active' : ''} ${mono ? 'mono' : ''}`}
+                      onMouseEnter={() => setActiveIdx(idx)}
+                      onClick={() => commitOption(opt)}
+                    >
+                      <span className="t-select-opt-main">
+                        <span className="t-select-opt-label">{opt.label}</span>
+                        {opt.description && <span className="t-select-opt-desc">{opt.description}</span>}
+                      </span>
+                      <span className="t-select-opt-right">
+                        {opt.badge && <span className="t-select-pill">{opt.badge}</span>}
+                        {isSel && <Check size={14} style={{ color: 'var(--accent-primary)' }} />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+export function PasswordInput({
+  className = '',
+  style,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="t-input-wrap has-suffix" style={style}>
+      <input
+        {...rest}
+        type={visible ? 'text' : 'password'}
+        className={`input ${className}`}
+      />
+      <button
+        type="button"
+        className="t-input-suffix"
+        tabIndex={-1}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        onClick={() => setVisible((v) => !v)}
+      >
+        {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+      </button>
+    </div>
   );
 }

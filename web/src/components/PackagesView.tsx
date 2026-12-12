@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Package, Plus } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal } from './UI';
+import { FieldLabel, InfoTip, Modal, Select } from './UI';
 
 interface PackagesViewProps {
   currentUser: User;
@@ -156,13 +156,17 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
               <FieldLabel label="Max Inodes" tip={t('tips.inodes')} />
               <input className="input mono" type="number" value={maxInodes} onChange={(e) => setMaxInodes(Number(e.target.value))} />
             </label>
-            <label className="field">
+            <div className="field">
               <FieldLabel label={t('packages.policy')} tip={t('tips.quotaPolicy')} />
-              <select className="input" value={policy} onChange={(e) => setPolicy(e.target.value as 'soft' | 'hard')}>
-                <option value="soft">Soft (Warn)</option>
-                <option value="hard">Hard (Enforce)</option>
-              </select>
-            </label>
+              <Select
+                value={policy}
+                onChange={(val) => setPolicy(val as 'soft' | 'hard')}
+                options={[
+                  { value: 'soft', label: 'Soft (Warn)', description: 'Alerts at 80% / 95%' },
+                  { value: 'hard', label: 'Hard (Enforce)', description: 'Blocks writes at 100%' },
+                ]}
+              />
+            </div>
             <label className="field">
               <FieldLabel label="Max Domains" />
               <input className="input mono" type="number" value={maxDomains} onChange={(e) => setMaxDomains(Number(e.target.value))} />

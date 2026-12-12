@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { RuntimeVersion, User } from '../types';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch } from './UI';
 
 interface Props {
   me: User;
@@ -423,25 +423,35 @@ export function RuntimesView({ me, onToast }: Props) {
         }
       >
         <div className="form-grid-2">
-          <label className="field">
+          <div className="field">
             <FieldLabel label={t('runtimes.memoryLimit')} tip={t('tips.phpMemory')} />
-            <select className="input mono" value={memLimit} onChange={(e) => setMemLimit(e.target.value)}>
-              <option value="128M">128M</option>
-              <option value="256M">256M</option>
-              <option value="512M">512M</option>
-              <option value="1024M">1024M (1 GB)</option>
-            </select>
-          </label>
-          <label className="field">
+            <Select
+              mono
+              value={memLimit}
+              onChange={setMemLimit}
+              options={[
+                { value: '128M', label: '128M', description: 'Lightweight apps' },
+                { value: '256M', label: '256M', description: 'WordPress / Standard' },
+                { value: '512M', label: '512M', description: 'WooCommerce / Heavy' },
+                { value: '1024M', label: '1024M', badge: '1 GB' },
+              ]}
+            />
+          </div>
+          <div className="field">
             <FieldLabel label={t('runtimes.uploadMax')} tip={t('tips.phpUpload')} />
-            <select className="input mono" value={uploadMax} onChange={(e) => setUploadMax(e.target.value)}>
-              <option value="16M">16M</option>
-              <option value="64M">64M</option>
-              <option value="128M">128M</option>
-              <option value="256M">256M</option>
-              <option value="512M">512M</option>
-            </select>
-          </label>
+            <Select
+              mono
+              value={uploadMax}
+              onChange={setUploadMax}
+              options={[
+                { value: '16M', label: '16M' },
+                { value: '64M', label: '64M' },
+                { value: '128M', label: '128M' },
+                { value: '256M', label: '256M' },
+                { value: '512M', label: '512M' },
+              ]}
+            />
+          </div>
         </div>
 
         <label className="field">

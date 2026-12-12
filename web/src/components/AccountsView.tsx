@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal } from './UI';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
 
 interface AccountsViewProps {
   currentUser: User;
@@ -274,18 +274,22 @@ export function AccountsView({
               <FieldLabel label={t('auth.username')} />
               <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required />
             </label>
-            <label className="field">
+            <div className="field">
               <FieldLabel label={t('accounts.colRole')} />
-              <select
-                className="input"
+              <Select
                 value={currentUser.role === 'reseller' ? 'customer' : role}
-                onChange={(e) => setRole(e.target.value as 'reseller' | 'customer')}
                 disabled={currentUser.role === 'reseller'}
-              >
-                <option value="customer">Customer</option>
-                {currentUser.role === 'admin' && <option value="reseller">Reseller (Bayi)</option>}
-              </select>
-            </label>
+                onChange={(val) => setRole(val as 'reseller' | 'customer')}
+                options={
+                  currentUser.role === 'admin'
+                    ? [
+                        { value: 'customer', label: 'Customer', description: 'Standard hosting account' },
+                        { value: 'reseller', label: 'Reseller (Bayi)', description: 'Can provision sub-accounts' },
+                      ]
+                    : [{ value: 'customer', label: 'Customer' }]
+                }
+              />
+            </div>
           </div>
           <label className="field">
             <FieldLabel label={t('auth.email')} />
@@ -293,18 +297,21 @@ export function AccountsView({
           </label>
           <label className="field">
             <FieldLabel label={t('auth.password')} />
-            <input className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <PasswordInput minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
           </label>
-          <label className="field">
+          <div className="field">
             <FieldLabel label={t('accounts.colPackage')} tip={t('tips.quotaPolicy')} />
-            <select className="input" value={packageId} onChange={(e) => setPackageId(e.target.value)}>
-              {packages.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({(p.disk_mb / 1024).toFixed(0)} GB · {p.max_domains} domain)
-                </option>
-              ))}
-            </select>
-          </label>
+            <Select
+              value={packageId}
+              onChange={setPackageId}
+              options={packages.map((p) => ({
+                value: p.id,
+                label: p.name,
+                description: `${(p.disk_mb / 1024).toFixed(0)} GB Disk · ${p.max_domains} Domain`,
+                badge: p.quota_policy.toUpperCase(),
+              }))}
+            />
+          </div>
         </form>
       </Modal>
 

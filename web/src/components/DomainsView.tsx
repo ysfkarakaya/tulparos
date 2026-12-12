@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
@@ -95,6 +95,29 @@ export function DomainsView({
 
   const installedForEngine = (engine: string) =>
     runtimes.filter((r) => r.engine === engine && r.status !== 'available');
+
+  const runtimeEngineOptions: SelectOption[] = [
+    { value: 'php', label: 'PHP', description: 'WordPress, Laravel, Symfony' },
+    { value: 'static', label: 'Static HTML / SPA', description: 'React, Vue, Hugo, HTML' },
+    { value: 'node', label: 'Node.js', description: 'Next.js, Express, Reverse Proxy' },
+    { value: 'python', label: 'Python', description: 'Django, FastAPI, Reverse Proxy' },
+    { value: 'proxy', label: 'Reverse Proxy', description: 'Custom upstream HTTP/WS' },
+  ];
+
+  const versionOptionsFor = (engine: string, currentVal?: string): SelectOption[] => {
+    const list = installedForEngine(engine);
+    const opts: SelectOption[] = list.map((r) => ({
+      value: r.channel,
+      label: `${r.engine.toUpperCase()} ${r.channel}`,
+      description: `v${r.installed_version}`,
+      badge: r.is_default ? t('common.default') : undefined,
+      keywords: `${r.engine} ${r.channel} ${r.installed_version}`,
+    }));
+    if (currentVal && !opts.some((o) => o.value === currentVal)) {
+      opts.push({ value: currentVal, label: currentVal });
+    }
+    return opts;
+  };
 
   const handleEngineChange = (eng: DomainItem['runtime_type']) => {
     setNewRuntime(eng);
@@ -380,13 +403,13 @@ export function DomainsView({
             <div className="card form-stack">
               <h3 className="section-title">{t('domains.runtimeConfig')}</h3>
               <div className="form-grid-2">
-                <label className="field">
+                <div className="field">
                   <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
-                  <select
-                    className="input"
+                  <Select
                     value={selected.runtime_type}
-                    onChange={(e) => {
-                      const nextEng = e.target.value as DomainItem['runtime_type'];
+                    options={runtimeEngineOptions}
+                    onChange={(val) => {
+                      const nextEng = val as DomainItem['runtime_type'];
                       const inst = installedForEngine(nextEng);
                       const def = inst.find((r) => r.is_default) || inst[0];
                       void patchDomain({
@@ -394,38 +417,24 @@ export function DomainsView({
                         runtime_version: def ? def.channel : selected.runtime_version,
                       });
                     }}
-                  >
-                    <option value="php">PHP</option>
-                    <option value="static">Static HTML / SPA</option>
-                    <option value="node">Node.js (Reverse Proxy)</option>
-                    <option value="python">Python (Reverse Proxy)</option>
-                    <option value="proxy">Custom Reverse Proxy</option>
-                  </select>
-                </label>
-                <label className="field">
+                  />
+                </div>
+                <div className="field">
                   <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
-                  <select
-                    className="input mono"
+                  <Select
+                    mono
                     value={selected.runtime_version}
                     disabled={selected.runtime_type === 'static' || selected.runtime_type === 'proxy'}
-                    onChange={(e) => void patchDomain({ runtime_version: e.target.value })}
-                  >
-                    {installedForEngine(selected.runtime_type).map((r) => (
-                      <option key={r.id} value={r.channel}>
-                        {r.engine.toUpperCase()} {r.channel} ({r.installed_version}){r.is_default ? ` • ${t('common.default')}` : ''}
-                      </option>
-                    ))}
-                    {selected.runtime_version &&
-                      !installedForEngine(selected.runtime_type).some((r) => r.channel === selected.runtime_version) && (
-                        <option value={selected.runtime_version}>{selected.runtime_version}</option>
-                      )}
-                  </select>
+                    options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
+                    placeholder={t('domains.noInstalledVersions')}
+                    onChange={(val) => void patchDomain({ runtime_version: val })}
+                  />
                   {onOpenRuntimes && (
                     <button type="button" className="link-btn" onClick={onOpenRuntimes}>
                       {t('domains.manageVersionsLink')}
                     </button>
                   )}
-                </label>
+                </div>
               </div>
 
               <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
@@ -751,40 +760,25 @@ export function DomainsView({
           </label>
 
           <div className="form-grid-2">
-            <label className="field">
+            <div className="field">
               <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
-              <select
-                className="input"
+              <Select
                 value={newRuntime}
-                onChange={(e) => handleEngineChange(e.target.value as DomainItem['runtime_type'])}
-              >
-                <option value="php">PHP</option>
-                <option value="static">Static HTML / SPA</option>
-                <option value="node">Node.js (Reverse Proxy)</option>
-                <option value="python">Python (Reverse Proxy)</option>
-                <option value="proxy">Custom Reverse Proxy</option>
-              </select>
-            </label>
+                options={runtimeEngineOptions}
+                onChange={(val) => handleEngineChange(val as DomainItem['runtime_type'])}
+              />
+            </div>
 
             {(newRuntime === 'php' || newRuntime === 'node' || newRuntime === 'python') && (
-              <label className="field">
+              <div className="field">
                 <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
-                <select
-                  className="input mono"
+                <Select
+                  mono
                   value={newVersion}
-                  onChange={(e) => setNewVersion(e.target.value)}
-                >
-                  {installedForEngine(newRuntime).length === 0 ? (
-                    <option value="">{t('domains.noInstalledVersions')}</option>
-                  ) : (
-                    installedForEngine(newRuntime).map((r) => (
-                      <option key={r.id} value={r.channel}>
-                        {r.engine.toUpperCase()} {r.channel} ({r.installed_version})
-                        {r.is_default ? ` • ${t('common.default')}` : ''}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  options={versionOptionsFor(newRuntime)}
+                  placeholder={t('domains.noInstalledVersions')}
+                  onChange={setNewVersion}
+                />
                 {onOpenRuntimes && (
                   <div className="field-hint">
                     <button
@@ -799,7 +793,7 @@ export function DomainsView({
                     </button>
                   </div>
                 )}
-              </label>
+              </div>
             )}
           </div>
 

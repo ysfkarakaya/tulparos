@@ -16,7 +16,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { DomainItem, User } from '../types';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
 
@@ -264,10 +264,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             </h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>CoreDNS / Technitium / libdns · RFC 1035</div>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="input mono" style={{ width: 'auto' }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
-              {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Select
+              mono
+              size="sm"
+              width={210}
+              value={domainId}
+              onChange={setDomainId}
+              options={domains.map((d) => ({ value: d.id, label: d.name }))}
+            />
             <button type="button" className="btn btn-primary" onClick={() => void applyTemplate()}>
               <Wand2 size={13} /> {t('modules.applyTemplate')}
             </button>
@@ -277,10 +282,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
           </div>
         </div>
 
-        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={addRecord}>
-          <select className="input mono" style={{ width: 96 }} value={dnsType} onChange={(e) => setDnsType(e.target.value)}>
-            {['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS'].map((rt) => <option key={rt} value={rt}>{rt}</option>)}
-          </select>
+        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={addRecord}>
+          <Select
+            mono
+            size="sm"
+            width={108}
+            value={dnsType}
+            onChange={setDnsType}
+            options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS'].map((rt) => ({ value: rt, label: rt }))}
+          />
           <input className="input mono" style={{ width: 150 }} placeholder="@ / www / mail" value={dnsName} onChange={(e) => setDnsName(e.target.value)} required />
           <input className="input mono" style={{ flex: 1, minWidth: 200 }} placeholder="Value (IP, hostname, SPF...)" value={dnsVal} onChange={(e) => setDnsVal(e.target.value)} required />
           {dnsType === 'MX' && (
@@ -376,10 +386,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
               </h2>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Stalwart Mail · DKIM/SPF/DMARC · Outbound Rate Limit · SMTP Relay</div>
             </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <select className="input mono" style={{ width: 'auto' }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
-                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Select
+                mono
+                size="sm"
+                width={210}
+                value={domainId}
+                onChange={setDomainId}
+                options={domains.map((d) => ({ value: d.id, label: d.name }))}
+              />
               {currentUser.role === 'admin' && (
                 <button type="button" className="btn" onClick={() => setRelayOpen(true)}>
                   <Mail size={13} /> SMTP Relay
@@ -409,7 +424,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
           <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }} onSubmit={createMb}>
             <input className="input mono" style={{ width: 150 }} placeholder="info" value={mbPrefix} onChange={(e) => setMbPrefix(e.target.value)} required />
             <span className="mono" style={{ alignSelf: 'center', color: 'var(--text-muted)' }}>@{activeDom?.name}</span>
-            <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
+            <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
             <input className="input mono" style={{ width: 100 }} type="number" value={mbQuota} onChange={(e) => setMbQuota(Number(e.target.value))} title="Quota MB" />
             <input className="input mono" style={{ width: 90 }} type="number" value={mbHourly} onChange={(e) => setMbHourly(Number(e.target.value))} title="Hourly limit" />
             <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Forward to (optional)" value={mbForward} onChange={(e) => setMbForward(e.target.value)} />
@@ -494,7 +509,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             </label>
             <label className="field">
               <FieldLabel label="Password / API Key (AES-256-GCM Encrypted)" />
-              <input className="input" type="password" value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} />
+              <PasswordInput value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} />
             </label>
           </form>
         </Modal>
@@ -532,15 +547,22 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
           <span className="badge badge-ok mono"><Database size={11} /> {dbs.length}</span>
         </div>
 
-        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createDB}>
-          <select className="input mono" style={{ width: 135 }} value={dbEngine} onChange={(e) => setDbEngine(e.target.value as 'mariadb' | 'postgresql' | 'valkey')}>
-            <option value="mariadb">MariaDB</option>
-            <option value="postgresql">PostgreSQL</option>
-            <option value="valkey">Valkey Cache</option>
-          </select>
+        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createDB}>
+          <Select
+            mono
+            size="sm"
+            width={150}
+            value={dbEngine}
+            onChange={(val) => setDbEngine(val as 'mariadb' | 'postgresql' | 'valkey')}
+            options={[
+              { value: 'mariadb', label: 'MariaDB', description: 'MySQL compatible' },
+              { value: 'postgresql', label: 'PostgreSQL', description: 'Relational SQL' },
+              { value: 'valkey', label: 'Valkey Cache', description: 'Redis compatible' },
+            ]}
+          />
           <input className="input mono" style={{ width: 170 }} placeholder="app_prod" value={dbName} onChange={(e) => setDbName(e.target.value)} required />
           <input className="input mono" style={{ width: 160 }} placeholder="app_user" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required />
-          <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required />
+          <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required />
           <button type="submit" className="btn btn-primary"><Plus size={13} /> {t('modules.addDb')}</button>
         </form>
 
@@ -666,23 +688,44 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
         {bkTab === 'backups' ? (
           <>
-            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createBk}>
-              <select className="input mono" style={{ width: 190 }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
-                <option value="">All Panel Data</option>
-                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
-              <select className="input mono" style={{ width: 120 }} value={bkScope} onChange={(e) => setBkScope(e.target.value as 'full' | 'snapshot' | 'files' | 'database')}>
-                <option value="snapshot">Snapshot</option>
-                <option value="full">Full Backup</option>
-                <option value="files">Files Only</option>
-                <option value="database">DB Only</option>
-              </select>
-              <select className="input mono" style={{ width: 110 }} value={bkTarget} onChange={(e) => setBkTarget(e.target.value as 'local' | 's3' | 'r2' | 'sftp')}>
-                <option value="local">Local</option>
-                <option value="s3">AWS S3</option>
-                <option value="r2">Cloudflare R2</option>
-                <option value="sftp">Remote SFTP</option>
-              </select>
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createBk}>
+              <Select
+                mono
+                size="sm"
+                width={200}
+                value={domainId}
+                onChange={setDomainId}
+                options={[
+                  { value: '', label: 'All Panel Data' },
+                  ...domains.map((d) => ({ value: d.id, label: d.name })),
+                ]}
+              />
+              <Select
+                mono
+                size="sm"
+                width={140}
+                value={bkScope}
+                onChange={(val) => setBkScope(val as 'full' | 'snapshot' | 'files' | 'database')}
+                options={[
+                  { value: 'snapshot', label: 'Snapshot' },
+                  { value: 'full', label: 'Full Backup' },
+                  { value: 'files', label: 'Files Only' },
+                  { value: 'database', label: 'DB Only' },
+                ]}
+              />
+              <Select
+                mono
+                size="sm"
+                width={145}
+                value={bkTarget}
+                onChange={(val) => setBkTarget(val as 'local' | 's3' | 'r2' | 'sftp')}
+                options={[
+                  { value: 'local', label: 'Local' },
+                  { value: 's3', label: 'AWS S3' },
+                  { value: 'r2', label: 'Cloudflare R2' },
+                  { value: 'sftp', label: 'Remote SFTP' },
+                ]}
+              />
               <button type="submit" className="btn btn-primary"><Archive size={13} /> {t('modules.createBackup')}</button>
             </form>
 
@@ -712,13 +755,20 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
           </>
         ) : (
           <>
-            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createSftp}>
-              <select className="input mono" style={{ width: 190 }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
-                <option value="">Account Home</option>
-                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createSftp}>
+              <Select
+                mono
+                size="sm"
+                width={200}
+                value={domainId}
+                onChange={setDomainId}
+                options={[
+                  { value: '', label: 'Account Home' },
+                  ...domains.map((d) => ({ value: d.id, label: d.name })),
+                ]}
+              />
               <input className="input mono" style={{ width: 160 }} placeholder="sftp_site1" value={sftpUser} onChange={(e) => setSftpUser(e.target.value)} required />
-              <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={sftpPass} onChange={(e) => setSftpPass(e.target.value)} required />
+              <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={sftpPass} onChange={(e) => setSftpPass(e.target.value)} required />
               <button type="submit" className="btn btn-primary"><Plus size={13} /> Add SFTP</button>
             </form>
 
@@ -826,13 +876,20 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
       {fwTab === 'firewall' ? (
         <>
           {currentUser.role === 'admin' && (
-            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={addFW}>
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={addFW}>
               <input className="input mono" style={{ width: 200 }} placeholder="App-8080" value={fwName} onChange={(e) => setFwName(e.target.value)} required />
               <input className="input mono" style={{ width: 100 }} type="number" value={fwPort} onChange={(e) => setFwPort(Number(e.target.value))} required />
-              <select className="input mono" style={{ width: 90 }} value={fwProto} onChange={(e) => setFwProto(e.target.value as 'tcp' | 'udp')}>
-                <option value="tcp">TCP</option>
-                <option value="udp">UDP</option>
-              </select>
+              <Select
+                mono
+                size="sm"
+                width={100}
+                value={fwProto}
+                onChange={(val) => setFwProto(val as 'tcp' | 'udp')}
+                options={[
+                  { value: 'tcp', label: 'TCP' },
+                  { value: 'udp', label: 'UDP' },
+                ]}
+              />
               <button type="submit" className="btn btn-primary"><Plus size={13} /> Add Rule</button>
             </form>
           )}

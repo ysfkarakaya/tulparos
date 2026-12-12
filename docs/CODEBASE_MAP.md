@@ -152,258 +152,12 @@ web/
     App.tsx
     i18n.ts
     main.tsx
+    router.ts
     types.ts
   embed.go
 ```
 
 # Files
-
-## File: internal/api/handlers_runtimes.go
-```go
-package api
-⋮----
-import (
-	"encoding/json"
-	"net/http"
-	"path/filepath"
-	"github.com/go-chi/chi/v5"
-	"github.com/tulparos/tulparos/internal/core"
-)
-⋮----
-func (s *Server) runtimesBaseDir() string
-⋮----
-func (s *Server) handleListRuntimes(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCheckRuntimeUpdates(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleInstallRuntime(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleSetDefaultRuntime(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handlePatchRuntime(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		AutoUpdate        bool   `json:"auto_update"`
-		MemoryLimit       string `json:"memory_limit"`
-		UploadMaxFilesize string `json:"upload_max_filesize"`
-		MaxExecutionTime  int    `json:"max_execution_time"`
-	}
-⋮----
-func (s *Server) handleUninstallRuntime(w http.ResponseWriter, r *http.Request)
-```
-
-## File: internal/db/migrations/005_runtimes.sql
-```sql
--- 005_runtimes.sql: Advanced PHP / Node.js / Python Runtime Version Manager with Auto-Update & php.ini settings
-CREATE TABLE IF NOT EXISTS runtimes (
-    id                  TEXT PRIMARY KEY,
-    engine              TEXT NOT NULL CHECK (engine IN ('php', 'node', 'python')),
-    channel             TEXT NOT NULL,
-    installed_version   TEXT NOT NULL DEFAULT '',
-    latest_version      TEXT NOT NULL,
-    status              TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('installed', 'available', 'update_available')),
-    is_default          INTEGER NOT NULL DEFAULT 0,
-    auto_update         INTEGER NOT NULL DEFAULT 0,
-    eol_date            TEXT NOT NULL DEFAULT '',
-    install_path        TEXT NOT NULL DEFAULT '',
-    memory_limit        TEXT NOT NULL DEFAULT '256M',
-    upload_max_filesize TEXT NOT NULL DEFAULT '64M',
-    max_execution_time  INTEGER NOT NULL DEFAULT 60,
-    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_runtimes_engine ON runtimes(engine);
-```
-
-## File: internal/modules/runtimes_test.go
-```go
-package modules
-⋮----
-import (
-	"context"
-	"path/filepath"
-	"testing"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
-)
-⋮----
-func TestRuntimeManagerLifecycle(t *testing.T)
-⋮----
-// Cannot set an uninstalled runtime as default
-⋮----
-// Install php-8.4
-⋮----
-// Set php-8.4 as default
-⋮----
-// Refuses uninstalling default runtime
-⋮----
-// Update php.ini settings and auto-update flag
-⋮----
-// CheckRuntimeUpdates should auto-update php-8.3 (which had update_available & auto_update=true) and discover php-8.5
-⋮----
-// Uninstall non-default php-8.2 succeeds
-```
-
-## File: internal/modules/runtimes.go
-```go
-package modules
-⋮----
-import (
-	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
-)
-⋮----
-// RuntimeVersion represents a managed PHP, Node.js, or Python runtime channel.
-type RuntimeVersion struct {
-	ID                string `json:"id"`
-	Engine            string `json:"engine"` // php | node | python
-	Channel           string `json:"channel"`
-	InstalledVersion  string `json:"installed_version"`
-	LatestVersion     string `json:"latest_version"`
-	Status            string `json:"status"` // installed | available | update_available
-	IsDefault         bool   `json:"is_default"`
-	AutoUpdate        bool   `json:"auto_update"`
-	EOLDate           string `json:"eol_date"`
-	InstallPath       string `json:"install_path"`
-	MemoryLimit       string `json:"memory_limit"`
-	UploadMaxFilesize string `json:"upload_max_filesize"`
-	MaxExecutionTime  int    `json:"max_execution_time"`
-	DomainsUsing      int    `json:"domains_using"`
-}
-⋮----
-Engine            string `json:"engine"` // php | node | python
-⋮----
-Status            string `json:"status"` // installed | available | update_available
-⋮----
-// SeedDefaultRuntimes populates the runtime catalog once on first boot.
-func (h *HostingService) SeedDefaultRuntimes(ctx context.Context, runtimesRoot string)
-⋮----
-var count int
-⋮----
-// ListRuntimes returns all known runtimes along with live count of domains using each version.
-func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, error)
-⋮----
-var r RuntimeVersion
-var defInt, autoInt int
-⋮----
-// InstallOrUpdateRuntime installs an available runtime channel or updates it to latest_version.
-func (h *HostingService) InstallOrUpdateRuntime(ctx context.Context, id, runtimesRoot string) (*RuntimeVersion, error)
-⋮----
-var engine, channel, latest string
-⋮----
-// Write version marker inside isolated runtime directory.
-⋮----
-// UninstallRuntime removes an installed runtime if no domain uses it and it is not default.
-func (h *HostingService) UninstallRuntime(ctx context.Context, id string) error
-⋮----
-// SetDefaultRuntime sets an installed runtime as the default version for its engine.
-func (h *HostingService) SetDefaultRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
-⋮----
-// UpdateRuntimeSettings updates auto_update and PHP php.ini settings (memory_limit, upload_max_filesize, max_execution_time).
-func (h *HostingService) UpdateRuntimeSettings(ctx context.Context, id string, autoUpdate bool, memLimit, uploadMax string, maxExec int) (*RuntimeVersion, error)
-⋮----
-// CheckRuntimeUpdates refreshes upstream catalog versions and applies automatic patch updates where auto_update=true.
-func (h *HostingService) CheckRuntimeUpdates(ctx context.Context, runtimesRoot string) (updatedAuto []string, list []RuntimeVersion, err error)
-⋮----
-// Ensure latest catalog versions are reflected (e.g. PHP 8.5 RC or new minor patch releases).
-⋮----
-func (h *HostingService) getRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
-```
-
-## File: web/src/components/RuntimesView.tsx
-```typescript
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  CheckCircle2,
-  Cpu,
-  Download,
-  RefreshCw,
-  Sliders,
-  Star,
-  Trash2,
-  ArrowUpCircle,
-} from 'lucide-react';
-import { api } from '../api';
-import type { RuntimeVersion, User } from '../types';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
-⋮----
-interface Props {
-  me: User;
-  onToast: (msg: string) => void;
-}
-⋮----
-// php.ini settings modal state
-⋮----
-const checkUpdates = async () =>
-⋮----
-const installOrUpdate = async (rt: RuntimeVersion) =>
-⋮----
-const setDefault = async (rt: RuntimeVersion) =>
-⋮----
-const uninstall = async (rt: RuntimeVersion) =>
-⋮----
-const toggleAutoUpdate = async (rt: RuntimeVersion, next: boolean) =>
-⋮----
-const openPhpModal = (rt: RuntimeVersion) =>
-⋮----
-const savePhpSettings = async () =>
-⋮----
-{/* KPI Strip */}
-⋮----
-{/* Catalog Table */}
-⋮----
-onClick={() =>
-⋮----
-{/* php.ini Configuration Modal */}
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-<FieldLabel label=
-```
-
-## File: web/src/components/UI.tsx
-```typescript
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
-⋮----
-export interface ModalProps {
-  open: boolean;
-  onClose: () => void;
-  title: ReactNode;
-  subtitle?: ReactNode;
-  icon?: ReactNode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
-  footer?: ReactNode;
-  children: ReactNode;
-}
-⋮----
-const onKey = (e: KeyboardEvent) =>
-⋮----
-onMouseDown=
-⋮----
-const show = () =>
-⋮----
-const hide = () =>
-⋮----
-const onScroll = () =>
-⋮----
-e.preventDefault();
-e.stopPropagation();
-if (pos) hide();
-else show();
-⋮----
-onClick=
-```
-
-## File: web/src/api.ts
-```typescript
-export async function api<T = unknown>(url: string, init?: RequestInit): Promise<T>
-```
 
 ## File: cmd/tulpar/plugin.go
 ```go
@@ -697,6 +451,40 @@ var req struct {
 func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request)
 ⋮----
 func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request)
+```
+
+## File: internal/api/handlers_runtimes.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+)
+⋮----
+func (s *Server) runtimesBaseDir() string
+⋮----
+func (s *Server) handleListRuntimes(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCheckRuntimeUpdates(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleInstallRuntime(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleSetDefaultRuntime(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePatchRuntime(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		AutoUpdate        bool   `json:"auto_update"`
+		MemoryLimit       string `json:"memory_limit"`
+		UploadMaxFilesize string `json:"upload_max_filesize"`
+		MaxExecutionTime  int    `json:"max_execution_time"`
+	}
+⋮----
+func (s *Server) handleUninstallRuntime(w http.ResponseWriter, r *http.Request)
 ```
 
 ## File: internal/api/openapi.go
@@ -1222,6 +1010,28 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     last_output      TEXT NOT NULL DEFAULT '',
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+```
+
+## File: internal/db/migrations/005_runtimes.sql
+```sql
+-- 005_runtimes.sql: Advanced PHP / Node.js / Python Runtime Version Manager with Auto-Update & php.ini settings
+CREATE TABLE IF NOT EXISTS runtimes (
+    id                  TEXT PRIMARY KEY,
+    engine              TEXT NOT NULL CHECK (engine IN ('php', 'node', 'python')),
+    channel             TEXT NOT NULL,
+    installed_version   TEXT NOT NULL DEFAULT '',
+    latest_version      TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('installed', 'available', 'update_available')),
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    auto_update         INTEGER NOT NULL DEFAULT 0,
+    eol_date            TEXT NOT NULL DEFAULT '',
+    install_path        TEXT NOT NULL DEFAULT '',
+    memory_limit        TEXT NOT NULL DEFAULT '256M',
+    upload_max_filesize TEXT NOT NULL DEFAULT '64M',
+    max_execution_time  INTEGER NOT NULL DEFAULT 60,
+    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_runtimes_engine ON runtimes(engine);
 ```
 
 ## File: internal/db/db_test.go
@@ -2012,6 +1822,105 @@ func (h *HostingService) DeleteCron(ctx context.Context, id string) error
 ⋮----
 // Counts returns live total mailbox and database counts for the Control Center overview.
 func (h *HostingService) Counts(ctx context.Context) (mailboxes int, databases int)
+```
+
+## File: internal/modules/runtimes_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestRuntimeManagerLifecycle(t *testing.T)
+⋮----
+// Cannot set an uninstalled runtime as default
+⋮----
+// Install php-8.4
+⋮----
+// Set php-8.4 as default
+⋮----
+// Refuses uninstalling default runtime
+⋮----
+// Update php.ini settings and auto-update flag
+⋮----
+// CheckRuntimeUpdates should auto-update php-8.3 (which had update_available & auto_update=true) and discover php-8.5
+⋮----
+// Uninstall non-default php-8.2 succeeds
+```
+
+## File: internal/modules/runtimes.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+⋮----
+// RuntimeVersion represents a managed PHP, Node.js, or Python runtime channel.
+type RuntimeVersion struct {
+	ID                string `json:"id"`
+	Engine            string `json:"engine"` // php | node | python
+	Channel           string `json:"channel"`
+	InstalledVersion  string `json:"installed_version"`
+	LatestVersion     string `json:"latest_version"`
+	Status            string `json:"status"` // installed | available | update_available
+	IsDefault         bool   `json:"is_default"`
+	AutoUpdate        bool   `json:"auto_update"`
+	EOLDate           string `json:"eol_date"`
+	InstallPath       string `json:"install_path"`
+	MemoryLimit       string `json:"memory_limit"`
+	UploadMaxFilesize string `json:"upload_max_filesize"`
+	MaxExecutionTime  int    `json:"max_execution_time"`
+	DomainsUsing      int    `json:"domains_using"`
+}
+⋮----
+Engine            string `json:"engine"` // php | node | python
+⋮----
+Status            string `json:"status"` // installed | available | update_available
+⋮----
+// SeedDefaultRuntimes populates the runtime catalog once on first boot.
+func (h *HostingService) SeedDefaultRuntimes(ctx context.Context, runtimesRoot string)
+⋮----
+var count int
+⋮----
+// ListRuntimes returns all known runtimes along with live count of domains using each version.
+func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, error)
+⋮----
+var r RuntimeVersion
+var defInt, autoInt int
+⋮----
+// InstallOrUpdateRuntime installs an available runtime channel or updates it to latest_version.
+func (h *HostingService) InstallOrUpdateRuntime(ctx context.Context, id, runtimesRoot string) (*RuntimeVersion, error)
+⋮----
+var engine, channel, latest string
+⋮----
+// Write version marker inside isolated runtime directory.
+⋮----
+// UninstallRuntime removes an installed runtime if no domain uses it and it is not default.
+func (h *HostingService) UninstallRuntime(ctx context.Context, id string) error
+⋮----
+// SetDefaultRuntime sets an installed runtime as the default version for its engine.
+func (h *HostingService) SetDefaultRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
+⋮----
+// UpdateRuntimeSettings updates auto_update and PHP php.ini settings (memory_limit, upload_max_filesize, max_execution_time).
+func (h *HostingService) UpdateRuntimeSettings(ctx context.Context, id string, autoUpdate bool, memLimit, uploadMax string, maxExec int) (*RuntimeVersion, error)
+⋮----
+// CheckRuntimeUpdates refreshes upstream catalog versions and applies automatic patch updates where auto_update=true.
+func (h *HostingService) CheckRuntimeUpdates(ctx context.Context, runtimesRoot string) (updatedAuto []string, list []RuntimeVersion, err error)
+⋮----
+// Ensure latest catalog versions are reflected (e.g. PHP 8.5 RC or new minor patch releases).
+⋮----
+func (h *HostingService) getRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
 ```
 
 ## File: internal/osadapter/adapter_test.go
@@ -2888,47 +2797,13 @@ chmod +x "${TMP_DIR}/${ASSET_NAME}"
 "${TMP_DIR}/${ASSET_NAME}" install --root "${ROOT_DIR}" --port "${PORT}"
 ```
 
-## File: web/src/components/AccountsView.tsx
-```typescript
-import { useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
-import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal } from './UI';
-⋮----
-interface AccountsViewProps {
-  currentUser: User;
-  users: User[];
-  packages: HostingPackage[];
-  onRefresh: () => void;
-  onImpersonate: (id: string) => void;
-  onToast: (msg: string) => void;
-}
-⋮----
-// Create form
-⋮----
-const handleCreate = async (e: React.FormEvent) =>
-⋮----
-const toggleSuspend = async (u: User) =>
-⋮----
-setPackageId(packages[0]?.id || '');
-setCreateOpen(true);
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-{/* Provisioning Modal (Unified Centered Dialog) */}
-⋮----
-<FieldLabel label=
-⋮----
-{/* User Detail Slide-Over Drawer */}
-```
-
 ## File: web/src/components/AuthViews.tsx
 ```typescript
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import type { HealthInfo, User } from '../types';
+import { PasswordInput } from './UI';
 ⋮----
 interface AuthViewsProps {
   health: HealthInfo;
@@ -2980,237 +2855,6 @@ setHoverIdx(Math.max(0, Math.min(count - 1, idx)));
 ⋮----
 ```
 
-## File: web/src/components/DomainsView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Archive,
-  ArrowLeft,
-  Check,
-  Code2,
-  Copy,
-  FilePlus,
-  FileText,
-  Folder,
-  FolderPlus,
-  Globe,
-  KeyRound,
-  Lock,
-  Plus,
-  Save,
-  Trash2,
-  Wrench,
-} from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
-import { PluginSlotList } from './PluginSlot';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
-⋮----
-interface DomainsViewProps {
-  uiSlots: ActiveSlotItem[];
-  onToast: (msg: string) => void;
-  onOpenRuntimes?: () => void;
-}
-⋮----
-// Create form
-⋮----
-// Hub state
-⋮----
-const installedForEngine = (engine: string) =>
-⋮----
-const handleEngineChange = (eng: DomainItem['runtime_type']) =>
-⋮----
-// eslint-disable-next-line react-hooks/exhaustive-deps
-⋮----
-const handleCreate = async (e?: React.FormEvent) =>
-⋮----
-const patchDomain = async (patch: Partial<DomainItem>) =>
-⋮----
-const deleteDomain = async (d: DomainItem) =>
-⋮----
-const openEditor = async (entry: FileEntry) =>
-⋮----
-const saveEditor = async () =>
-⋮----
-const createNewFile = async () =>
-⋮----
-const createNewFolder = async () =>
-⋮----
-const zipEntry = async (entry: FileEntry) =>
-⋮----
-const deleteEntry = async (entry: FileEntry) =>
-⋮----
-const generateDeployKey = async () =>
-⋮----
-const copyVal = (key: string, val: string) =>
-⋮----
-// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-<button type="button" className=
-⋮----
-<FieldLabel label=
-⋮----
-onChange=
-⋮----
-onClick=
-⋮----
-{/* Code Editor Modal */}
-⋮----
-onKeyDown={(e) =>
-⋮----
-// --- DOMAINS LIST VIEW ---
-⋮----
-<tr key=
-⋮----
-title=
-⋮----
-⋮----
-setCreateOpen(false);
-onOpenRuntimes();
-```
-
-## File: web/src/components/HostingModulesView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Archive,
-  CheckCircle2,
-  Clock,
-  Code2,
-  Database,
-  Mail,
-  Network,
-  Play,
-  Plus,
-  Shield,
-  ShieldAlert,
-  Trash2,
-  Wand2,
-} from 'lucide-react';
-import type { DomainItem, User } from '../types';
-import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
-⋮----
-export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
-⋮----
-interface DNSRecord {
-  id: string;
-  record_type: string;
-  name: string;
-  value: string;
-  ttl: number;
-  priority: number;
-}
-⋮----
-interface Mailbox {
-  id: string;
-  address: string;
-  quota_mb: number;
-  used_mb: number;
-  forward_to: string;
-  hourly_limit: number;
-  status: string;
-}
-⋮----
-interface MailHealth {
-  mx_ok: boolean;
-  spf_ok: boolean;
-  dkim_ok: boolean;
-  dmarc_ok: boolean;
-  port25_listening: boolean;
-  smtp_relay_active: boolean;
-  queue_pending: number;
-  rbl_status: string;
-}
-⋮----
-interface HostedDB {
-  id: string;
-  engine: string;
-  db_name: string;
-  db_user: string;
-  remote_access: boolean;
-  size_mb: number;
-}
-⋮----
-interface SFTPAcc {
-  id: string;
-  username: string;
-  home_dir: string;
-  quota_mb: number;
-  read_only: boolean;
-}
-⋮----
-interface BackupRec {
-  id: string;
-  domain_name: string;
-  engine: string;
-  target: string;
-  scope: string;
-  size_mb: number;
-  snapshot_id: string;
-  created_at: string;
-}
-⋮----
-interface FWRule {
-  name: string;
-  port: number;
-  protocol: string;
-  action: string;
-  enabled: boolean;
-}
-⋮----
-interface CronRec {
-  id: string;
-  name: string;
-  schedule: string;
-  command: string;
-  last_run_at?: string;
-  last_exit_code: number;
-  last_duration_ms: number;
-  last_output: string;
-}
-⋮----
-interface Props {
-  page: HostingModulePage;
-  currentUser: User;
-  onToast: (msg: string) => void;
-  onGoDomains: () => void;
-}
-⋮----
-// DNS
-⋮----
-// Mail
-⋮----
-// Databases
-⋮----
-// Backups & SFTP
-⋮----
-// Firewall & Cron
-⋮----
-// --- DNS VIEW ---
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-open=
-⋮----
-⋮----
-// --- MAIL VIEW ---
-⋮----
-const createMb = async (e: React.FormEvent) =>
-⋮----
-// --- DATABASES VIEW ---
-⋮----
-onClick={async () =>
-⋮----
-// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
-⋮----
-<button type="button" className=
-⋮----
-// --- FIREWALL & CRON VIEW ---
-```
-
 ## File: web/src/components/PluginSlot.tsx
 ```typescript
 import { Component, type ReactNode } from 'react';
@@ -3226,46 +2870,121 @@ interface BoundaryState {
 static getDerivedStateFromError(): BoundaryState
 ```
 
-## File: web/src/components/PluginsView.tsx
+## File: web/src/components/RuntimesView.tsx
 ```typescript
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload } from 'lucide-react';
-import type { MarketplaceItem, PluginRecord, User } from '../types';
-import { InfoTip, Modal } from './UI';
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  RefreshCw,
+  Sliders,
+  Star,
+  Trash2,
+  ArrowUpCircle,
+} from 'lucide-react';
+import { api } from '../api';
+import type { RuntimeVersion, User } from '../types';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch } from './UI';
 ⋮----
-interface PluginsViewProps {
-  currentUser: User;
-  onSlotsChanged: () => void;
+interface Props {
+  me: User;
   onToast: (msg: string) => void;
 }
 ⋮----
-const confirmInstall = async (autoActive: boolean) =>
+// php.ini settings modal state
 ⋮----
-const toggleActive = async (p: PluginRecord) =>
+const checkUpdates = async () =>
 ⋮----
-const uninstallPlugin = async (p: PluginRecord) =>
+const installOrUpdate = async (rt: RuntimeVersion) =>
 ⋮----
-const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) =>
+const setDefault = async (rt: RuntimeVersion) =>
 ⋮----
-const saveConfig = async (e: React.FormEvent) =>
+const uninstall = async (rt: RuntimeVersion) =>
 ⋮----
-<button type="button" className=
+const toggleAutoUpdate = async (rt: RuntimeVersion, next: boolean) =>
 ⋮----
-setSettingsPlugin(p);
-setDraftConfig(p.config ||
+const openPhpModal = (rt: RuntimeVersion) =>
 ⋮----
-onClick=
+const savePhpSettings = async () =>
 ⋮----
-{/* Permission Approval Modal */}
+{/* KPI Strip */}
+⋮----
+{/* Catalog Table */}
+⋮----
+onClick={() =>
+⋮----
+{/* php.ini Configuration Modal */}
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
-<button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
+<FieldLabel label=
+```
+
+## File: web/src/components/UI.tsx
+```typescript
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
+import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
 ⋮----
-{/* Declarative Schema Settings Modal */}
+export interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  icon?: ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  footer?: ReactNode;
+  children: ReactNode;
+}
 ⋮----
-onChange=
+const onKey = (e: KeyboardEvent) =>
+⋮----
+onMouseDown=
+⋮----
+const show = () =>
+⋮----
+const hide = () =>
+⋮----
+const onScroll = () =>
+⋮----
+e.preventDefault();
+e.stopPropagation();
+if (pos) hide();
+else show();
+⋮----
+onClick=
+⋮----
+const openMenu = () =>
+⋮----
+const onDown = (e: MouseEvent) =>
+const onResizeOrScroll = (e: Event) =>
+⋮----
+const commitOption = (opt: SelectOption) =>
+⋮----
+const handleMenuKeyDown = (e: React.KeyboardEvent) =>
+⋮----
+setQuery('');
+searchRef.current?.focus();
+⋮----
+onMouseEnter={() => setActiveIdx(idx)}
+⋮----
+onClick={() =>
+```
+
+## File: web/src/api.ts
+```typescript
+export async function api<T = unknown>(url: string, init?: RequestInit): Promise<T>
 ```
 
 ## File: web/src/i18n.ts
@@ -3282,6 +3001,41 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 ⋮----
 import { App } from './App';
+```
+
+## File: web/src/router.ts
+```typescript
+export type AppPageId =
+  | 'overview'
+  | 'domains'
+  | 'runtimes'
+  | 'accounts'
+  | 'packages'
+  | 'automation'
+  | 'plugins'
+  | 'dns'
+  | 'mail'
+  | 'databases'
+  | 'backups'
+  | 'firewall';
+⋮----
+export interface ParsedRoute {
+  page: AppPageId;
+  sub?: string; // e.g. domain name on /domains/:name
+  tab?: string; // e.g. ?tab=files
+}
+⋮----
+sub?: string; // e.g. domain name on /domains/:name
+tab?: string; // e.g. ?tab=files
+⋮----
+export function parseRoute(
+  pathname: string = window.location.pathname,
+  search: string = window.location.search,
+): ParsedRoute
+⋮----
+export function buildPath(page: AppPageId, sub?: string, tab?: string): string
+⋮----
+export function pushRoute(page: AppPageId, sub?: string, tab?: string, replace = false): void
 ```
 
 ## File: web/embed.go
@@ -4145,41 +3899,297 @@ func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) stri
 func inferCategory(serviceName string) string
 ```
 
-## File: web/src/components/AutomationView.tsx
+## File: web/src/components/AccountsView.tsx
 ```typescript
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
-import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
-import { FieldLabel, InfoTip } from './UI';
+import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
+import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
 ⋮----
-interface AutomationViewProps {
+interface AccountsViewProps {
   currentUser: User;
-  onRefreshMe: () => void;
+  users: User[];
+  packages: HostingPackage[];
+  onRefresh: () => void;
+  onImpersonate: (id: string) => void;
   onToast: (msg: string) => void;
 }
 ⋮----
-const createKey = async (e: React.FormEvent) =>
+// Create form
 ⋮----
-const deleteKey = async (id: string) =>
+const handleCreate = async (e: React.FormEvent) =>
 ⋮----
-const createWebhook = async (e: React.FormEvent) =>
+const toggleSuspend = async (u: User) =>
 ⋮----
-const deleteWebhook = async (id: string) =>
-⋮----
-const start2FA = async () =>
-⋮----
-const confirm2FA = async (e: React.FormEvent) =>
-⋮----
-const disable2FA = async () =>
-⋮----
-const saveBranding = async (e: React.FormEvent) =>
-⋮----
-const saveTemplate = async (e: React.FormEvent) =>
-⋮----
-const copySecret = (val: string) =>
+setPackageId(packages[0]?.id || '');
+setCreateOpen(true);
 ⋮----
 <button type="button" className="btn" onClick=
+⋮----
+{/* Provisioning Modal (Unified Centered Dialog) */}
+⋮----
+<FieldLabel label=
+⋮----
+<PasswordInput minLength=
+⋮----
+{/* User Detail Slide-Over Drawer */}
+```
+
+## File: web/src/components/DomainsView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  ArrowLeft,
+  Check,
+  Code2,
+  Copy,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderPlus,
+  Globe,
+  KeyRound,
+  Lock,
+  Plus,
+  Save,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
+import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
+import { PluginSlotList } from './PluginSlot';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
+⋮----
+interface DomainsViewProps {
+  uiSlots: ActiveSlotItem[];
+  onToast: (msg: string) => void;
+  onOpenRuntimes?: () => void;
+  routeSub?: string;
+  routeTab?: string;
+  onRouteChange?: (sub?: string, tab?: string) => void;
+}
+⋮----
+// Create form
+⋮----
+// Hub state
+⋮----
+const installedForEngine = (engine: string) =>
+⋮----
+const versionOptionsFor = (engine: string, currentVal?: string): SelectOption[] =>
+⋮----
+const handleEngineChange = (eng: DomainItem['runtime_type']) =>
+⋮----
+// eslint-disable-next-line react-hooks/exhaustive-deps
+⋮----
+// Sync selected domain & tab with browser URL (supports Back/Forward & F5 reload)
+⋮----
+const openDomain = (d: DomainItem, tab: 'web' | 'files' | 'ssh' | 'plugins' = 'web') =>
+⋮----
+const closeDomain = () =>
+⋮----
+const changeHubTab = (tab: 'web' | 'files' | 'ssh' | 'plugins') =>
+⋮----
+const handleCreate = async (e?: React.FormEvent) =>
+⋮----
+const patchDomain = async (patch: Partial<DomainItem>) =>
+⋮----
+const deleteDomain = async (d: DomainItem) =>
+⋮----
+const openEditor = async (entry: FileEntry) =>
+⋮----
+const saveEditor = async () =>
+⋮----
+const createNewFile = async () =>
+⋮----
+const createNewFolder = async () =>
+⋮----
+const zipEntry = async (entry: FileEntry) =>
+⋮----
+const deleteEntry = async (entry: FileEntry) =>
+⋮----
+const generateDeployKey = async () =>
+⋮----
+const copyVal = (key: string, val: string) =>
+⋮----
+// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
+⋮----
+<button type="button" className=
+⋮----
+<FieldLabel label=
+⋮----
+options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
+                    placeholder=
+⋮----
+onChange=
+⋮----
+onClick=
+⋮----
+{/* Code Editor Modal */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+onKeyDown={(e) =>
+⋮----
+// --- DOMAINS LIST VIEW ---
+⋮----
+<tr key=
+⋮----
+title=
+⋮----
+⋮----
+setCreateOpen(false);
+onOpenRuntimes();
+```
+
+## File: web/src/components/HostingModulesView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Database,
+  Mail,
+  Network,
+  Play,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+⋮----
+export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
+⋮----
+interface DNSRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number;
+}
+⋮----
+interface Mailbox {
+  id: string;
+  address: string;
+  quota_mb: number;
+  used_mb: number;
+  forward_to: string;
+  hourly_limit: number;
+  status: string;
+}
+⋮----
+interface MailHealth {
+  mx_ok: boolean;
+  spf_ok: boolean;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  port25_listening: boolean;
+  smtp_relay_active: boolean;
+  queue_pending: number;
+  rbl_status: string;
+}
+⋮----
+interface HostedDB {
+  id: string;
+  engine: string;
+  db_name: string;
+  db_user: string;
+  remote_access: boolean;
+  size_mb: number;
+}
+⋮----
+interface SFTPAcc {
+  id: string;
+  username: string;
+  home_dir: string;
+  quota_mb: number;
+  read_only: boolean;
+}
+⋮----
+interface BackupRec {
+  id: string;
+  domain_name: string;
+  engine: string;
+  target: string;
+  scope: string;
+  size_mb: number;
+  snapshot_id: string;
+  created_at: string;
+}
+⋮----
+interface FWRule {
+  name: string;
+  port: number;
+  protocol: string;
+  action: string;
+  enabled: boolean;
+}
+⋮----
+interface CronRec {
+  id: string;
+  name: string;
+  schedule: string;
+  command: string;
+  last_run_at?: string;
+  last_exit_code: number;
+  last_duration_ms: number;
+  last_output: string;
+}
+⋮----
+interface Props {
+  page: HostingModulePage;
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onGoDomains: () => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+}
+⋮----
+// DNS
+⋮----
+// Mail
+⋮----
+// Databases
+⋮----
+// Backups & SFTP
+⋮----
+// Firewall & Cron
+⋮----
+// --- DNS VIEW ---
+⋮----
+options=
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+open=
+⋮----
+⋮----
+// --- MAIL VIEW ---
+⋮----
+const createMb = async (e: React.FormEvent) =>
+⋮----
+// --- DATABASES VIEW ---
+⋮----
+onClick={async () =>
+⋮----
+// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+⋮----
+setBkTab('backups');
+onTabChange?.(undefined);
+⋮----
+// --- FIREWALL & CRON VIEW ---
+⋮----
+setFwTab('firewall');
+⋮----
+onClick={() =>
 ```
 
 ## File: web/src/components/PackagesView.tsx
@@ -4188,7 +4198,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Package, Plus } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal } from './UI';
+import { FieldLabel, InfoTip, Modal, Select } from './UI';
 ⋮----
 interface PackagesViewProps {
   currentUser: User;
@@ -4204,6 +4214,52 @@ const handleCreate = async (e: React.FormEvent) =>
 <button type="button" className="btn" onClick=
 ⋮----
 <FieldLabel label=
+```
+
+## File: web/src/components/PluginsView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload } from 'lucide-react';
+import type { MarketplaceItem, PluginRecord, User } from '../types';
+import { InfoTip, Modal } from './UI';
+⋮----
+interface PluginsViewProps {
+  currentUser: User;
+  onSlotsChanged: () => void;
+  onToast: (msg: string) => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+}
+⋮----
+const switchTab = (next: 'installed' | 'marketplace') =>
+⋮----
+const confirmInstall = async (autoActive: boolean) =>
+⋮----
+const toggleActive = async (p: PluginRecord) =>
+⋮----
+const uninstallPlugin = async (p: PluginRecord) =>
+⋮----
+const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) =>
+⋮----
+const saveConfig = async (e: React.FormEvent) =>
+⋮----
+<button type="button" className=
+⋮----
+setSettingsPlugin(p);
+setDraftConfig(p.config ||
+⋮----
+onClick=
+⋮----
+{/* Permission Approval Modal */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
+⋮----
+{/* Declarative Schema Settings Modal */}
+⋮----
+onChange=
 ```
 
 ## File: web/src/types.ts
@@ -4499,6 +4555,47 @@ export interface RuntimeVersion {
 }
 ```
 
+## File: web/src/components/AutomationView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+import { FieldLabel, InfoTip } from './UI';
+⋮----
+interface AutomationViewProps {
+  currentUser: User;
+  onRefreshMe: () => void;
+  onToast: (msg: string) => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+}
+⋮----
+const switchTab = (next: 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding') =>
+⋮----
+const createKey = async (e: React.FormEvent) =>
+⋮----
+const deleteKey = async (id: string) =>
+⋮----
+const createWebhook = async (e: React.FormEvent) =>
+⋮----
+const deleteWebhook = async (id: string) =>
+⋮----
+const start2FA = async () =>
+⋮----
+const confirm2FA = async (e: React.FormEvent) =>
+⋮----
+const disable2FA = async () =>
+⋮----
+const saveBranding = async (e: React.FormEvent) =>
+⋮----
+const saveTemplate = async (e: React.FormEvent) =>
+⋮----
+const copySecret = (val: string) =>
+⋮----
+<button type="button" className="btn" onClick=
+```
+
 ## File: web/src/styles/tokens.css
 ```css
 :root,
@@ -4791,11 +4888,46 @@ html,
 ⋮----
 .field {
 ⋮----
+/* Global Modern Form Controls (Inputs, Textareas, Checkboxes, Searchable Selects) */
 .input {
+⋮----
+.input.input-sm {
+⋮----
+textarea.input {
+⋮----
+.input::placeholder {
+⋮----
+.input:hover:not(:disabled):not(:focus) {
 ⋮----
 .input:focus {
 ⋮----
+.input:disabled {
+⋮----
+/* Wrapper for inputs with prefix icon or suffix action (e.g. password toggle) */
+.t-input-wrap {
+⋮----
+.t-input-wrap .t-input-prefix {
+⋮----
+.t-input-wrap.has-prefix .input {
+⋮----
+.t-input-wrap.has-suffix .input {
+⋮----
+.t-input-suffix {
+⋮----
+.t-input-suffix:hover {
+⋮----
+/* Custom Checkbox */
 .check-box {
+⋮----
+.check-box input[type='checkbox'] {
+⋮----
+.check-box input[type='checkbox']:hover {
+⋮----
+.check-box input[type='checkbox']:focus-visible {
+⋮----
+.check-box input[type='checkbox']:checked {
+⋮----
+.check-box input[type='checkbox']:checked::after {
 ⋮----
 .bar-track {
 ⋮----
@@ -4943,6 +5075,70 @@ html,
 @keyframes tSpin {
 ⋮----
 .spin {
+⋮----
+/* =========================================================================
+   Global Searchable Select (Combobox)
+   ========================================================================= */
+⋮----
+.t-select-trigger {
+⋮----
+.t-select-trigger.sm {
+⋮----
+.t-select-trigger:hover:not(:disabled) {
+⋮----
+.t-select-trigger:focus-visible,
+⋮----
+.t-select-trigger:disabled {
+⋮----
+.t-select-val {
+⋮----
+.t-select-label {
+⋮----
+.t-select-placeholder {
+⋮----
+.t-select-pill {
+⋮----
+.t-select-chevron {
+⋮----
+.t-select-trigger.open .t-select-chevron {
+⋮----
+.t-select-menu {
+⋮----
+@keyframes tSelectIn {
+⋮----
+.t-select-search-wrap {
+⋮----
+.t-select-search {
+⋮----
+.t-select-search::placeholder {
+⋮----
+.t-select-clear {
+⋮----
+.t-select-clear:hover {
+⋮----
+.t-select-list {
+⋮----
+.t-select-list::-webkit-scrollbar {
+⋮----
+.t-select-list::-webkit-scrollbar-thumb {
+⋮----
+.t-select-opt {
+⋮----
+.t-select-opt:hover,
+⋮----
+.t-select-opt.selected {
+⋮----
+.t-select-opt:disabled {
+⋮----
+.t-select-opt-main {
+⋮----
+.t-select-opt-label {
+⋮----
+.t-select-opt-desc {
+⋮----
+.t-select-opt-right {
+⋮----
+.t-select-empty {
 ```
 
 ## File: internal/api/server.go
@@ -5208,7 +5404,10 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "default": "Default",
     "installed": "Installed",
     "available": "Available",
-    "updateAvailable": "Update Available"
+    "updateAvailable": "Update Available",
+    "selectPlaceholder": "Select...",
+    "searchOptions": "Search options...",
+    "noOptions": "No matching options found."
   },
   "runtimes": {
     "title": "PHP & Runtime Version Manager",
@@ -5571,7 +5770,10 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "default": "Varsayılan",
     "installed": "Yüklü",
     "available": "Kurulabilir",
-    "updateAvailable": "Güncelleme Var"
+    "updateAvailable": "Güncelleme Var",
+    "selectPlaceholder": "Seçiniz...",
+    "searchOptions": "Seçeneklerde ara...",
+    "noOptions": "Eşleşen seçenek bulunamadı."
   },
   "runtimes": {
     "title": "PHP & Runtime Sürüm Yöneticisi",
@@ -5839,11 +6041,12 @@ import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { DomainsView } from './components/DomainsView';
-import { HostingModulesView, type HostingModulePage } from './components/HostingModulesView';
+import { HostingModulesView } from './components/HostingModulesView';
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
 import { PluginsView } from './components/PluginsView';
 import { RuntimesView } from './components/RuntimesView';
+import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
 import type {
   ActiveSlotItem,
   AuditItem,
@@ -5857,7 +6060,7 @@ import type {
   User,
 } from './types';
 ⋮----
-type PageId = 'overview' | 'domains' | 'runtimes' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
+type PageId = AppPageId;
 ⋮----
 function fmtGB(bytes: number): string
 ⋮----
@@ -5870,6 +6073,8 @@ function calcStats(vals: number[])
 // Apply White-Label accent color if customized on user/reseller branding
 ⋮----
 // Transient restart resilience
+⋮----
+const onPopState = () =>
 ⋮----
 const onKeyDown = (e: KeyboardEvent) =>
 ⋮----
@@ -5889,14 +6094,12 @@ const toggleTheme = () =>
 ⋮----
 const handleConsoleSubmit = (e: React.FormEvent) =>
 ⋮----
-const goPage = (p: PageId) =>
+const goPage = (p: PageId, sub?: string, tab?: string, replace = false) =>
 ⋮----
 v
 ⋮----
 <button type="button" className=
 ⋮----
-⋮----
-onClick={() =>
 ⋮----
 {/* Impersonation Security Banner (design-system.md §4) */}
 ⋮----
@@ -5913,7 +6116,13 @@ setProfileMenuOpen((v)
 ⋮----
 void handleLogout();
 ⋮----
+onRouteChange={(sub, tab) =>
+⋮----
+onTabChange=
+⋮----
 onImpersonate={(id) =>
+⋮----
+onTabChange={(tab) =>
 ⋮----
 <button type="button" className="btn" onClick=
 ```
