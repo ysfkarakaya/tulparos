@@ -816,7 +816,248 @@ func (h *HostingService) upsertCloudflareCNAME(ctx context.Context, token, zoneI
 	return err
 }
 
-// SyncTunnelIngress updates remote Cloudflare Tunnel ingress rules whenever a managed tunnel is edited.
+// PublishHostnameResult reports every automated step taken when publishing a domain or subdomain via Cloudflare.
+type PublishHostnameResult struct {
+	Hostname        string   `json:"hostname"`
+	PublicURL       string   `json:"public_url"`
+	Mode            string   `json:"mode"` // shared_tunnel | new_tunnel | dns_only | local_only
+	CNameTarget     string   `json:"cname_target,omitempty"`
+	DNSUpserted     bool     `json:"dns_upserted"`
+	IngressUpdated  bool     `json:"ingress_updated"`
+	Steps           []string `json:"steps"`
+}
+
+// AttachHostnameToCloudflare automatically publishes a subdomain (or domain) on Cloudflare:
+// 1. If a parent/root domain already has an active Cloudflare Tunnel, appends an ingress rule
+//    for hostname -> localTarget onto that SAME shared tunnel (zero extra cloudflared process!)
+//    and upserts the Proxied CNAME (<cf_tunnel_id>.cfargotunnel.com) in Cloudflare DNS immediately.
+// 2. If no shared tunnel exists and createTunnelIfMissing is true, runs CreateOneClickCloudflareTunnel.
+// 3. Otherwise pushes the domain's DNS records to Cloudflare DNS if connected.
+func (h *HostingService) AttachHostnameToCloudflare(
+	ctx context.Context,
+	userID, domainID, parentDomainID, hostname, localTarget string,
+	createTunnelIfMissing bool,
+) (*PublishHostnameResult, error) {
+	hostname = strings.ToLower(strings.TrimSpace(hostname))
+	res := &PublishHostnameResult{
+		Hostname:  hostname,
+		PublicURL: "https://" + hostname,
+		Mode:      "local_only",
+		Steps:     []string{},
+	}
+
+	token, accID, st, err := h.loadCloudflareToken(ctx)
+	if err != nil || !st.Connected {
+		return res, nil
+	}
+	if strings.TrimSpace(localTarget) == "" {
+		localTarget = "http://127.0.0.1:8088"
+	}
+
+	// Look for an existing active Cloudflare Tunnel on the parent domain or same root domain!
+	root := rootDomainName(hostname)
+	var sharedCFTunnelID, sharedTarget string
+	_ = h.store.Reader.QueryRowContext(ctx, `
+		SELECT cf_tunnel_id, local_target FROM tunnels
+		WHERE provider = 'cloudflare' AND cf_tunnel_id != '' AND status = 'running'
+		  AND (domain_id = ? OR LOWER(public_hostname) = ? OR LOWER(public_hostname) LIKE ?)
+		ORDER BY created_at ASC LIMIT 1
+	`, parentDomainID, root, "%."+root).Scan(&sharedCFTunnelID, &sharedTarget)
+
+	if sharedCFTunnelID != "" {
+		if strings.TrimSpace(sharedTarget) != "" {
+			localTarget = sharedTarget
+		}
+		cnameVal := sharedCFTunnelID + ".cfargotunnel.com"
+		res.Mode = "shared_tunnel"
+		res.CNameTarget = cnameVal
+
+		if st.DemoMode {
+			res.IngressUpdated = true
+			res.DNSUpserted = true
+			res.Steps = append(res.Steps,
+				"Shared Cloudflare Tunnel ingress updated (Demo): "+hostname+" → "+localTarget,
+				"Proxied CNAME synced in Cloudflare DNS: "+hostname+" → "+cnameVal,
+			)
+			return res, nil
+		}
+
+		// 1. Read existing ingress rules on the shared tunnel, upsert hostname rule, preserve all other hostnames!
+		if accID != "" {
+			if err := h.upsertSharedTunnelIngress(ctx, token, accID, sharedCFTunnelID, hostname, localTarget); err == nil {
+				res.IngressUpdated = true
+				res.Steps = append(res.Steps, "Aktif Cloudflare Tüneli ingress listesine eklendi: "+hostname+" → "+localTarget)
+			} else {
+				res.Steps = append(res.Steps, "Tünel ingress uyarısı: "+err.Error())
+			}
+		}
+
+		// 2. Upsert Proxied CNAME in Cloudflare DNS Zone (e.g. test.servisdefterim.com -> <tunnel_id>.cfargotunnel.com)
+		if zID, zErr := h.findOrCreateZoneID(ctx, token, accID, hostname); zErr == nil {
+			if uErr := h.upsertCloudflareCNAME(ctx, token, zID, hostname, cnameVal); uErr == nil {
+				res.DNSUpserted = true
+				res.Steps = append(res.Steps, "Cloudflare DNS Proxied CNAME eklendi: "+hostname+" → "+cnameVal)
+			} else {
+				res.Steps = append(res.Steps, "Cloudflare DNS uyarısı: "+uErr.Error())
+			}
+		}
+
+		// Mirror CNAME locally on the parent domain zone so TulparOS DNS table stays in sync too
+		if parentDomainID != "" {
+			subLabel := strings.TrimSuffix(hostname, "."+root)
+			if subLabel != "" && subLabel != hostname {
+				_, _ = h.store.Writer.ExecContext(ctx, `DELETE FROM dns_records WHERE domain_id = ? AND LOWER(name) = ? AND record_type IN ('A','AAAA','CNAME')`, parentDomainID, subLabel)
+				_, _ = h.AddDNSRecord(ctx, DNSRecord{
+					DomainID: parentDomainID, RecordType: "CNAME", Name: subLabel,
+					Value: cnameVal, TTL: 300, Proxied: true,
+				})
+			}
+		}
+		if domainID != "" {
+			_, _ = h.store.Writer.ExecContext(ctx, `DELETE FROM dns_records WHERE domain_id = ? AND name = '@' AND record_type IN ('A','AAAA','CNAME')`, domainID)
+			_, _ = h.AddDNSRecord(ctx, DNSRecord{
+				DomainID: domainID, RecordType: "CNAME", Name: "@",
+				Value: cnameVal, TTL: 300, Proxied: true,
+			})
+		}
+		return res, nil
+	}
+
+	// No shared tunnel exists yet: either provision a brand-new 1-click tunnel or push plain DNS records
+	if createTunnelIfMissing {
+		tunRes, tErr := h.CreateOneClickCloudflareTunnel(ctx, userID, domainID, hostname, localTarget)
+		if tErr != nil {
+			return res, tErr
+		}
+		res.Mode = "new_tunnel"
+		res.CNameTarget = tunRes.CNameTarget
+		res.DNSUpserted = tunRes.DNSUpserted
+		res.IngressUpdated = tunRes.IngressConfigured
+		res.Steps = append(res.Steps, tunRes.Steps...)
+		return res, nil
+	}
+
+	// Plain Cloudflare DNS push for parent zone (e.g. CNAME test -> root)
+	pushTargetID := parentDomainID
+	if pushTargetID == "" {
+		pushTargetID = domainID
+	}
+	if pushTargetID != "" {
+		if n, _, pErr := h.PushDNSToCloudflare(ctx, pushTargetID, nil); pErr == nil && n > 0 {
+			res.Mode = "dns_only"
+			res.DNSUpserted = true
+			res.Steps = append(res.Steps, fmt.Sprintf("Cloudflare DNS'e %d kayıt otomatik senkronlandı", n))
+		}
+	}
+	return res, nil
+}
+
+// upsertSharedTunnelIngress reads the tunnel's current ingress list, updates/adds hostname -> service,
+// and keeps every other hostname rule intact.
+func (h *HostingService) upsertSharedTunnelIngress(ctx context.Context, token, accID, cfTunnelID, hostname, service string) error {
+	hostname = strings.ToLower(strings.TrimSpace(hostname))
+	var existing []map[string]any
+	if cfgRaw, err := cfDo(ctx, http.MethodGet, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, nil); err == nil {
+		var parsed struct {
+			Config struct {
+				Ingress []map[string]any `json:"ingress"`
+			} `json:"config"`
+		}
+		if json.Unmarshal(cfgRaw, &parsed) == nil {
+			existing = parsed.Config.Ingress
+		}
+	}
+
+	out := make([]map[string]any, 0, len(existing)+2)
+	replaced := false
+	for _, r := range existing {
+		hStr, _ := r["hostname"].(string)
+		if hStr == "" {
+			continue // catch-all will be re-appended at the end
+		}
+		if strings.EqualFold(strings.TrimSpace(hStr), hostname) {
+			out = append(out, map[string]any{"hostname": hostname, "service": service})
+			replaced = true
+		} else {
+			out = append(out, r)
+		}
+	}
+	if !replaced {
+		out = append(out, map[string]any{"hostname": hostname, "service": service})
+	}
+	out = append(out, map[string]any{"service": "http_status:404"})
+
+	_, err := cfDo(ctx, http.MethodPut, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, map[string]any{
+		"config": map[string]any{"ingress": out},
+	})
+	return err
+}
+
+// RemoveHostnameFromCloudflare removes a deleted subdomain's Cloudflare DNS record and shared tunnel ingress rule.
+func (h *HostingService) RemoveHostnameFromCloudflare(ctx context.Context, hostname string) {
+	hostname = strings.ToLower(strings.TrimSpace(hostname))
+	if hostname == "" || hostname == rootDomainName(hostname) {
+		return // Never auto-delete root domain zone records from here
+	}
+	token, accID, st, err := h.loadCloudflareToken(ctx)
+	if err != nil || !st.Connected || st.DemoMode {
+		return
+	}
+	// 1. Delete Cloudflare DNS CNAME/A records for this subdomain
+	if zID, zErr := h.findOrCreateZoneID(ctx, token, accID, hostname); zErr == nil {
+		if exRaw, eErr := cfDo(ctx, http.MethodGet, "/zones/"+zID+"/dns_records?name="+hostname, token, nil); eErr == nil {
+			var recs []struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(exRaw, &recs) == nil {
+				for _, r := range recs {
+					if r.Type == "CNAME" || r.Type == "A" || r.Type == "AAAA" {
+						_, _ = cfDo(ctx, http.MethodDelete, "/zones/"+zID+"/dns_records/"+r.ID, token, nil)
+					}
+				}
+			}
+		}
+	}
+	// 2. Remove hostname from any shared Cloudflare Tunnel ingress
+	if accID == "" {
+		return
+	}
+	root := rootDomainName(hostname)
+	var cfTunnelID string
+	_ = h.store.Reader.QueryRowContext(ctx, `
+		SELECT cf_tunnel_id FROM tunnels
+		WHERE provider = 'cloudflare' AND cf_tunnel_id != ''
+		  AND (LOWER(public_hostname) = ? OR LOWER(public_hostname) LIKE ?)
+		ORDER BY created_at ASC LIMIT 1
+	`, root, "%."+root).Scan(&cfTunnelID)
+	if cfTunnelID == "" {
+		return
+	}
+	if cfgRaw, cErr := cfDo(ctx, http.MethodGet, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, nil); cErr == nil {
+		var parsed struct {
+			Config struct {
+				Ingress []map[string]any `json:"ingress"`
+			} `json:"config"`
+		}
+		if json.Unmarshal(cfgRaw, &parsed) == nil && len(parsed.Config.Ingress) > 0 {
+			filtered := make([]map[string]any, 0, len(parsed.Config.Ingress))
+			for _, r := range parsed.Config.Ingress {
+				hStr, _ := r["hostname"].(string)
+				if strings.EqualFold(strings.TrimSpace(hStr), hostname) {
+					continue
+				}
+				filtered = append(filtered, r)
+			}
+			_, _ = cfDo(ctx, http.MethodPut, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, map[string]any{
+				"config": map[string]any{"ingress": filtered},
+			})
+		}
+	}
+}
+
+// SyncTunnelIngress updates remote Cloudflare Tunnel ingress rules whenever a managed tunnel is edited,
+// while preserving any attached subdomain ingress rules on the same tunnel.
 func (h *HostingService) SyncTunnelIngress(ctx context.Context, tunnelID, hostname, localTarget string) {
 	var cfTunnelID string
 	if err := h.store.Reader.QueryRowContext(ctx, `SELECT cf_tunnel_id FROM tunnels WHERE id = ?`, tunnelID).Scan(&cfTunnelID); err != nil || cfTunnelID == "" {
@@ -827,16 +1068,10 @@ func (h *HostingService) SyncTunnelIngress(ctx context.Context, tunnelID, hostna
 		return
 	}
 	hostname = strings.ToLower(strings.TrimSpace(hostname))
-	rules := []map[string]any{
-		{"hostname": hostname, "service": localTarget},
-	}
+	_ = h.upsertSharedTunnelIngress(ctx, token, accID, cfTunnelID, hostname, localTarget)
 	if hostname == rootDomainName(hostname) {
-		rules = append(rules, map[string]any{"hostname": "www." + hostname, "service": localTarget})
+		_ = h.upsertSharedTunnelIngress(ctx, token, accID, cfTunnelID, "www."+hostname, localTarget)
 	}
-	rules = append(rules, map[string]any{"service": "http_status:404"})
-	_, _ = cfDo(ctx, http.MethodPut, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, map[string]any{
-		"config": map[string]any{"ingress": rules},
-	})
 }
 
 // SetCloudflareLiveConnector toggles real cloudflared execution ON/OFF at runtime and restarts all running tunnels.

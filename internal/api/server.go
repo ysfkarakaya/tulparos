@@ -201,6 +201,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Delete("/domains/{id}", s.handleDeleteDomain)
 			r.Get("/domains/{id}/subdomains", s.handleListSubdomains)
 			r.Post("/domains/{id}/subdomains", s.handleCreateSubdomain)
+			r.Post("/domains/{id}/publish-live", s.handlePublishDomainLive)
 			r.Put("/domains/{id}/php-settings", s.handleUpdateDomainPHPSettings)
 			r.Get("/domains/{id}/redirects", s.handleListDomainRedirects)
 			r.Post("/domains/{id}/redirects", s.handleCreateDomainRedirect)

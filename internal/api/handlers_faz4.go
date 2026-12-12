@@ -42,8 +42,14 @@ func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	cfSynced := 0
+	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected && cfSt.AutoDNSSync {
+		if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), d.ID, nil); sErr == nil {
+			cfSynced = n
+		}
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "dns.record_added", d.Name+" "+rec.RecordType, r.RemoteAddr, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"record": rec})
+	writeJSON(w, http.StatusCreated, map[string]any{"record": rec, "cloudflare_synced": cfSynced})
 }
 
 func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request) {
@@ -65,8 +71,14 @@ func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	cfSynced := 0
+	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected && cfSt.AutoDNSSync {
+		if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), d.ID, nil); sErr == nil {
+			cfSynced = n
+		}
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "dns.template_applied", d.Name, r.RemoteAddr, "")
-	writeJSON(w, http.StatusOK, map[string]any{"records": recs})
+	writeJSON(w, http.StatusOK, map[string]any{"records": recs, "cloudflare_synced": cfSynced})
 }
 
 func (s *Server) handleExportBIND(w http.ResponseWriter, r *http.Request) {

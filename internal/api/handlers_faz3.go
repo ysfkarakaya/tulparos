@@ -249,7 +249,7 @@ func (s *Server) handleCreateSubdomain(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.syncDomainCaddy(r.Context(), created)
 
-	// Automatically add DNS CNAME/A record to parent zone unless disabled
+	// Automatically add local DNS CNAME record to parent zone unless disabled
 	wantDNS := req.AutoDNS == nil || *req.AutoDNS
 	if wantDNS && created.Type == "subdomain" {
 		subLabel := strings.TrimSuffix(created.Name, "."+parent.Name)
@@ -264,16 +264,49 @@ func (s *Server) handleCreateSubdomain(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	cfTunnelCreated := false
-	if req.AutoCloudflareTunnel {
-		if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected {
-			if _, tErr := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, created.ID, created.Name, s.defaultTunnelTarget()); tErr == nil {
-				cfTunnelCreated = true
-			}
+
+	// Automatic Cloudflare Zero-Friction Publishing:
+	// If Cloudflare is connected, immediately attach to parent's active shared Tunnel (+ Proxied CNAME)
+	// or push the new CNAME straight into Cloudflare DNS!
+	var publishRes *modules.PublishHostnameResult
+	if wantDNS || req.AutoCloudflareTunnel {
+		if pRes, pErr := s.hostingSvc.AttachHostnameToCloudflare(
+			r.Context(), ac.User.ID, created.ID, parent.ID, created.Name, s.defaultTunnelTarget(), req.AutoCloudflareTunnel,
+		); pErr == nil {
+			publishRes = pRes
 		}
 	}
+	cfTunnelCreated := publishRes != nil && (publishRes.Mode == "shared_tunnel" || publishRes.Mode == "new_tunnel")
+	cfDNSSynced := publishRes != nil && publishRes.DNSUpserted
+
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "subdomain.created", created.Name, r.RemoteAddr, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"subdomain": created, "cloudflare_tunnel": cfTunnelCreated})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"subdomain":             created,
+		"cloudflare_tunnel":     cfTunnelCreated,
+		"cloudflare_dns_synced": cfDNSSynced,
+		"publish":               publishRes,
+	})
+}
+
+// handlePublishDomainLive provides 1-click live Cloudflare DNS + Shared/New Tunnel + Site Router publishing for any domain/subdomain.
+func (s *Server) handlePublishDomainLive(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	// Ensure Site Router is running if available
+	if s.siteRouter != nil && !s.siteRouter.Status().Running {
+		_ = s.siteRouter.Start("127.0.0.1", 8088)
+	}
+	res, err := s.hostingSvc.AttachHostnameToCloudflare(
+		r.Context(), ac.User.ID, d.ID, d.ParentDomainID, d.Name, s.defaultTunnelTarget(), true,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.published_live", d.Name+" ("+res.Mode+")", r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"publish": res})
 }
 
 func (s *Server) handleUpdateDomainPHPSettings(w http.ResponseWriter, r *http.Request) {
@@ -357,6 +390,9 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Remove(filepath.Join(s.cfg.DataDir, "caddy", "sites", d.Name+".caddy"))
+	if d.Type == "subdomain" {
+		s.hostingSvc.RemoveHostnameFromCloudflare(r.Context(), d.Name)
+	}
 	s.hookBus.DoAction(r.Context(), "domain.deleted", map[string]any{"id": d.ID, "name": d.Name})
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.deleted", d.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})

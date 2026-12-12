@@ -1396,6 +1396,30 @@ export function DomainHubTabs({
                     <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{sub.document_root}</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: 6 }}>
+                        {cfStatus?.connected && (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={actionBusy !== null}
+                            title="Cloudflare DNS CNAME + Aktif Tünel Ingress ekle"
+                            onClick={() =>
+                              void runAction(`pub-sub-${sub.id}`, async () => {
+                                const res = await api<{ publish: { steps?: string[]; public_url?: string } }>(
+                                  `/api/v1/domains/${sub.id}/publish-live`,
+                                  { method: 'POST' },
+                                );
+                                const msg = res.publish?.steps?.length
+                                  ? `${sub.name}: ${res.publish.steps.join(' · ')}`
+                                  : `${sub.name} Cloudflare'de yayınlandı!`;
+                                onToast(msg);
+                                await loadAll();
+                              })
+                            }
+                          >
+                            {actionBusy === `pub-sub-${sub.id}` ? <Loader2 size={11} className="t-spin" /> : <Zap size={11} />}
+                            <span>Yayınla</span>
+                          </button>
+                        )}
                         {onOpenDomain && (
                           <button type="button" className="btn" onClick={() => onOpenDomain(sub)}>
                             {t('domains.openHub')}
@@ -1440,6 +1464,83 @@ export function DomainHubTabs({
       {/* ================================================================= */}
       {tab === 'web' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* 1-Click Framework Presets (Laravel / WordPress / SPA) */}
+          <section className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, padding: '12px 16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Wand2 size={15} color="var(--accent-primary)" />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>1-Tık Hazır Çerçeve Reçeteleri</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Docroot, PHP.ini, eklentiler ve güvenlik başlıklarını tek tıkla uygula.</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={actionBusy !== null}
+                onClick={() =>
+                  void runAction('preset-laravel', async () => {
+                    await onPatchDomain({
+                      runtime_type: 'php',
+                      custom_root_subpath: 'public',
+                      security_headers: true,
+                      php_extensions: ['opcache', 'mbstring', 'zip', 'pdo_mysql', 'redis', 'curl', 'intl'],
+                    });
+                    const nextIni: DomainPHPSettings = {
+                      ...phpIni, memory_limit: '512M', upload_max_filesize: '128M', post_max_size: '128M', max_execution_time: 120,
+                    };
+                    await api(`/api/v1/domains/${domain.id}/php-settings`, { method: 'PUT', body: JSON.stringify(nextIni) });
+                    setPhpIni(nextIni);
+                    onToast('Laravel / Symfony profili uygulandı (docroot: public, PHP 512M, .user.ini hazır).');
+                    await onReloadDomains?.();
+                  })
+                }
+              >
+                {actionBusy === 'preset-laravel' ? <Loader2 size={11} className="t-spin" /> : <Rocket size={11} />}
+                Laravel / Symfony
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={actionBusy !== null}
+                onClick={() =>
+                  void runAction('preset-wp', async () => {
+                    await onPatchDomain({
+                      runtime_type: 'php',
+                      custom_root_subpath: '',
+                      security_headers: true,
+                      php_extensions: ['opcache', 'mbstring', 'zip', 'gd', 'imagick', 'pdo_mysql', 'curl', 'intl'],
+                    });
+                    const nextIni: DomainPHPSettings = {
+                      ...phpIni, memory_limit: '512M', upload_max_filesize: '128M', post_max_size: '128M', max_execution_time: 300, max_input_vars: 5000,
+                    };
+                    await api(`/api/v1/domains/${domain.id}/php-settings`, { method: 'PUT', body: JSON.stringify(nextIni) });
+                    setPhpIni(nextIni);
+                    onToast('WordPress optimize profili uygulandı (PHP 512M, 128M upload, 300s).');
+                    await onReloadDomains?.();
+                  })
+                }
+              >
+                {actionBusy === 'preset-wp' ? <Loader2 size={11} className="t-spin" /> : <Zap size={11} />}
+                WordPress Optimize
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={actionBusy !== null}
+                onClick={() =>
+                  void runAction('preset-spa', async () => {
+                    await onPatchDomain({ runtime_type: 'static', custom_root_subpath: '', security_headers: true });
+                    onToast('Static / SPA (React/Vue) profili uygulandı.');
+                    await onReloadDomains?.();
+                  })
+                }
+              >
+                Static / SPA
+              </button>
+            </div>
+          </section>
+
           {renderWebSlot()}
 
           {/* Per-Domain PHP.ini (.user.ini) Editor */}
@@ -1656,10 +1757,35 @@ export function DomainHubTabs({
               </button>
               <span className="mono" style={{ color: 'var(--text-muted)' }}>IMAP 993 · SMTP 587/465</span>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <span className={`badge mono ${hasSPF ? 'badge-ok' : 'badge-spark'}`}>SPF</span>
               <span className={`badge mono ${hasDKIM ? 'badge-ok' : 'badge-spark'}`}>DKIM</span>
               <span className={`badge mono ${hasDMARC ? 'badge-ok' : 'badge-spark'}`}>DMARC</span>
+              {(!hasSPF || !hasDKIM || !hasDMARC) && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '3px 9px', fontSize: 11.5 }}
+                  disabled={actionBusy !== null}
+                  onClick={() =>
+                    void runAction('mail-dns-setup', async () => {
+                      const res = await api<{ cloudflare_synced?: number }>(
+                        `/api/v1/domains/${domain.id}/dns/apply-template`,
+                        { method: 'POST' },
+                      );
+                      onToast(
+                        res.cloudflare_synced
+                          ? `MX/SPF/DKIM/DMARC eklendi ve Cloudflare'e (${res.cloudflare_synced} kayıt) senkronlandı!`
+                          : 'MX/SPF/DKIM/DMARC DNS şablonu eklendi.',
+                      );
+                      await loadAll();
+                    })
+                  }
+                >
+                  {actionBusy === 'mail-dns-setup' ? <Loader2 size={11} className="t-spin" /> : <Wand2 size={11} />}
+                  <span>1-Tık Mail DNS Kur</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -2463,7 +2589,11 @@ export function DomainHubTabs({
           onSubmit={(e) => {
             e.preventDefault();
             void runAction('add-sub', async () => {
-              await api(`/api/v1/domains/${domain.id}/subdomains`, {
+              const res = await api<{
+                cloudflare_dns_synced?: boolean;
+                cloudflare_tunnel?: boolean;
+                publish?: { steps?: string[] };
+              }>(`/api/v1/domains/${domain.id}/subdomains`, {
                 method: 'POST',
                 body: JSON.stringify({
                   prefix: subPrefix,
@@ -2475,7 +2605,11 @@ export function DomainHubTabs({
                 }),
               });
               setSubModal(false);
-              onToast(t('hub.subCreated'));
+              if (res.publish?.steps && res.publish.steps.length > 0) {
+                onToast(`${t('hub.subCreated')} ${res.publish.steps.join(' · ')}`);
+              } else {
+                onToast(t('hub.subCreated'));
+              }
               await loadAll();
               await onReloadDomains?.();
             });
