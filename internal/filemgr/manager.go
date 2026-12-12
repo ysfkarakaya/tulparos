@@ -1,7 +1,9 @@
 package filemgr
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -231,4 +233,272 @@ func Unzip(rootDir, zipRel, destDirRel string) error {
 		}
 	}
 	return nil
+}
+
+// Rename moves or renames a file or folder strictly inside rootDir.
+func Rename(rootDir, fromRel, toRel string) error {
+	src, err := SafeJoin(rootDir, fromRel)
+	if err != nil {
+		return err
+	}
+	dst, err := SafeJoin(rootDir, toRel)
+	if err != nil {
+		return err
+	}
+	absRoot, _ := filepath.Abs(rootDir)
+	if src == absRoot || dst == absRoot {
+		return errors.New("cannot rename or overwrite site root directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	return os.Rename(src, dst)
+}
+
+// Copy duplicates a file or directory recursively inside rootDir.
+func Copy(rootDir, fromRel, toRel string) error {
+	src, err := SafeJoin(rootDir, fromRel)
+	if err != nil {
+		return err
+	}
+	dst, err := SafeJoin(rootDir, toRel)
+	if err != nil {
+		return err
+	}
+	if src == dst {
+		return errors.New("source and destination are identical")
+	}
+	if strings.HasPrefix(dst, src+string(os.PathSeparator)) {
+		return errors.New("cannot copy a directory inside itself")
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copySingleFile(src, dst)
+	}
+	return filepath.Walk(src, func(p string, st os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if st.IsDir() {
+			return os.MkdirAll(target, 0o750)
+		}
+		return copySingleFile(p, target)
+	})
+}
+
+func copySingleFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close() }()
+	_, err = io.Copy(out, in)
+	return err
+}
+
+// ZipMultiple compresses one or more relative files/folders into destZipRel inside rootDir.
+func ZipMultiple(rootDir string, sourceRels []string, destZipRel string) error {
+	if len(sourceRels) == 0 {
+		return errors.New("no paths selected to compress")
+	}
+	dst, err := SafeJoin(rootDir, destZipRel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	zf, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = zf.Close() }()
+
+	zw := zip.NewWriter(zf)
+	defer func() { _ = zw.Close() }()
+
+	absDst, _ := filepath.Abs(dst)
+	seen := map[string]bool{}
+
+	for _, relPath := range sourceRels {
+		src, sErr := SafeJoin(rootDir, relPath)
+		if sErr != nil {
+			return sErr
+		}
+		baseDir := filepath.Dir(src)
+		err := filepath.Walk(src, func(p string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil || info.IsDir() {
+				return walkErr
+			}
+			absP, _ := filepath.Abs(p)
+			if absP == absDst {
+				return nil
+			}
+			rel, err := filepath.Rel(baseDir, p)
+			if err != nil {
+				return err
+			}
+			zipName := filepath.ToSlash(rel)
+			if seen[zipName] {
+				return nil
+			}
+			seen[zipName] = true
+			w, err := zw.Create(zipName)
+			if err != nil {
+				return err
+			}
+			in, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(w, in)
+			_ = in.Close()
+			return copyErr
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ExtractArchive safely extracts .zip, .tar.gz, or .tgz archives with Zip-Slip & size protection.
+func ExtractArchive(rootDir, archiveRel, destDirRel string) error {
+	lower := strings.ToLower(strings.TrimSpace(archiveRel))
+	if strings.HasSuffix(lower, ".zip") {
+		return Unzip(rootDir, archiveRel, destDirRel)
+	}
+	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		archPath, err := SafeJoin(rootDir, archiveRel)
+		if err != nil {
+			return err
+		}
+		destDir, err := SafeJoin(rootDir, destDirRel)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(archPath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return fmt.Errorf("invalid gzip archive: %w", err)
+		}
+		defer func() { _ = gz.Close() }()
+		tr := tar.NewReader(gz)
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			target, err := SafeJoin(destDir, hdr.Name)
+			if err != nil {
+				return fmt.Errorf("tar-slip blocked: %s", hdr.Name)
+			}
+			switch hdr.Typeflag {
+			case tar.TypeDir:
+				_ = os.MkdirAll(target, 0o750)
+			case tar.TypeReg:
+				_ = os.MkdirAll(filepath.Dir(target), 0o750)
+				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+				if err != nil {
+					return err
+				}
+				_, copyErr := io.Copy(out, io.LimitReader(tr, 100*1024*1024))
+				_ = out.Close()
+				if copyErr != nil {
+					return copyErr
+				}
+			}
+		}
+		return nil
+	}
+	return errors.New("unsupported archive format (use .zip, .tar.gz, or .tgz)")
+}
+
+// SaveUpload streams an uploaded file safely into rootDir/dirRel/filename up to maxBytes.
+func SaveUpload(rootDir, dirRel, filename string, r io.Reader, maxBytes int64) (Entry, error) {
+	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/"))
+	if base == "" || base == "." || base == ".." {
+		return Entry{}, errors.New("invalid filename")
+	}
+	relPath := base
+	if cleanDir := strings.Trim(strings.ReplaceAll(strings.TrimSpace(dirRel), "\\", "/"), "/"); cleanDir != "" {
+		relPath = cleanDir + "/" + base
+	}
+	target, err := SafeJoin(rootDir, relPath)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		return Entry{}, err
+	}
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return Entry{}, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = 100 * 1024 * 1024
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(r, maxBytes+1))
+	_ = out.Close()
+	if copyErr != nil {
+		_ = os.Remove(target)
+		return Entry{}, copyErr
+	}
+	if n > maxBytes {
+		_ = os.Remove(target)
+		return Entry{}, fmt.Errorf("file exceeds upload limit (%d MB)", maxBytes/(1024*1024))
+	}
+	info, _ := os.Stat(target)
+	absRoot, _ := filepath.Abs(rootDir)
+	rel, _ := filepath.Rel(absRoot, target)
+	mod := ""
+	modeStr := "-rw-r-----"
+	if info != nil {
+		mod = info.ModTime().UTC().Format("2006-01-02T15:04:05Z")
+		modeStr = info.Mode().String()
+	}
+	return Entry{
+		Name:    base,
+		Path:    filepath.ToSlash(rel),
+		IsDir:   false,
+		Size:    n,
+		Mode:    modeStr,
+		ModTime: mod,
+	}, nil
+}
+
+// DirUsage calculates total size in bytes and file count under rootDir.
+func DirUsage(rootDir string) (totalBytes int64, fileCount int) {
+	_ = filepath.Walk(rootDir, func(_ string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		totalBytes += info.Size()
+		fileCount++
+		return nil
+	})
+	return totalBytes, fileCount
 }

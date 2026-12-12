@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, DomainPHPSettings, DomainRedirectItem } from '../types';
+import { DomainSecurityAndLogs } from './DomainSecurityAndLogs';
 import { ConfirmModal, FieldLabel, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export type DomainHubTabId =
@@ -1718,6 +1719,8 @@ export function DomainHubTabs({
               </table>
             </div>
           </section>
+
+          <DomainSecurityAndLogs domain={domain} onPatchDomain={onPatchDomain} onToast={onToast} />
         </div>
       )}
 
