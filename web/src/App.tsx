@@ -40,8 +40,12 @@ import { AccountsView } from './components/AccountsView';
 import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
+import { DomainsView } from './components/DomainsView';
 import { PackagesView } from './components/PackagesView';
+import { PluginSlotList } from './components/PluginSlot';
+import { PluginsView } from './components/PluginsView';
 import type {
+  ActiveSlotItem,
   AuditItem,
   HealthInfo,
   HostingPackage,
@@ -53,7 +57,7 @@ import type {
   User,
 } from './types';
 
-type PageId = 'overview' | 'accounts' | 'packages' | 'automation';
+type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins';
 
 function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
@@ -102,6 +106,7 @@ export function App() {
   const [audit, setAudit] = useState<AuditItem[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [packages, setPackages] = useState<HostingPackage[]>([]);
+  const [uiSlots, setUISlots] = useState<ActiveSlotItem[]>([]);
 
   const [chartTab, setChartTab] = useState<'compute' | 'network' | 'disk'>('compute');
   const [svcFilter, setSvcFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -163,7 +168,7 @@ export function App() {
   const fetchDashboard = useCallback(async () => {
     if (!currentUser) return;
     try {
-      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes] = await Promise.all([
+      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes, slotRes] = await Promise.all([
         fetch('/api/v1/health'),
         fetch('/api/v1/system/timeseries'),
         fetch('/api/v1/services'),
@@ -171,6 +176,7 @@ export function App() {
         fetch('/api/v1/audit'),
         fetch('/api/v1/users'),
         fetch('/api/v1/packages'),
+        fetch('/api/v1/plugins/ui-slots'),
       ]);
       if (hRes.ok) setHealth((await hRes.json()) as HealthInfo);
       if (tsRes.ok) {
@@ -183,6 +189,7 @@ export function App() {
       if (aRes.ok) setAudit(((await aRes.json()) as { items: AuditItem[] }).items || []);
       if (uRes.ok) setUsers(((await uRes.json()) as { users: User[] }).users || []);
       if (pRes.ok) setPackages(((await pRes.json()) as { packages: HostingPackage[] }).packages || []);
+      if (slotRes.ok) setUISlots(((await slotRes.json()) as { slots: ActiveSlotItem[] }).slots || []);
     } catch {
       // Transient restart resilience
     }
@@ -396,13 +403,17 @@ export function App() {
 
   const pageTitleMap: Record<PageId, string> = {
     overview: t('nav.overview'),
+    domains: t('nav.domains'),
     accounts: t('nav.customers'),
     packages: t('nav.packages'),
     automation: t('nav.automation'),
+    plugins: t('nav.plugins'),
   };
 
   const cmdItems = [
     { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
+    { id: 'pg-domains', label: t('nav.domains'), run: () => goPage('domains') },
+    { id: 'pg-plugins', label: t('nav.plugins'), run: () => goPage('plugins') },
     { id: 'pg-accounts', label: t('nav.customers'), run: () => goPage('accounts') },
     { id: 'pg-packages', label: t('nav.packages'), run: () => goPage('packages') },
     { id: 'pg-automation', label: t('nav.automation'), run: () => goPage('automation') },
@@ -463,12 +474,12 @@ export function App() {
               {t('nav.overview')}
             </span>
           </button>
-          <button type="button" className="nav-item" onClick={() => showToast(t('phaseToast', { feature: t('nav.domains') }))}>
+          <button type="button" className={`nav-item ${activePage === 'domains' ? 'active' : ''}`} onClick={() => goPage('domains')}>
             <span className="nav-item-left">
               <Globe size={15} strokeWidth={1.6} />
               {t('nav.domains')}
             </span>
-            <span className="kbd tabular">{overview?.hosting_summary.domains ?? 4}</span>
+            <span className="kbd tabular">{overview?.hosting_summary.domains ?? 0}</span>
           </button>
 
           <div className="nav-label">{t('nav.admin')}</div>
@@ -490,6 +501,13 @@ export function App() {
               </button>
             </>
           )}
+          <button type="button" className={`nav-item ${activePage === 'plugins' ? 'active' : ''}`} onClick={() => goPage('plugins')}>
+            <span className="nav-item-left">
+              <Puzzle size={15} strokeWidth={1.6} />
+              {t('nav.plugins')}
+            </span>
+            <span className="kbd tabular">{overview?.hosting_summary.plugins_active ?? 0}</span>
+          </button>
           <button type="button" className={`nav-item ${activePage === 'automation' ? 'active' : ''}`} onClick={() => goPage('automation')}>
             <span className="nav-item-left">
               <KeyRound size={15} strokeWidth={1.6} />
@@ -499,25 +517,26 @@ export function App() {
 
           <div className="nav-label">{t('nav.resources')}</div>
           {[
-            { icon: FolderOpen, label: t('nav.files') },
+            { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId },
             { icon: Database, label: t('nav.databases') },
             { icon: Mail, label: t('nav.mail') },
             { icon: Network, label: t('nav.dns') },
             { icon: Archive, label: t('nav.backups') },
             { icon: Shield, label: t('nav.firewall') },
-            { icon: Puzzle, label: t('nav.plugins') },
           ].map((item) => (
             <button
               key={item.label}
               type="button"
               className="nav-item"
-              onClick={() => showToast(t('phaseToast', { feature: item.label }))}
+              onClick={() =>
+                item.page ? goPage(item.page) : showToast(t('phaseToast', { feature: item.label }))
+              }
             >
               <span className="nav-item-left">
                 <item.icon size={15} strokeWidth={1.6} />
                 {item.label}
               </span>
-              <span className="kbd">{t('nav.soon')}</span>
+              {!item.page && <span className="kbd">Faz 4</span>}
             </button>
           ))}
         </nav>
@@ -626,6 +645,12 @@ export function App() {
         </header>
 
         <main className="content-scroll">
+          {activePage === 'domains' && <DomainsView uiSlots={uiSlots} onToast={showToast} />}
+
+          {activePage === 'plugins' && (
+            <PluginsView currentUser={currentUser} onSlotsChanged={() => void fetchDashboard()} onToast={showToast} />
+          )}
+
           {activePage === 'accounts' && (
             <AccountsView
               currentUser={currentUser}
@@ -656,6 +681,7 @@ export function App() {
 
           {activePage === 'overview' && (
             <>
+              <PluginSlotList slots={uiSlots} slotName="dashboard.widgets" />
               <section className="hero-strip">
                 <div className="hero-top">
                   <div className="hero-identity">

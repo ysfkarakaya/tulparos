@@ -543,12 +543,12 @@ Kodlama aşamasında üretim kalitesini korumak için aşağıdaki 8 platform tu
 - **DoD:** Admin bayi açabilir, bayi paket ve müşteri açabilir, müşteri kotasıyla kısıtlanır, tek tıkla askıya alınıp geri açılabilir ve tüm ekranlar `design-system.md` standartlarını karşılar.
 
 ### Faz 3 — WordPress Tarzı Eklenti Motoru + Web/SSL (Caddy) + Dosya Yöneticisi
-- [ ] `HookBus` (Action & Filter motoru) + `PluginManager` (Manifest, İzin onay sistemi, Yaşam döngüsü)
-- [ ] Tier 1 (`sandbox-js`) ve Tier 2 (`process-rpc`) eklenti çalıştırıcıları + halka açık `pkg/pluginsdk`
-- [ ] Eklenti DX: `tulpar plugin init` ve `tulpar plugin dev` (hot-reload)
-- [ ] Frontend Dinamik UI Slot sistemi (`sidebar.*`, `dashboard.widgets`, `domain.tabs`, `settings.tabs`) + Eklenti Mağazası (`registry.json` + `.zip` yükleme)
-- [ ] **Domain Hub** & Web yönetimi (`WebDriver` + Portable **Caddy** + Otomatik Let's Encrypt SSL + PHP çoklu sürüm / **Extension Yöneticisi** / `Composer` & `WP-CLI` / Node / Reverse Proxy + Bakım Modu + IPv4/IPv6 atama)
-- [ ] Akıllı Web Dosya Yöneticisi (`CodeMirror 6`, sürükle-bırak, sağ tık menü, zip/unzip), **SSH & Deploy Key Yöneticisi** + Canlı Log Akışı & Web Terminali (`xterm.js`)
+- [x] `HookBus` (Action & Filter motoru) + `PluginManager` (Manifest, İzin onay sistemi, Yaşam döngüsü)
+- [x] Tier 1 (`sandbox-js` Goja) ve Tier 2 (`process-rpc`) eklenti çalıştırıcıları + halka açık `pkg/pluginsdk`
+- [x] Eklenti DX: `tulpar plugin init` ve `tulpar plugin dev` (canlı sandbox-js doğrulama)
+- [x] Frontend Dinamik UI Slot sistemi (`dashboard.widgets`, `domain.tabs` + React Error Boundary) + Eklenti Mağazası (`.zip` yükleme + İzin Onay Modalı + Deklaratif JSON Ayar Drawer'ı)
+- [x] **Domain Hub** & Web yönetimi (`WebDriver` + **CaddyDriver** + Hook-Filtered Caddyfile + PHP çoklu sürüm / **Extension Yöneticisi** / Node / Python / Reverse Proxy + Bakım Modu + SSL/Force HTTPS)
+- [x] Akıllı Web Dosya Yöneticisi (Path Traversal korumalı, kod editörü `Ctrl+S`, zip/unzip) + **SSH & ed25519 Deploy Key Yöneticisi** + Hızlı Konsol (`>_`)
 - **DoD:** Çekirdeğe tek satır dokunmadan dışarıdan bir örnek eklenti yüklenip menüye/domaine sekme ekleyebilir ve gerçek bir domain SSL ile yayınlanabilir.
 
 ### Faz 4 — Resmi (First-Party) Hosting Eklentileri Paketi

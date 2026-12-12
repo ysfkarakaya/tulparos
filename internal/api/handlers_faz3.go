@@ -1,0 +1,474 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
+
+func (s *Server) sitesBaseDir() string {
+	return filepath.Join(s.cfg.DataDir, "sites")
+}
+
+// --- Domains & Web/Caddy ---
+
+func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	domains, err := s.coreSvc.ListDomains(r.Context(), &ac.User)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": domains})
+}
+
+func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req core.Domain
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid domain payload"})
+		return
+	}
+	created, err := s.coreSvc.CreateDomain(r.Context(), &ac.User, s.sitesBaseDir(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Fire WordPress-style domain.created action hook across all active plugins!
+	s.hookBus.DoAction(r.Context(), "domain.created", map[string]any{
+		"id":      created.ID,
+		"name":    created.Name,
+		"runtime": created.RuntimeType,
+		"user":    ac.User.Username,
+	})
+
+	impName := ""
+	if ac.Impersonator != nil {
+		impName = ac.Impersonator.Username
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "domain.created", created.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"domain": created})
+}
+
+func (s *Server) loadAuthorizedDomain(w http.ResponseWriter, r *http.Request) (*core.Domain, *core.AuthContext, bool) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	d, err := s.coreSvc.GetDomain(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "domain not found"})
+		return nil, ac, false
+	}
+	if !s.coreSvc.CanAccessDomain(r.Context(), &ac.User, d) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+		return nil, ac, false
+	}
+	return d, ac, true
+}
+
+func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req core.Domain
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid update payload"})
+		return
+	}
+	if req.RuntimeType == "" {
+		req.RuntimeType = d.RuntimeType
+	}
+	if req.RuntimeVersion == "" {
+		req.RuntimeVersion = d.RuntimeVersion
+	}
+	if req.PHPExtensions == nil {
+		req.PHPExtensions = d.PHPExtensions
+	}
+	if req.IPAddress == "" {
+		req.IPAddress = d.IPAddress
+	}
+
+	updated, err := s.coreSvc.UpdateDomain(r.Context(), d.ID, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.updated", updated.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"domain": updated})
+}
+
+func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	if err := s.coreSvc.DeleteDomain(r.Context(), d); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hookBus.DoAction(r.Context(), "domain.deleted", map[string]any{"id": d.ID, "name": d.Name})
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.deleted", d.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleDomainCaddyfile(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	rendered, err := s.webDriver.RenderConfig(r.Context(), webstack.SiteConfig{
+		Domain:          d.Name,
+		DocumentRoot:    d.DocumentRoot,
+		RuntimeType:     d.RuntimeType,
+		RuntimeVersion:  d.RuntimeVersion,
+		ProxyTarget:     d.ProxyTarget,
+		SSLEnabled:      d.SSLEnabled,
+		ForceHTTPS:      d.ForceHTTPS,
+		MaintenanceMode: d.MaintenanceMode,
+		IPAddress:       d.IPAddress,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"driver":    s.webDriver.Name(),
+		"caddyfile": rendered,
+	})
+}
+
+// --- Smart Web File Manager (Path Traversal Protected) ---
+
+func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	entries, err := filemgr.List(d.DocumentRoot, rel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": entries})
+}
+
+func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	content, err := filemgr.ReadFile(d.DocumentRoot, rel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": rel, "content": content})
+}
+
+func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if err := filemgr.WriteFile(d.DocumentRoot, req.Path, req.Content); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if err := filemgr.Mkdir(d.DocumentRoot, req.Path); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"status": "created"})
+}
+
+func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	if err := filemgr.Delete(d.DocumentRoot, rel); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleFileZip(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Source string `json:"source"`
+		Dest   string `json:"dest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if req.Dest == "" {
+		req.Dest = strings.TrimSuffix(req.Source, "/") + ".zip"
+	}
+	if err := filemgr.Zip(d.DocumentRoot, req.Source, req.Dest); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "zipped", "dest": req.Dest})
+}
+
+func (s *Server) handleFileUnzip(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Source string `json:"source"`
+		Dest   string `json:"dest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if err := filemgr.Unzip(d.DocumentRoot, req.Source, req.Dest); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "unzipped"})
+}
+
+// --- SSH & Deploy Keys ---
+
+func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	keys, err := s.coreSvc.ListSSHKeys(r.Context(), ac.User.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ssh_keys": keys})
+}
+
+func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name      string `json:"name"`
+		PublicKey string `json:"public_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	k, err := s.coreSvc.AddSSHPublicKey(r.Context(), ac.User.ID, req.Name, req.PublicKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ssh_key": k})
+}
+
+func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if err := s.coreSvc.DeleteSSHKey(r.Context(), ac.User.ID, chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleGenerateDeployKey(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	priv, key, err := s.coreSvc.GenerateDeployKey(r.Context(), ac.User.ID, d.ID, d.Name)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "ssh.deploy_key_created", d.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ssh_key":     key,
+		"private_pem": priv,
+	})
+}
+
+// --- WordPress-Style Plugins & Marketplace ---
+
+func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
+	list, err := s.pluginMgr.List(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"plugins": list})
+}
+
+func (s *Server) handlePluginMarketplace(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.pluginMgr.Marketplace(r.Context())})
+}
+
+func (s *Server) handlePluginUISlots(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"slots": s.pluginMgr.ActiveUISlots(r.Context())})
+}
+
+func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required to install plugins"})
+		return
+	}
+	var req struct {
+		PluginID    string   `json:"plugin_id"`
+		Permissions []string `json:"permissions"`
+		AutoActive  bool     `json:"auto_activate"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	rec, err := s.pluginMgr.InstallFromMarketplace(r.Context(), req.PluginID, req.Permissions)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.AutoActive {
+		_ = s.pluginMgr.Activate(r.Context(), rec.ID)
+		rec, _ = s.pluginMgr.Get(r.Context(), rec.ID)
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "plugin.installed", rec.ID, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"plugin": rec})
+}
+
+func (s *Server) handleUploadPluginZip(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	if err := r.ParseMultipartForm(20 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart upload"})
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'file' zip upload"})
+		return
+	}
+	defer func() { _ = file.Close() }()
+
+	tmpFile, err := os.CreateTemp("", "tulpar-plugin-*.zip")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	tmpPath := tmpFile.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	_, _ = io.Copy(tmpFile, io.LimitReader(file, 20<<20))
+	_ = tmpFile.Close()
+
+	rec, err := s.pluginMgr.InstallFromZip(r.Context(), tmpPath, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "plugin.uploaded", rec.ID, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"plugin": rec})
+}
+
+func (s *Server) handleActivatePlugin(active bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ac := getAuth(r)
+		if ac.User.Role != core.RoleAdmin {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+			return
+		}
+		id := chi.URLParam(r, "id")
+		var err error
+		if active {
+			err = s.pluginMgr.Activate(r.Context(), id)
+		} else {
+			err = s.pluginMgr.Deactivate(r.Context(), id)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		act := "plugin.deactivated"
+		if active {
+			act = "plugin.activated"
+		}
+		s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", act, id, r.RemoteAddr, "")
+		rec, _ := s.pluginMgr.Get(r.Context(), id)
+		writeJSON(w, http.StatusOK, map[string]any{"plugin": rec})
+	}
+}
+
+func (s *Server) handleUpdatePluginConfig(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var cfg map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid config json"})
+		return
+	}
+	if err := s.pluginMgr.UpdateConfig(r.Context(), id, cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleUninstallPlugin(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if err := s.pluginMgr.Uninstall(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "plugin.uninstalled", id, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "uninstalled"})
+}

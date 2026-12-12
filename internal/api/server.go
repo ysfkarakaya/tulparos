@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -21,13 +22,16 @@ import (
 	"github.com/tulparos/tulparos/internal/config"
 	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
 	"github.com/tulparos/tulparos/internal/metrics"
 	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
 	"github.com/tulparos/tulparos/internal/secrets"
 	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
 )
 
-// Server wires HTTP API routes, Auth/RBAC middleware, Vite dev proxy, and embedded SPA assets.
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
 type Server struct {
 	cfg       config.Config
 	store     *db.Store
@@ -35,6 +39,9 @@ type Server struct {
 	adapter   osadapter.OSAdapter
 	collector *metrics.Collector
 	coreSvc   *core.Service
+	hookBus   *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
 	bfGuard   *auth.BruteForceGuard
 	uiFS      fs.FS
 	logger    *slog.Logger
@@ -55,6 +62,8 @@ func NewServer(
 	if collector == nil {
 		collector = metrics.NewCollector(adapter, 36, 2*time.Second)
 	}
+	bus := hooks.NewBus()
+	pluginsDir := filepath.Join(cfg.DataDir, "plugins")
 	s := &Server{
 		cfg:       cfg,
 		store:     store,
@@ -62,6 +71,9 @@ func NewServer(
 		adapter:   adapter,
 		collector: collector,
 		coreSvc:   core.NewService(store, vault),
+		hookBus:   bus,
+		pluginMgr: plugin.NewManager(store, bus, pluginsDir, false, logger),
+		webDriver: webstack.NewCaddyDriver(bus),
 		bfGuard:   auth.NewBruteForceGuard(5, 5*time.Minute, 10*time.Minute),
 		uiFS:      uiFS,
 		logger:    logger,
@@ -146,6 +158,36 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/templates", s.handleListTemplates)
 			r.Put("/templates", s.handleUpsertTemplate)
+
+			// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
+			r.Get("/domains", s.handleListDomains)
+			r.Post("/domains", s.handleCreateDomain)
+			r.Patch("/domains/{id}", s.handleUpdateDomain)
+			r.Delete("/domains/{id}", s.handleDeleteDomain)
+			r.Get("/domains/{id}/caddyfile", s.handleDomainCaddyfile)
+			r.Get("/domains/{id}/files", s.handleFilesList)
+			r.Get("/domains/{id}/files/content", s.handleFileRead)
+			r.Put("/domains/{id}/files/content", s.handleFileWrite)
+			r.Post("/domains/{id}/files/mkdir", s.handleFileMkdir)
+			r.Post("/domains/{id}/files/zip", s.handleFileZip)
+			r.Post("/domains/{id}/files/unzip", s.handleFileUnzip)
+			r.Delete("/domains/{id}/files", s.handleFileDelete)
+			r.Post("/domains/{id}/deploy-key", s.handleGenerateDeployKey)
+
+			r.Get("/ssh-keys", s.handleListSSHKeys)
+			r.Post("/ssh-keys", s.handleAddSSHKey)
+			r.Delete("/ssh-keys/{id}", s.handleDeleteSSHKey)
+
+			// Faz 3: WordPress-style Plugins & Marketplace
+			r.Get("/plugins", s.handleListPlugins)
+			r.Get("/plugins/marketplace", s.handlePluginMarketplace)
+			r.Get("/plugins/ui-slots", s.handlePluginUISlots)
+			r.Post("/plugins/install", s.handleInstallPlugin)
+			r.Post("/plugins/upload", s.handleUploadPluginZip)
+			r.Post("/plugins/{id}/activate", s.handleActivatePlugin(true))
+			r.Post("/plugins/{id}/deactivate", s.handleActivatePlugin(false))
+			r.Put("/plugins/{id}/config", s.handleUpdatePluginConfig)
+			r.Delete("/plugins/{id}", s.handleUninstallPlugin)
 
 			r.Get("/system/metrics", s.handleMetrics)
 			r.Get("/system/timeseries", s.handleTimeSeries)
@@ -285,6 +327,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	domains, _ := s.coreSvc.ListDomains(r.Context(), &ac.User)
+	sslActive := 0
+	for _, d := range domains {
+		if d.SSLEnabled {
+			sslActive++
+		}
+	}
+	installedPlugins, _ := s.pluginMgr.List(r.Context())
+	activePlugins := 0
+	for _, p := range installedPlugins {
+		if p.Status == "active" {
+			activePlugins++
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"security_score":   score,
 		"security_checks":  checks,
@@ -293,13 +350,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"services_total":   len(services),
 		"hosting_summary": map[string]any{
 			"simulated":      s.cfg.Sandbox,
-			"domains":        4,
-			"ssl_active":     4,
+			"domains":        len(domains),
+			"ssl_active":     sslActive,
 			"resellers":      resellers,
 			"customers":      customers,
 			"mailboxes":      28,
 			"databases":      9,
-			"plugins_active": 5,
+			"plugins_active": activePlugins,
 		},
 	})
 }
@@ -363,6 +420,9 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		impName = ac.Impersonator.Username
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "service."+action, name, r.RemoteAddr, `{"mode":"`+s.adapter.Mode()+`"}`)
+	if action == "restart" {
+		s.hookBus.DoAction(r.Context(), "service.restarted", map[string]any{"service": name, "actor": ac.User.Username})
+	}
 
 	services, _ := s.adapter.ListServices(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{

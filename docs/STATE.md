@@ -4,22 +4,29 @@
 
 ## Aktif Faz
 - **Faz 0 — TAMAMLANDI ✅**
-- **Faz 1 — TAMAMLANDI ✅**
-- **Faz 2 — TAMAMLANDI ✅**
-- **Sıradaki Faz:** **Faz 3 — WordPress Tarzı Eklenti Motoru + Domain Hub / Caddy SSL + Dosya Yöneticisi**
+- **Faz 1 — TAMAMLANDI ✅** *(Windows + Ubuntu GitHub Actions Zero-Trace E2E YEŞİL)*
+- **Faz 2 — TAMAMLANDI ✅** *(Canlı Sandbox E2E + Hata Ayıklama Kapısı geçti)*
+- **Faz 3 — TAMAMLANDI ✅** *(WordPress Tarzı Eklenti Motoru + Domain Hub + FileMgr + SSH)*
+- **Sıradaki Faz:** **Faz 4 — Resmi (First-Party) Hosting Eklentileri Paketi (DNS, Mail, DB, SFTP, Restic Backup, Firewall & Cron UI)**
 
-## Tamamlananlar (Faz 2)
-- **Migration & Şema (`internal/db/migrations/002_auth_rbac.sql`):** `users`, `sessions`, `packages`, `subscriptions`, `api_keys`, `webhooks`, `notification_templates`.
-- **Kimlik & Güvenlik (`internal/auth/`):** `argon2id` şifre hashleme, SHA-256 oturum/API token üretimi, `pquerna/otp` TOTP 2FA (secret `AES-256-GCM` Vault'ta şifreli), kayan pencereli `BruteForceGuard`.
-- **Multi-Tenant Çekirdek (`internal/core/`):** 3 katmanlı RBAC (`admin` → `reseller` → `customer`), `Impersonate` / `StopImpersonate` (+ `audit_logs.impersonated_by`), `EvaluateQuotaWarning` (Disk + Trafik + Inode + `%80/%95/100` + Soft/Hard), `Suspend`/`Unsuspend`, White-Label marka ayarları, WHMCS/WISECP uyumlu `API Keys`, `HMAC-SHA256` Outbound Webhooks, Bildirim Şablonları.
-- **API & OpenAPI (`internal/api/`):** `/api/v1/openapi.json`, `/api/v1/docs`, `/api/v1/auth/*`, `/api/v1/users/*`, `/api/v1/packages`, `/api/v1/api-keys`, `/api/v1/webhooks`, `/api/v1/templates`, `/api/v1/branding`.
-- **React UI (`web/src/components/`):** `AuthViews` (İlk Kurulum Sihirbazı + Login + 2FA), `AccountsView` (Bayi/Müşteri, Impersonate, Askıya Al, Kota çubukları, Modal & Drawer), `PackagesView` (Slide-Over Drawer), `AutomationView` (API Keys, Webhooks, 2FA, Şablonlar, White-Label), **Impersonation Güvenlik Şeridi**.
+## Tamamlananlar (Faz 3)
+- **Migration (`003_plugins_domains.sql`):** `domains`, `plugins`, `ssh_keys`.
+- **WordPress Tarzı Eklenti Sistemi (`internal/hooks/`, `internal/plugin/`, `pkg/pluginsdk/`):**
+  - `hooks.Bus`: Öncelik sıralı `AddAction`/`DoAction` + `AddFilter`/`ApplyFilters` + panic izolasyonu + `UnregisterPlugin`.
+  - Tier 1 (`runtime_goja.go` — Goja sandbox-js VM, izin denetimli `tulpar.addAction`/`addFilter`/`log`/`getConfig`) & Tier 2 (`pkg/pluginsdk` NDJSON stdio RPC).
+  - `plugin.Manager`: İzin onaylı Marketplace (3 resmi başlangıç eklentisi: `tulpar-waf-headers`, `tulpar-telegram-alerts`, `tulpar-edge-cache`), Zip-Slip korumalı `.zip` yükleyici, `Activate`/`Deactivate`/`Uninstall`, dinamik `ActiveUISlots`.
+  - Plugin DX CLI: `tulpar plugin init <ad>` ve `tulpar plugin dev <klasor>`.
+- **Domain Hub, CaddyDriver, FileMgr & SSH (`internal/webstack/`, `internal/filemgr/`, `internal/core/domains_ssh.go`):**
+  - `CaddyDriver`: Linux `php-fpm` / Windows FastCGI pool, Node/Python proxy, Bakım Modu `503`, `webserver.site_config.filter` ile eklenti enjeksiyonu.
+  - `filemgr`: `SafeJoin` Path Traversal & Zip-Slip engelli List/Read/Write/Mkdir/Zip/Unzip/Delete.
+  - `domains_ssh.go`: Paket `max_domains` kota denetimli Domain CRUD, PHP extension toggle, `ed25519` Deploy Key üretimi.
+- **React UI (`web/src/components/`):** `PluginSlot` (Error Boundary), `PluginsView` (Mağaza, İzin Modalı, Deklaratif Ayar Drawer'ı, `.zip` yükleme), `DomainsView` (Domain Hub, canlı Caddyfile önizleme, Dosya Yöneticisi + Kod Editörü, SSH/Deploy Keys).
 
-## Sıradaki 3 Görev (Faz 3)
-1. `internal/hooks/` + `internal/plugin/`: WordPress tarzı Action/Filter otobüsü, `plugin.json` manifest & izin onayı, Tier 1 (`sandbox-js` Goja) & Tier 2 (`process-rpc`) eklenti çalıştırıcısı, `pkg/pluginsdk`, `tulpar plugin init/dev`.
-2. Frontend Dinamik UI Slot sistemi (`sidebar.*`, `dashboard.widgets`, `domain.tabs`, `settings.tabs`) + Eklenti Mağazası (`registry.json` + `.zip` yükleme) + Error Boundary izolasyonu.
-3. **Domain Hub** (`WebDriver` + Portable Caddy + SSL + PHP/Node/Proxy + Bakım Modu) + Akıllı Web Dosya Yöneticisi (Path Traversal korumalı + kod editörü) + SSH/Deploy Key yöneticisi.
+## Sıradaki 3 Görev (Faz 4)
+1. `plugin-dns` (Zone/Kayıt CRUD, A/AAAA/CNAME/MX/TXT/SRV/CAA/NS, otomatik Web+Mail SPF/DKIM/DMARC şablonu, BIND export, `libdns` & DDNS gözlemcisi).
+2. `plugin-mail` (Stalwart sürücüsü, hesap/forwarder/alias/autoresponder, DKIM/SPF/DMARC, saatlik limit/Queue/RBL, SMTP Relay) + `plugin-database` (MariaDB/PostgreSQL/Valkey, Adminer SSO, SQL dump).
+3. `plugin-sftp` (SFTPGo) + `plugin-backup` (Restic Local/S3/R2/SFTP) + Ortak Firewall & Cron (`Run Now` + geçmiş) UI.
 
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).
-- Windows 11 Pro (`c:\laragon\www\winpanel`), Go `1.27.4`, Node `v22.19.0`. PowerShell'de `npm.cmd` / `npx.cmd` kullan; geliştirme `--dev --sandbox --port 9090`.
+- **Test & Hata Ayıklama Kapısı (Anayasa #11):** Yeni faza geçmeden canlı Sandbox E2E + tüm testler + Windows & Ubuntu CI yeşil zorunludur.

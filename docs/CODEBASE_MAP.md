@@ -49,11 +49,13 @@ TulparOS Sıkıştırılmış Kod Haritası (Repomix Tree-sitter). Tüm dosyalar
 cmd/
   tulpar/
     main.go
+    plugin.go
     service_other.go
     service_windows.go
 internal/
   api/
     handlers_faz2.go
+    handlers_faz3.go
     openapi.go
     server_test.go
     server.go
@@ -63,6 +65,7 @@ internal/
   config/
     config.go
   core/
+    domains_ssh.go
     service_test.go
     service.go
     webhooks.go
@@ -70,8 +73,15 @@ internal/
     migrations/
       001_init.sql
       002_auth_rbac.sql
+      003_plugins_domains.sql
     db_test.go
     db.go
+  filemgr/
+    manager_test.go
+    manager.go
+  hooks/
+    bus_test.go
+    bus.go
   installer/
     catalog.go
     catalog.lock.json
@@ -89,6 +99,11 @@ internal/
     other.go
     sandbox.go
     windows.go
+  plugin/
+    manager_test.go
+    manager.go
+    manifest.go
+    runtime_goja.go
   secrets/
     vault_test.go
     vault.go
@@ -97,6 +112,11 @@ internal/
     watchdog.go
   version/
     version.go
+  webstack/
+    caddy.go
+pkg/
+  pluginsdk/
+    sdk.go
 scripts/
   install.ps1
   install.sh
@@ -107,7 +127,10 @@ web/
       AuthViews.tsx
       AutomationView.tsx
       Charts.tsx
+      DomainsView.tsx
       PackagesView.tsx
+      PluginSlot.tsx
+      PluginsView.tsx
     locales/
       en.json
       tr.json
@@ -122,1044 +145,916 @@ web/
 
 # Files
 
-## File: internal/api/handlers_faz2.go
+## File: cmd/tulpar/plugin.go
 ```go
-package api
+package main
 ⋮----
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/tulparos/tulparos/internal/core"
+	"fmt"
+	"os"
+	"path/filepath"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/plugin"
 )
 ⋮----
-type ctxKey string
-⋮----
-const authCtxKey ctxKey = "tulpar_auth_ctx"
-⋮----
-const sessionCookieName = "tulpar_session"
-⋮----
-func getAuth(r *http.Request) *core.AuthContext
-⋮----
-func (s *Server) requireAuth(next http.Handler) http.Handler
-⋮----
-var ac *core.AuthContext
-var err error
-⋮----
-func setSessionCookie(w http.ResponseWriter, token string, dev bool)
-⋮----
-func clearSessionCookie(w http.ResponseWriter)
-⋮----
-func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		Locale   string `json:"locale"`
-		SeedDemo bool   `json:"seed_demo"`
-	}
-⋮----
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Login    string `json:"login"`
-		Password string `json:"password"`
-		TOTPCode string `json:"totp_code"`
-	}
-⋮----
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleImpersonate(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleStopImpersonate(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handle2FASetup(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handle2FAConfirm(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Code string `json:"code"`
-	}
-⋮----
-func (s *Server) handle2FADisable(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Username  string `json:"username"`
-		Email     string `json:"email"`
-		Password  string `json:"password"`
-		Role      string `json:"role"`
-		PackageID string `json:"package_id"`
-		Locale    string `json:"locale"`
-	}
-⋮----
-func (s *Server) handleSuspendUser(status string) http.HandlerFunc
-⋮----
-func (s *Server) handleUpdateBranding(w http.ResponseWriter, r *http.Request)
-⋮----
-var b core.Branding
-⋮----
-func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreatePackage(w http.ResponseWriter, r *http.Request)
-⋮----
-var req core.Package
-⋮----
-func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Name   string   `json:"name"`
-		Scopes []string `json:"scopes"`
-	}
-⋮----
-func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Name   string   `json:"name"`
-		URL    string   `json:"url"`
-		Events []string `json:"events"`
-	}
-⋮----
-func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleUpsertTemplate(w http.ResponseWriter, r *http.Request)
-⋮----
-var req core.NotificationTemplate
+func newPluginCmd() *cobra.Command
 ```
 
-## File: internal/api/openapi.go
+## File: internal/api/handlers_faz3.go
 ```go
 package api
 ⋮----
 import (
+	"encoding/json"
+	"io"
 	"net/http"
-	"github.com/tulparos/tulparos/internal/version"
-)
-⋮----
-func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request)
-```
-
-## File: internal/auth/auth_test.go
-```go
-package auth
-⋮----
-import (
-	"testing"
-	"time"
-)
-⋮----
-func TestArgon2idHashAndVerify(t *testing.T)
-⋮----
-func TestBruteForceGuard(t *testing.T)
-⋮----
-func TestTOTPGenerate(t *testing.T)
-```
-
-## File: internal/auth/auth.go
-```go
-package auth
-⋮----
-import (
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
-	"errors"
-	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
-	"time"
-	"github.com/pquerna/otp/totp"
-	"golang.org/x/crypto/argon2"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/webstack"
 )
 ⋮----
-const (
-	argonTime    uint32 = 2
-	argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
-	argonThreads uint8  = 2
-	argonKeyLen  uint32 = 32
-	saltLen             = 16
-)
+func (s *Server) sitesBaseDir() string
 ⋮----
-argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
+// --- Domains & Web/Caddy ---
 ⋮----
-// HashPassword hashes a plaintext password with Argon2id and a random 16-byte salt.
-func HashPassword(password string) (string, error)
+func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request)
 ⋮----
-// VerifyPassword checks plaintext against a PHC-formatted Argon2id hash in constant time.
-func VerifyPassword(password, encoded string) bool
+func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request)
 ⋮----
-var mem uint32
-var iter uint32
-var par uint8
+var req core.Domain
 ⋮----
-// GenerateToken returns a cryptographically random hex token and its SHA-256 digest.
-func GenerateToken(numBytes int) (plain string, hashHex string, err error)
+// Fire WordPress-style domain.created action hook across all active plugins!
 ⋮----
-// HashToken returns the lowercase SHA-256 hex digest of a session or API token.
-func HashToken(token string) string
+func (s *Server) loadAuthorizedDomain(w http.ResponseWriter, r *http.Request) (*core.Domain, *core.AuthContext, bool)
 ⋮----
-// GenerateTOTP creates a new TOTP 2FA secret and otpauth:// URI for authenticator apps.
-func GenerateTOTP(username string) (secret string, otpURL string, err error)
+func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request)
 ⋮----
-// VerifyTOTP validates a 6-digit TOTP code against a base32 secret.
-func VerifyTOTP(code, secret string) bool
+func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request)
 ⋮----
-// BruteForceGuard enforces sliding-window login failure lockouts per IP/key.
-type BruteForceGuard struct {
-	mu          sync.Mutex
-	maxAttempts int
-	window      time.Duration
-	lockout     time.Duration
-	attempts    map[string][]time.Time
-	lockedUntil map[string]time.Time
-}
+func (s *Server) handleDomainCaddyfile(w http.ResponseWriter, r *http.Request)
 ⋮----
-// NewBruteForceGuard creates a guard allowing maxAttempts within window before locking for lockout.
-func NewBruteForceGuard(maxAttempts int, window, lockout time.Duration) *BruteForceGuard
+// --- Smart Web File Manager (Path Traversal Protected) ---
 ⋮----
-// Check returns remaining lockout duration if key is currently blocked.
-func (g *BruteForceGuard) Check(key string) (blocked bool, retryAfter time.Duration)
+func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request)
 ⋮----
-// RecordFailure logs a failed authentication attempt and locks the key if threshold is exceeded.
-func (g *BruteForceGuard) RecordFailure(key string) (lockedNow bool)
+func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request)
 ⋮----
-// Reset clears failure history after a successful login.
-func (g *BruteForceGuard) Reset(key string)
+func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+⋮----
+func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Path string `json:"path"`
+	}
+⋮----
+func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleFileZip(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Source string `json:"source"`
+		Dest   string `json:"dest"`
+	}
+⋮----
+func (s *Server) handleFileUnzip(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- SSH & Deploy Keys ---
+⋮----
+func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name      string `json:"name"`
+		PublicKey string `json:"public_key"`
+	}
+⋮----
+func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleGenerateDeployKey(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- WordPress-Style Plugins & Marketplace ---
+⋮----
+func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePluginMarketplace(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePluginUISlots(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		PluginID    string   `json:"plugin_id"`
+		Permissions []string `json:"permissions"`
+		AutoActive  bool     `json:"auto_activate"`
+	}
+⋮----
+func (s *Server) handleUploadPluginZip(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleActivatePlugin(active bool) http.HandlerFunc
+⋮----
+var err error
+⋮----
+func (s *Server) handleUpdatePluginConfig(w http.ResponseWriter, r *http.Request)
+⋮----
+var cfg map[string]any
+⋮----
+func (s *Server) handleUninstallPlugin(w http.ResponseWriter, r *http.Request)
 ```
 
-## File: internal/core/service_test.go
+## File: internal/core/domains_ssh.go
 ```go
 package core
+⋮----
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+)
+⋮----
+var validDomainRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+⋮----
+// Domain represents a managed web site / domain inside TulparOS Domain Hub.
+type Domain struct {
+	ID              string   `json:"id"`
+	UserID          string   `json:"user_id"`
+	NodeID          string   `json:"node_id"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	DocumentRoot    string   `json:"document_root"`
+	RuntimeType     string   `json:"runtime_type"`
+	RuntimeVersion  string   `json:"runtime_version"`
+	ProxyTarget     string   `json:"proxy_target,omitempty"`
+	PHPExtensions   []string `json:"php_extensions"`
+	SSLEnabled      bool     `json:"ssl_enabled"`
+	ForceHTTPS      bool     `json:"force_https"`
+	MaintenanceMode bool     `json:"maintenance_mode"`
+	IPAddress       string   `json:"ip_address"`
+	Status          string   `json:"status"`
+	CreatedAt       string   `json:"created_at"`
+}
+⋮----
+// SSHKey represents a user SSH public key or per-domain generated ed25519 Deploy Key.
+type SSHKey struct {
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	DomainID    string `json:"domain_id,omitempty"`
+	Name        string `json:"name"`
+	KeyType     string `json:"key_type"` // user | deploy
+	PublicKey   string `json:"public_key"`
+	Fingerprint string `json:"fingerprint"`
+	CreatedAt   string `json:"created_at"`
+}
+⋮----
+KeyType     string `json:"key_type"` // user | deploy
+⋮----
+// CreateDomain validates domain syntax, enforces package max_domains quota, creates site directory, and stores DB record.
+func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir string, req Domain) (*Domain, error)
+⋮----
+// Enforce package max_domains quota for non-admin accounts.
+⋮----
+var currentCount int
+⋮----
+// GetDomain fetches a single domain by ID.
+func (s *Service) GetDomain(ctx context.Context, id string) (*Domain, error)
+⋮----
+var d Domain
+var extJSON string
+var ssl, fhttps, maint int
+⋮----
+// ListDomains returns domains visible to actor (Admin sees all; Reseller sees own + customers; Customer sees own).
+func (s *Service) ListDomains(ctx context.Context, actor *User) ([]Domain, error)
+⋮----
+var rows *sql.Rows
+var err error
+const cols = `id, user_id, node_id, name, type, document_root, runtime_type, runtime_version,
+	              proxy_target, php_extensions_json, ssl_enabled, force_https, maintenance_mode, ip_address, status, created_at`
+⋮----
+// CanAccessDomain enforces tenant isolation on domain operations.
+func (s *Service) CanAccessDomain(ctx context.Context, actor *User, d *Domain) bool
+⋮----
+// UpdateDomain updates runtime, PHP extensions, SSL, force HTTPS, maintenance mode, or IP.
+func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Domain, error)
+⋮----
+// DeleteDomain removes a domain record (and updates used_domains count).
+func (s *Service) DeleteDomain(ctx context.Context, d *Domain) error
+⋮----
+// AddSSHPublicKey validates and stores a user SSH public key.
+func (s *Service) AddSSHPublicKey(ctx context.Context, userID, name, publicKey string) (*SSHKey, error)
+⋮----
+// GenerateDeployKey generates an ed25519 SSH Deploy Key pair for a domain (returns private key once for Git/CI).
+func (s *Service) GenerateDeployKey(ctx context.Context, userID, domainID, domainName string) (privatePEM string, key *SSHKey, err error)
+⋮----
+// ListSSHKeys returns all user SSH keys and deploy keys for userID.
+func (s *Service) ListSSHKeys(ctx context.Context, userID string) ([]SSHKey, error)
+⋮----
+var k SSHKey
+⋮----
+// DeleteSSHKey removes an SSH or Deploy key owned by userID.
+func (s *Service) DeleteSSHKey(ctx context.Context, userID, keyID string) error
+⋮----
+func boolToInt(b bool) int
+```
+
+## File: internal/db/migrations/003_plugins_domains.sql
+```sql
+-- 003_plugins_domains.sql: Domains, Web/Runtime Config, Plugins & SSH/Deploy Keys
+CREATE TABLE IF NOT EXISTS domains (
+    id                  TEXT PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node_id             TEXT NOT NULL DEFAULT 'local',
+    name                TEXT NOT NULL UNIQUE,
+    type                TEXT NOT NULL DEFAULT 'primary' CHECK (type IN ('primary', 'addon', 'subdomain', 'alias', 'redirect')),
+    document_root       TEXT NOT NULL,
+    runtime_type        TEXT NOT NULL DEFAULT 'php' CHECK (runtime_type IN ('static', 'php', 'node', 'python', 'proxy')),
+    runtime_version     TEXT NOT NULL DEFAULT '8.3',
+    proxy_target        TEXT NOT NULL DEFAULT '',
+    php_extensions_json TEXT NOT NULL DEFAULT '["opcache","mbstring","zip","gd","pdo_mysql"]',
+    ssl_enabled         INTEGER NOT NULL DEFAULT 1,
+    force_https         INTEGER NOT NULL DEFAULT 1,
+    maintenance_mode    INTEGER NOT NULL DEFAULT 0,
+    ip_address          TEXT NOT NULL DEFAULT '0.0.0.0',
+    status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_domains_user ON domains(user_id);
+CREATE TABLE IF NOT EXISTS plugins (
+    id                       TEXT PRIMARY KEY,
+    name                     TEXT NOT NULL,
+    version                  TEXT NOT NULL,
+    author                   TEXT NOT NULL DEFAULT 'Community',
+    runtime                  TEXT NOT NULL DEFAULT 'sandbox-js' CHECK (runtime IN ('sandbox-js', 'process-rpc')),
+    status                   TEXT NOT NULL DEFAULT 'installed' CHECK (status IN ('installed', 'active', 'disabled', 'error')),
+    manifest_json            TEXT NOT NULL,
+    granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+    config_json              TEXT NOT NULL DEFAULT '{}',
+    last_error               TEXT NOT NULL DEFAULT '',
+    installed_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS ssh_keys (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id   TEXT REFERENCES domains(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    key_type    TEXT NOT NULL DEFAULT 'user' CHECK (key_type IN ('user', 'deploy')),
+    public_key  TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_keys(user_id);
+```
+
+## File: internal/filemgr/manager_test.go
+```go
+package filemgr
+⋮----
+import (
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestFileManagerCRUDZipAndTraversalGuard(t *testing.T)
+⋮----
+// Path traversal attempt must resolve safely inside root, never outside.
+⋮----
+// Zip & Unzip round-trip
+```
+
+## File: internal/filemgr/manager.go
+```go
+package filemgr
+⋮----
+import (
+	"archive/zip"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+⋮----
+// Entry represents a file or directory inside a domain's document root.
+type Entry struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir"`
+	Size    int64  `json:"size"`
+	Mode    string `json:"mode"`
+	ModTime string `json:"mod_time"`
+}
+⋮----
+// SafeJoin resolves relPath strictly inside rootDir and blocks any Path Traversal escape (plan.md §11.2).
+func SafeJoin(rootDir, relPath string) (string, error)
+⋮----
+// List returns sorted directories and files under rootDir/relPath.
+func List(rootDir, relPath string) ([]Entry, error)
+⋮----
+// ReadFile reads a text file (capped at 2 MB for safe web editing).
+func ReadFile(rootDir, relPath string) (string, error)
+⋮----
+// WriteFile writes content to rootDir/relPath safely.
+func WriteFile(rootDir, relPath, content string) error
+⋮----
+// Mkdir creates a directory inside rootDir.
+func Mkdir(rootDir, relPath string) error
+⋮----
+// Delete removes a file or directory inside rootDir (refuses deleting rootDir itself).
+func Delete(rootDir, relPath string) error
+⋮----
+// Zip compresses a relative file or folder into destZipRel inside rootDir.
+func Zip(rootDir, sourceRel, destZipRel string) error
+⋮----
+// Unzip extracts a zip archive inside rootDir with Zip-Slip protection.
+func Unzip(rootDir, zipRel, destDirRel string) error
+```
+
+## File: internal/hooks/bus_test.go
+```go
+package hooks
+⋮----
+import (
+	"context"
+	"testing"
+)
+⋮----
+func TestActionsFiltersPriorityAndUnregister(t *testing.T)
+⋮----
+var order []string
+⋮----
+// Panicking plugin must not prevent other plugins or crash host
+⋮----
+// Filter chain
+⋮----
+// Unregister removes plugin cleanly
+```
+
+## File: internal/hooks/bus.go
+```go
+package hooks
+⋮----
+import (
+	"context"
+	"sort"
+	"sync"
+)
+⋮----
+// ActionHandler reacts to a core lifecycle event (WordPress add_action equivalent).
+type ActionHandler func(ctx context.Context, payload map[string]any) error
+⋮----
+// FilterHandler transforms a value along a priority chain (WordPress add_filter equivalent).
+type FilterHandler func(ctx context.Context, value any, meta map[string]any) (any, error)
+⋮----
+type actionEntry struct {
+	pluginID string
+	priority int
+	fn       ActionHandler
+}
+⋮----
+type filterEntry struct {
+	pluginID string
+	priority int
+	fn       FilterHandler
+}
+⋮----
+// Bus is the thread-safe WordPress-style Action & Filter event bus for TulparOS Core and Plugins.
+type Bus struct {
+	mu      sync.RWMutex
+	actions map[string][]actionEntry
+	filters map[string][]filterEntry
+}
+⋮----
+// NewBus creates an empty Hook & Filter bus.
+func NewBus() *Bus
+⋮----
+// AddAction registers a listener for hookName with ascending priority (default 10).
+func (b *Bus) AddAction(hookName, pluginID string, priority int, fn ActionHandler)
+⋮----
+// AddFilter registers a value modifier for filterName with ascending priority.
+func (b *Bus) AddFilter(filterName, pluginID string, priority int, fn FilterHandler)
+⋮----
+// UnregisterPlugin removes all actions and filters registered by pluginID (Zero-Leak deactivate/uninstall).
+func (b *Bus) UnregisterPlugin(pluginID string)
+⋮----
+// DoAction executes all handlers subscribed to hookName, isolating errors per listener.
+func (b *Bus) DoAction(ctx context.Context, hookName string, payload map[string]any) []error
+⋮----
+var errs []error
+⋮----
+// ApplyFilters passes value through every registered filter in priority order.
+// If a plugin filter fails or panics, the previous good value is preserved so core stays safe.
+func (b *Bus) ApplyFilters(ctx context.Context, filterName string, value any, meta map[string]any) (any, []error)
+⋮----
+func safeActionCall(ctx context.Context, fn ActionHandler, payload map[string]any) (err error)
+⋮----
+func safeFilterCall(ctx context.Context, fn FilterHandler, val any, meta map[string]any) (out any, err error)
+⋮----
+// PanicError wraps a recovered plugin panic so a buggy plugin can never crash TulparOS Core.
+type PanicError struct {
+	Recovered any
+}
+⋮----
+func (p *PanicError) Error() string
+```
+
+## File: internal/plugin/manager_test.go
+```go
+package plugin
 ⋮----
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/hooks"
 )
 ⋮----
-func TestMultiTenantRBACImpersonationAndQuotas(t *testing.T)
+func TestPluginMarketplaceInstallActivateFilterAndUninstall(t *testing.T)
 ⋮----
-// Authenticate admin
+// Verify sandbox-js filter actually modifies Caddyfile config!
 ⋮----
-// Verify seeded reseller & customers exist and Admin can impersonate customer
+// Verify UI Slots dynamically exposed
 ⋮----
-var customer *User
-⋮----
-// Impersonate customer & verify session switches cleanly
-⋮----
-// Stop impersonation restores admin
-⋮----
-// Suspend & unsuspend customer
-⋮----
-// API key creation & resolution
-⋮----
-// HMAC webhook signing check
+// Uninstall cleans hooks & slots with zero trace
 ```
 
-## File: internal/core/service.go
+## File: internal/plugin/manager.go
 ```go
-package core
+package plugin
 ⋮----
 import (
+	"archive/zip"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
-	"time"
-	"github.com/google/uuid"
-	"github.com/tulparos/tulparos/internal/auth"
+	"sync"
 	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/hooks"
 )
 ⋮----
-const (
-	RoleAdmin    = "admin"
-	RoleReseller = "reseller"
-	RoleCustomer = "customer"
-)
-⋮----
-// Branding holds White-Label customization for admins and resellers.
-type Branding struct {
-	BrandName   string `json:"brand_name,omitempty"`
-	AccentColor string `json:"accent_color,omitempty"`
-	NS1         string `json:"ns1,omitempty"`
-	NS2         string `json:"ns2,omitempty"`
+// PluginRecord represents an installed plugin stored in SQLite.
+type PluginRecord struct {
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	Version            string         `json:"version"`
+	Author             string         `json:"author"`
+	Runtime            string         `json:"runtime"`
+	Status             string         `json:"status"`
+	Manifest           Manifest       `json:"manifest"`
+	GrantedPermissions []string       `json:"granted_permissions"`
+	Config             map[string]any `json:"config"`
+	LastError          string         `json:"last_error,omitempty"`
+	Logs               []string       `json:"logs,omitempty"`
+	InstalledAt        string         `json:"installed_at"`
 }
 ⋮----
-// User represents an Admin, Reseller, or Customer account.
-type User struct {
-	ID           string    `json:"id"`
-	Username     string    `json:"username"`
-	Email        string    `json:"email"`
-	Role         string    `json:"role"`
-	ParentID     string    `json:"parent_id,omitempty"`
-	Status       string    `json:"status"`
-	TOTPEnabled  bool      `json:"totp_enabled"`
-	Locale       string    `json:"locale"`
-	Branding     Branding  `json:"branding"`
-	PackageID    string    `json:"package_id,omitempty"`
-	PackageName  string    `json:"package_name,omitempty"`
-	Quota        *QuotaUse `json:"quota,omitempty"`
-	CreatedAt    string    `json:"created_at"`
+// MarketplaceItem describes an official or community plugin installable in 1 click.
+type MarketplaceItem struct {
+	Manifest    Manifest `json:"manifest"`
+	Official    bool     `json:"official"`
+	Category    string   `json:"category"`
+	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+	Installed   bool     `json:"installed"`
 }
 ⋮----
-// Package defines hosting quotas, inode limits, soft/hard enforcement, and runtime limits.
-type Package struct {
-	ID              string   `json:"id"`
-	OwnerID         string   `json:"owner_id"`
-	Name            string   `json:"name"`
-	DiskMB          int      `json:"disk_mb"`
-	BandwidthMB     int      `json:"bandwidth_mb"`
-	MaxInodes       int      `json:"max_inodes"`
-	QuotaPolicy     string   `json:"quota_policy"` // soft | hard
-	MaxDomains      int      `json:"max_domains"`
-	MaxSubdomains   int      `json:"max_subdomains"`
-	MaxDatabases    int      `json:"max_databases"`
-	MaxMailboxes    int      `json:"max_mailboxes"`
-	HourlyMailLimit int      `json:"hourly_mail_limit"`
-	MaxFTPAccounts  int      `json:"max_ftp_accounts"`
-	MaxCronJobs     int      `json:"max_cron_jobs"`
-	CPULimitPct     int      `json:"cpu_limit_pct"`
-	RAMLimitMB      int      `json:"ram_limit_mb"`
-	AllowedRuntimes []string `json:"allowed_runtimes"`
-	CreatedAt       string   `json:"created_at"`
+ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+⋮----
+// ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
+type ActiveSlotItem struct {
+	PluginID    string         `json:"plugin_id"`
+	PluginName  string         `json:"plugin_name"`
+	Slot        string         `json:"slot"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Description string         `json:"description,omitempty"`
+	Badge       string         `json:"badge,omitempty"`
+	Config      map[string]any `json:"config"`
 }
 ⋮----
-QuotaPolicy     string   `json:"quota_policy"` // soft | hard
-⋮----
-// QuotaUse summarizes live resource usage against package limits.
-type QuotaUse struct {
-	UsedDiskMB      int    `json:"used_disk_mb"`
-	DiskMB          int    `json:"disk_mb"`
-	UsedBandwidthMB int    `json:"used_bandwidth_mb"`
-	BandwidthMB     int    `json:"bandwidth_mb"`
-	UsedInodes      int    `json:"used_inodes"`
-	MaxInodes       int    `json:"max_inodes"`
-	UsedDomains     int    `json:"used_domains"`
-	MaxDomains      int    `json:"max_domains"`
-	UsedDatabases   int    `json:"used_databases"`
-	MaxDatabases    int    `json:"max_databases"`
-	UsedMailboxes   int    `json:"used_mailboxes"`
-	MaxMailboxes    int    `json:"max_mailboxes"`
-	QuotaPolicy     string `json:"quota_policy"`
-	WarningLevel    string `json:"warning_level"` // ok | warn80 | warn95 | exceeded
+// Manager handles plugin lifecycle, permissions, marketplace, zip install, and runtime isolation.
+type Manager struct {
+	store      *db.Store
+	bus        *hooks.Bus
+	pluginsDir string
+	logger     *slog.Logger
+	safeMode   bool
+	mu       sync.RWMutex
+	runtimes map[string]*SandboxJSRuntime
 }
 ⋮----
-WarningLevel    string `json:"warning_level"` // ok | warn80 | warn95 | exceeded
+// NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
+func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager
 ⋮----
-// APIKey represents a scoped automation key (WHMCS / WISECP / FOSSBilling).
-type APIKey struct {
-	ID         string   `json:"id"`
-	UserID     string   `json:"user_id"`
-	Name       string   `json:"name"`
-	KeyPrefix  string   `json:"key_prefix"`
-	Scopes     []string `json:"scopes"`
-	LastUsedAt string   `json:"last_used_at,omitempty"`
-	CreatedAt  string   `json:"created_at"`
-}
+func (m *Manager) bootActivePlugins(ctx context.Context)
 ⋮----
-// Webhook represents an outbound HMAC-signed webhook subscription.
-type Webhook struct {
-	ID         string   `json:"id"`
-	UserID     string   `json:"user_id"`
-	Name       string   `json:"name"`
-	URL        string   `json:"url"`
-	Events     []string `json:"events"`
-	Enabled    bool     `json:"enabled"`
-	LastStatus int      `json:"last_status"`
-	CreatedAt  string   `json:"created_at"`
-}
+// Marketplace returns the curated open-source official & starter plugin catalog.
+func (m *Manager) Marketplace(ctx context.Context) []MarketplaceItem
 ⋮----
-// NotificationTemplate represents a customizable welcome/SSL/quota notification template.
-type NotificationTemplate struct {
-	ID        string `json:"id"`
-	OwnerID   string `json:"owner_id"`
-	EventKey  string `json:"event_key"`
-	Locale    string `json:"locale"`
-	Subject   string `json:"subject"`
-	Body      string `json:"body"`
-	UpdatedAt string `json:"updated_at"`
-}
+// InstallFromMarketplace installs a curated starter plugin after user permission approval.
+func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID string, approvedPermissions []string) (*PluginRecord, error)
 ⋮----
-// AuthContext describes the authenticated user and optional impersonator.
-type AuthContext struct {
-	User         User  `json:"user"`
-	Impersonator *User `json:"impersonator,omitempty"`
-	SessionHash  string
-}
+var found *MarketplaceItem
 ⋮----
-// Service implements TulparOS Faz 2 multi-tenant core domain logic.
-type Service struct {
-	store *db.Store
-	vault *secrets.Vault
-}
+// InstallFromZip extracts a .zip plugin archive safely (Zip-Slip protected) and registers it.
+func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPermissions []string) (*PluginRecord, error)
 ⋮----
-// NewService constructs a core domain Service.
-func NewService(store *db.Store, vault *secrets.Vault) *Service
+// Locate plugin.json first to validate manifest before extracting.
+var manifestRaw []byte
 ⋮----
-// NeedsSetup returns true when no admin user exists yet.
-func (s *Service) NeedsSetup(ctx context.Context) (bool, error)
+func (m *Manager) registerInstalled(ctx context.Context, manifest *Manifest, approvedPermissions []string) (*PluginRecord, error)
 ⋮----
-var count int
+// Activate starts a plugin runtime and registers its hooks, filters, and UI slots.
+func (m *Manager) Activate(ctx context.Context, id string) error
 ⋮----
-// SetupAdmin creates the initial root admin account, default hosting packages, and default templates.
-func (s *Service) SetupAdmin(ctx context.Context, username, email, password, locale string, seedDemo bool) (*User, error)
+// Deactivate unregisters all hooks/filters and stops the plugin cleanly.
+func (m *Manager) Deactivate(ctx context.Context, id string) error
 ⋮----
-// Create default starter packages.
+// Uninstall removes the plugin completely (hooks, DB record, and disk folder — Zero-Trace).
+func (m *Manager) Uninstall(ctx context.Context, id string) error
 ⋮----
-// Seed default Turkish & English notification templates.
+// UpdateConfig persists new declarative settings and hot-updates running JS VM config.
+func (m *Manager) UpdateConfig(ctx context.Context, id string, cfg map[string]any) error
 ⋮----
-func (s *Service) seedSandboxDemo(ctx context.Context, adminID, starterPkgID, proPkgID string)
+// List returns all installed plugins with runtime logs.
+func (m *Manager) List(ctx context.Context) ([]PluginRecord, error)
 ⋮----
-// Authenticate verifies username/email, password, optional TOTP code, and creates a session token.
-func (s *Service) Authenticate(ctx context.Context, login, password, totpCode, ip, ua string) (token string, user *User, totpRequired bool, err error)
+var r PluginRecord
+var mJSON, pJSON, cJSON string
 ⋮----
-var id, passHash, status string
-var totpEnc sql.NullString
-var totpEnabled int
+// Get returns a single installed plugin record.
+func (m *Manager) Get(ctx context.Context, id string) (*PluginRecord, error)
 ⋮----
-// ResolveSession validates a session cookie/token and loads user + optional impersonator.
-func (s *Service) ResolveSession(ctx context.Context, rawToken string) (*AuthContext, error)
+// ActiveUISlots returns all UI slot declarations from currently active plugins.
+func (m *Manager) ActiveUISlots(ctx context.Context) []ActiveSlotItem
 ⋮----
-var userID, expiresAt string
-var impID sql.NullString
+func (m *Manager) setError(ctx context.Context, id, msg string)
 ⋮----
-// ResolveAPIKey validates an X-API-Key automation key and resolves its owner.
-func (s *Service) ResolveAPIKey(ctx context.Context, rawKey string) (*AuthContext, error)
-⋮----
-var keyID, userID string
-⋮----
-// Logout deletes the active session row.
-func (s *Service) Logout(ctx context.Context, sessionHash string) error
-⋮----
-// Impersonate switches the active session to a managed target user (Admin->any, Reseller->own customer).
-func (s *Service) Impersonate(ctx context.Context, ac *AuthContext, targetUserID, ip string) (*User, error)
-⋮----
-// StopImpersonate restores the session back to the original Admin/Reseller account.
-func (s *Service) StopImpersonate(ctx context.Context, ac *AuthContext, ip string) (*User, error)
-⋮----
-// CanManageUser enforces strict 3-tier RBAC hierarchy (Admin -> Reseller -> Customer).
-func CanManageUser(actor, target *User) bool
-⋮----
-// CreateUser provisions a Reseller or Customer under parentID and optionally assigns a Package.
-func (s *Service) CreateUser(ctx context.Context, parentID, username, email, password, role, packageID, locale string) (*User, error)
-⋮----
-// GetUserByID fetches a user together with subscription package and evaluated quota warning level.
-func (s *Service) GetUserByID(ctx context.Context, id string) (*User, error)
-⋮----
-var u User
-var parentID sql.NullString
-⋮----
-var brandJSON string
-var pkgID, pkgName, policy sql.NullString
-var diskMB, bwMB, maxInodes, maxDom, maxDB, maxMail sql.NullInt64
-var usedDisk, usedBW, usedInodes, usedDom, usedDB, usedMail sql.NullInt64
-⋮----
-// EvaluateQuotaWarning computes ok / warn80 / warn95 / exceeded across disk, bandwidth, and inodes (plan.md §11.1).
-func EvaluateQuotaWarning(q *QuotaUse) string
-⋮----
-// ListUsers returns accounts visible to actor (Admin sees all; Reseller sees self + own customers).
-func (s *Service) ListUsers(ctx context.Context, actor *User) ([]User, error)
-⋮----
-var rows *sql.Rows
-var err error
-⋮----
-var ids []string
-⋮----
-var id string
-⋮----
-// SetUserStatus suspends or unsuspends an account (with RBAC check).
-func (s *Service) SetUserStatus(ctx context.Context, actor *User, targetID, status, ip string) (*User, error)
-⋮----
-// Invalidate active sessions of suspended user immediately.
-⋮----
-// UpdateBranding saves White-Label branding for an Admin or Reseller.
-func (s *Service) UpdateBranding(ctx context.Context, userID string, b Branding) error
-⋮----
-// BeginTOTPSetup generates a new TOTP secret, encrypts it in Secrets Vault, and stores it pending verification.
-func (s *Service) BeginTOTPSetup(ctx context.Context, userID, username string) (secret, otpURL string, err error)
-⋮----
-// ConfirmTOTP verifies a 6-digit code and activates 2FA on the user account.
-func (s *Service) ConfirmTOTP(ctx context.Context, userID, code string) error
-⋮----
-var enc sql.NullString
-⋮----
-// DisableTOTP turns off 2FA for a user.
-func (s *Service) DisableTOTP(ctx context.Context, userID string) error
-⋮----
-// CreatePackage adds a new hosting package with disk, bandwidth, inode, mail, and CPU/RAM quotas.
-func (s *Service) CreatePackage(ctx context.Context, p Package) (*Package, error)
-⋮----
-// ListPackages lists all packages visible to actor.
-func (s *Service) ListPackages(ctx context.Context, actor *User) ([]Package, error)
-⋮----
-var p Package
-var rtJSON string
-⋮----
-// CreateAPIKey generates a new WHMCS/WISECP-compatible automation API key (plaintext returned once).
-func (s *Service) CreateAPIKey(ctx context.Context, userID, name string, scopes []string) (plainKey string, rec *APIKey, err error)
-⋮----
-// ListAPIKeys lists keys owned by userID (never exposes raw secret).
-func (s *Service) ListAPIKeys(ctx context.Context, userID string) ([]APIKey, error)
-⋮----
-var k APIKey
-var scJSON string
-⋮----
-// DeleteAPIKey revokes an API key.
-func (s *Service) DeleteAPIKey(ctx context.Context, userID, keyID string) error
-⋮----
-// CreateWebhook stores an encrypted-secret HMAC outbound webhook subscription.
-func (s *Service) CreateWebhook(ctx context.Context, userID, name, targetURL string, events []string) (secret string, wh *Webhook, err error)
-⋮----
-// ListWebhooks lists outbound webhooks for userID.
-func (s *Service) ListWebhooks(ctx context.Context, userID string) ([]Webhook, error)
-⋮----
-var w Webhook
-var evJSON string
-var enabled int
-⋮----
-// DeleteWebhook deletes a webhook subscription.
-func (s *Service) DeleteWebhook(ctx context.Context, userID, id string) error
-⋮----
-// UpsertTemplate creates or updates a notification template.
-func (s *Service) UpsertTemplate(ctx context.Context, tpl NotificationTemplate) error
-⋮----
-// ListTemplates returns notification templates owned by userID.
-func (s *Service) ListTemplates(ctx context.Context, ownerID string) ([]NotificationTemplate, error)
-⋮----
-var t NotificationTemplate
-⋮----
-// RecordAudit writes a structured entry into SQLite audit_logs.
-func (s *Service) RecordAudit(ctx context.Context, actor, impersonatedBy, action, target, ip, details string)
+func officialStarterCatalog() []MarketplaceItem
 ```
 
-## File: internal/core/webhooks.go
+## File: internal/plugin/manifest.go
 ```go
-package core
+package plugin
 ⋮----
 import (
-	"bytes"
-	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"time"
+	"regexp"
 )
 ⋮----
-// SignWebhookPayload computes HMAC-SHA256 hex signature for outbound webhooks (plan.md §11.3).
-func SignWebhookPayload(secret string, body []byte) string
+var validPluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
 ⋮----
-// DispatchWebhook sends an HMAC-signed JSON webhook event and returns the HTTP status code.
-func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data any) (int, error)
+// UISlotDecl declares where a plugin injects a UI widget, tab, or menu item (plan.md §7.4).
+type UISlotDecl struct {
+	Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Badge       string `json:"badge,omitempty"`
+}
+⋮----
+Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
+⋮----
+// SettingField defines a declarative JSON Schema UI field rendered automatically by TulparOS.
+type SettingField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Type        string `json:"type"` // text | password | number | boolean | select
+	Default     any    `json:"default,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+⋮----
+Type        string `json:"type"` // text | password | number | boolean | select
+⋮----
+// Manifest matches plugin.json (plan.md §7.1).
+type Manifest struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Version        string         `json:"version"`
+	MinCoreVersion string         `json:"min_core_version,omitempty"`
+	Author         string         `json:"author"`
+	License        string         `json:"license,omitempty"`
+	Description    string         `json:"description,omitempty"`
+	Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
+	Entry          string         `json:"entry"`
+	Permissions    []string       `json:"permissions"`
+	UISlots        []UISlotDecl   `json:"ui_slots,omitempty"`
+	SettingsSchema []SettingField `json:"settings_schema,omitempty"`
+}
+⋮----
+Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
+⋮----
+// ParseManifest validates and decodes plugin.json bytes.
+func ParseManifest(raw []byte) (*Manifest, error)
+⋮----
+var m Manifest
 ```
 
-## File: internal/db/migrations/002_auth_rbac.sql
-```sql
--- 002_auth_rbac.sql: Multi-tenant Auth, RBAC (Admin -> Reseller -> Customer), Packages, Quotas, API Keys, Webhooks & Templates
-CREATE TABLE IF NOT EXISTS users (
-    id              TEXT PRIMARY KEY,
-    username        TEXT NOT NULL UNIQUE,
-    email           TEXT NOT NULL UNIQUE,
-    password_hash   TEXT NOT NULL,
-    role            TEXT NOT NULL CHECK (role IN ('admin', 'reseller', 'customer')),
-    parent_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-    totp_secret_enc TEXT,
-    totp_enabled    INTEGER NOT NULL DEFAULT 0,
-    locale          TEXT NOT NULL DEFAULT 'tr',
-    branding_json   TEXT NOT NULL DEFAULT '{}',
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_id);
-CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
-CREATE TABLE IF NOT EXISTS sessions (
-    token_hash      TEXT PRIMARY KEY,
-    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    impersonator_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-    ip_address      TEXT,
-    user_agent      TEXT,
-    expires_at      TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-CREATE TABLE IF NOT EXISTS packages (
-    id                    TEXT PRIMARY KEY,
-    owner_id              TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name                  TEXT NOT NULL,
-    disk_mb               INTEGER NOT NULL DEFAULT 10240,
-    bandwidth_mb          INTEGER NOT NULL DEFAULT 102400,
-    max_inodes            INTEGER NOT NULL DEFAULT 150000,
-    quota_policy          TEXT NOT NULL DEFAULT 'soft' CHECK (quota_policy IN ('soft', 'hard')),
-    max_domains           INTEGER NOT NULL DEFAULT 5,
-    max_subdomains        INTEGER NOT NULL DEFAULT 20,
-    max_databases         INTEGER NOT NULL DEFAULT 5,
-    max_mailboxes         INTEGER NOT NULL DEFAULT 10,
-    hourly_mail_limit     INTEGER NOT NULL DEFAULT 100,
-    max_ftp_accounts      INTEGER NOT NULL DEFAULT 5,
-    max_cron_jobs         INTEGER NOT NULL DEFAULT 5,
-    cpu_limit_pct         INTEGER NOT NULL DEFAULT 100,
-    ram_limit_mb          INTEGER NOT NULL DEFAULT 1024,
-    allowed_runtimes_json TEXT NOT NULL DEFAULT '["static","php","node"]',
-    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS subscriptions (
-    user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    package_id        TEXT NOT NULL REFERENCES packages(id) ON DELETE RESTRICT,
-    used_disk_mb      INTEGER NOT NULL DEFAULT 0,
-    used_bandwidth_mb INTEGER NOT NULL DEFAULT 0,
-    used_inodes       INTEGER NOT NULL DEFAULT 0,
-    used_domains      INTEGER NOT NULL DEFAULT 0,
-    used_databases    INTEGER NOT NULL DEFAULT 0,
-    used_mailboxes    INTEGER NOT NULL DEFAULT 0,
-    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS api_keys (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name         TEXT NOT NULL,
-    key_prefix   TEXT NOT NULL,
-    key_hash     TEXT NOT NULL UNIQUE,
-    scopes_json  TEXT NOT NULL DEFAULT '["read","write"]',
-    last_used_at TEXT,
-    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS webhooks (
-    id          TEXT PRIMARY KEY,
-    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name        TEXT NOT NULL,
-    url         TEXT NOT NULL,
-    secret_enc  TEXT NOT NULL,
-    events_json TEXT NOT NULL DEFAULT '["*"]',
-    enabled     INTEGER NOT NULL DEFAULT 1,
-    last_status INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS notification_templates (
-    id         TEXT PRIMARY KEY,
-    owner_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    event_key  TEXT NOT NULL,
-    locale     TEXT NOT NULL DEFAULT 'tr',
-    subject    TEXT NOT NULL,
-    body       TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    UNIQUE(owner_id, event_key, locale)
-);
+## File: internal/plugin/runtime_goja.go
+```go
+package plugin
+⋮----
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"github.com/dop251/goja"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// SandboxJSRuntime executes a Tier 1 JavaScript plugin safely inside a Goja VM (plan.md §7.2).
+// Every JS invocation is serialized per VM instance so concurrent hooks remain 100% thread-safe.
+type SandboxJSRuntime struct {
+	mu       sync.Mutex
+	vm       *goja.Runtime
+	manifest *Manifest
+	config   map[string]any
+	logs     []string
+}
+⋮----
+// LoadSandboxJS compiles and loads a JS plugin script, binding permission-checked tulpar.* APIs.
+func LoadSandboxJS(
+	manifest *Manifest,
+	script string,
+	cfg map[string]any,
+	grantedPerms []string,
+	bus *hooks.Bus,
+	logger *slog.Logger,
+) (*SandboxJSRuntime, error)
+⋮----
+// UpdateConfig hot-updates plugin config inside the running VM.
+func (r *SandboxJSRuntime) UpdateConfig(cfg map[string]any)
+⋮----
+// Logs returns recent plugin log lines.
+func (r *SandboxJSRuntime) Logs() []string
+⋮----
+func hasPerm(granted []string, perm string) bool
 ```
 
-## File: web/src/components/AccountsView.tsx
+## File: internal/webstack/caddy.go
+```go
+package webstack
+⋮----
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// SiteConfig holds domain parameters rendered by a WebDriver (Caddy, Nginx, IIS).
+type SiteConfig struct {
+	Domain          string
+	DocumentRoot    string
+	RuntimeType     string // static | php | node | python | proxy
+	RuntimeVersion  string
+	ProxyTarget     string
+	SSLEnabled      bool
+	ForceHTTPS      bool
+	MaintenanceMode bool
+	IPAddress       string
+}
+⋮----
+RuntimeType     string // static | php | node | python | proxy
+⋮----
+// WebDriver abstracts web server configuration generation and validation (plan.md §2 #7).
+type WebDriver interface {
+	Name() string
+	RenderConfig(ctx context.Context, site SiteConfig) (string, error)
+}
+⋮----
+// CaddyDriver renders Caddyfile site blocks with Windows FastCGI pool vs Linux PHP-FPM support
+// and passes output through webserver.site_config.filter for WAF/Cache plugins.
+type CaddyDriver struct {
+	bus *hooks.Bus
+}
+⋮----
+// NewCaddyDriver constructs a Caddy WebDriver connected to the TulparOS HookBus.
+func NewCaddyDriver(bus *hooks.Bus) *CaddyDriver
+⋮----
+func (d *CaddyDriver) Name() string
+⋮----
+func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, error)
+⋮----
+var b strings.Builder
+⋮----
+// Windows uses TulparOS FastCGI Process Pool Supervisor (plan.md §11.5 #1)
+⋮----
+default: // static
+```
+
+## File: pkg/pluginsdk/sdk.go
+```go
+// Package pluginsdk provides the public Apache-2.0 SDK for writing external TulparOS plugins
+// (Tier 2 isolated process-rpc plugins in Go, or reference schemas for Python/Node/Rust/C#).
+package pluginsdk
+⋮----
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+)
+⋮----
+// RPCRequest is sent by TulparOS Core to a Tier 2 plugin over stdin (NDJSON).
+type RPCRequest struct {
+	ID      string         `json:"id"`
+	Method  string         `json:"method"` // ping | action | filter | lifecycle
+	Name    string         `json:"name,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
+	Value   any            `json:"value,omitempty"`
+}
+⋮----
+Method  string         `json:"method"` // ping | action | filter | lifecycle
+⋮----
+// RPCResponse is returned by a Tier 2 plugin over stdout (NDJSON).
+type RPCResponse struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Value any    `json:"value,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+⋮----
+// Handler handles incoming RPC requests inside an external plugin process.
+type Handler func(req RPCRequest) RPCResponse
+⋮----
+// ServeStdio starts the NDJSON RPC loop on stdin/stdout for an isolated Tier 2 plugin.
+func ServeStdio(h Handler) error
+⋮----
+// ServeStreams runs the NDJSON RPC loop on arbitrary streams (ideal for unit testing).
+func ServeStreams(r io.Reader, w io.Writer, h Handler) error
+⋮----
+var req RPCRequest
+```
+
+## File: web/src/components/DomainsView.tsx
 ```typescript
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, X } from 'lucide-react';
-import type { HostingPackage, User } from '../types';
+import {
+  Archive,
+  ArrowLeft,
+  Check,
+  Code2,
+  Copy,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderPlus,
+  Globe,
+  KeyRound,
+  Lock,
+  Plus,
+  Save,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type { ActiveSlotItem, DomainItem, FileEntry, SSHKeyItem } from '../types';
+import { PluginSlotList } from './PluginSlot';
 ⋮----
-interface AccountsViewProps {
-  currentUser: User;
-  users: User[];
-  packages: HostingPackage[];
-  onRefresh: () => void;
-  onImpersonate: (id: string) => void;
+interface DomainsViewProps {
+  uiSlots: ActiveSlotItem[];
   onToast: (msg: string) => void;
 }
 ⋮----
 // Create form
 ⋮----
+// Hub state
+⋮----
+// eslint-disable-next-line react-hooks/exhaustive-deps
+⋮----
 const handleCreate = async (e: React.FormEvent) =>
 ⋮----
-const toggleSuspend = async (u: User) =>
+const patchDomain = async (patch: Partial<DomainItem>) =>
 ⋮----
-setPackageId(packages[0]?.id || '');
-setCreateOpen(true);
+const deleteDomain = async (d: DomainItem) =>
+⋮----
+const openEditor = async (entry: FileEntry) =>
+⋮----
+const saveEditor = async () =>
+⋮----
+const createNewFile = async () =>
+⋮----
+const createNewFolder = async () =>
+⋮----
+const zipEntry = async (entry: FileEntry) =>
+⋮----
+const deleteEntry = async (entry: FileEntry) =>
+⋮----
+const generateDeployKey = async () =>
+⋮----
+const copyVal = (key: string, val: string) =>
+⋮----
+// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
-{/* Provisioning Modal (Centered Dialog per design-system.md §5) */}
+<button type="button" className=
 ⋮----
-{/* User Detail Slide-Over Drawer */}
+onChange=
+⋮----
+onClick=
+⋮----
+{/* Code Editor Modal */}
+⋮----
+// --- DOMAINS LIST VIEW ---
+⋮----
+<tr key=
 ```
 
-## File: web/src/components/AuthViews.tsx
+## File: web/src/components/PluginSlot.tsx
 ```typescript
-import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
-import type { HealthInfo, User } from '../types';
+import { Component, type ReactNode } from 'react';
+import { Puzzle } from 'lucide-react';
+import type { ActiveSlotItem } from '../types';
 ⋮----
-interface AuthViewsProps {
-  health: HealthInfo;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
-  onToggleLang: () => void;
-  onAuthenticated: (user: User) => void;
+interface BoundaryState {
+  hasError: boolean;
 }
 ⋮----
-// Setup state
+// React Error Boundary isolates buggy plugins so they can never crash TulparOS Core UI (plan.md §11.5 #7).
 ⋮----
-// Login state
-⋮----
-const submitSetup = async (e: React.FormEvent) =>
-⋮----
-const submitLogin = async (e: React.FormEvent) =>
-⋮----
-<h1 className="auth-title">
+static getDerivedStateFromError(): BoundaryState
 ```
 
-## File: web/src/components/AutomationView.tsx
+## File: web/src/components/PluginsView.tsx
 ```typescript
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
-import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import type { MarketplaceItem, PluginRecord, User } from '../types';
 ⋮----
-interface AutomationViewProps {
+interface PluginsViewProps {
   currentUser: User;
-  onRefreshMe: () => void;
+  onSlotsChanged: () => void;
   onToast: (msg: string) => void;
 }
 ⋮----
-const createKey = async (e: React.FormEvent) =>
+const confirmInstall = async (autoActive: boolean) =>
 ⋮----
-const deleteKey = async (id: string) =>
+const toggleActive = async (p: PluginRecord) =>
 ⋮----
-const createWebhook = async (e: React.FormEvent) =>
+const uninstallPlugin = async (p: PluginRecord) =>
 ⋮----
-const deleteWebhook = async (id: string) =>
+const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) =>
 ⋮----
-const start2FA = async () =>
+const saveConfig = async (e: React.FormEvent) =>
 ⋮----
-const confirm2FA = async (e: React.FormEvent) =>
+<button type="button" className=
 ⋮----
-const disable2FA = async () =>
+setSettingsPlugin(p);
+setDraftConfig(p.config ||
 ⋮----
-const saveBranding = async (e: React.FormEvent) =>
+onClick=
 ⋮----
-const copySecret = (val: string) =>
-```
-
-## File: web/src/components/PackagesView.tsx
-```typescript
-import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Plus, X } from 'lucide-react';
-import type { HostingPackage, User } from '../types';
+{/* Permission Approval Modal (plan.md §7.5 & design-system.md §5) */}
 ⋮----
-interface PackagesViewProps {
-  currentUser: User;
-  packages: HostingPackage[];
-  onRefresh: () => void;
-  onToast: (msg: string) => void;
-}
+<button type="button" className="btn" onClick=
+<button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
 ⋮----
-const handleCreate = async (e: React.FormEvent) =>
+{/* Declarative Schema Settings Slide-Over Drawer */}
 ⋮----
-{/* Slide-Over Drawer for Creating Package */}
-```
-
-## File: web/src/types.ts
-```typescript
-export interface HealthInfo {
-  status: string;
-  product: string;
-  version: string;
-  mode: string;
-  dev: boolean;
-  sandbox: boolean;
-  needs_setup: boolean;
-  os: string;
-  arch: string;
-  db_status: string;
-  vault_status: string;
-  uptime_seconds: number;
-  zero_telemetry: boolean;
-}
-⋮----
-export interface Branding {
-  brand_name?: string;
-  accent_color?: string;
-  ns1?: string;
-  ns2?: string;
-}
-⋮----
-export interface QuotaUse {
-  used_disk_mb: number;
-  disk_mb: number;
-  used_bandwidth_mb: number;
-  bandwidth_mb: number;
-  used_inodes: number;
-  max_inodes: number;
-  used_domains: number;
-  max_domains: number;
-  used_databases: number;
-  max_databases: number;
-  used_mailboxes: number;
-  max_mailboxes: number;
-  quota_policy: 'soft' | 'hard';
-  warning_level: 'ok' | 'warn80' | 'warn95' | 'exceeded';
-}
-⋮----
-export interface User {
-  id: string;
-  username: string;
-  email: string;
-  role: 'admin' | 'reseller' | 'customer';
-  parent_id?: string;
-  status: 'active' | 'suspended';
-  totp_enabled: boolean;
-  locale: string;
-  branding: Branding;
-  package_id?: string;
-  package_name?: string;
-  quota?: QuotaUse;
-  created_at: string;
-}
-⋮----
-export interface HostingPackage {
-  id: string;
-  owner_id: string;
-  name: string;
-  disk_mb: number;
-  bandwidth_mb: number;
-  max_inodes: number;
-  quota_policy: 'soft' | 'hard';
-  max_domains: number;
-  max_subdomains: number;
-  max_databases: number;
-  max_mailboxes: number;
-  hourly_mail_limit: number;
-  max_ftp_accounts: number;
-  max_cron_jobs: number;
-  cpu_limit_pct: number;
-  ram_limit_mb: number;
-  allowed_runtimes: string[];
-  created_at: string;
-}
-⋮----
-export interface APIKeyItem {
-  id: string;
-  name: string;
-  key_prefix: string;
-  scopes: string[];
-  last_used_at?: string;
-  created_at: string;
-}
-⋮----
-export interface WebhookItem {
-  id: string;
-  name: string;
-  url: string;
-  events: string[];
-  enabled: boolean;
-  last_status: number;
-  created_at: string;
-}
-⋮----
-export interface TemplateItem {
-  id: string;
-  event_key: string;
-  locale: string;
-  subject: string;
-  body: string;
-  updated_at: string;
-}
-⋮----
-export interface SystemMetrics {
-  hostname: string;
-  local_ip: string;
-  os: string;
-  platform: string;
-  arch: string;
-  uptime_seconds: number;
-  cpu_percent: number;
-  cpu_cores: number;
-  mem_used_bytes: number;
-  mem_total_bytes: number;
-  mem_percent: number;
-  disk_used_bytes: number;
-  disk_total_bytes: number;
-  disk_percent: number;
-  net_bytes_recv: number;
-  net_bytes_sent: number;
-  panel_ram_mb: number;
-  goroutines: number;
-}
-⋮----
-export interface TelemetrySample {
-  timestamp: string;
-  cpu_percent: number;
-  mem_percent: number;
-  disk_percent: number;
-  net_rx_kbps: number;
-  net_tx_kbps: number;
-  panel_ram_mb: number;
-}
-⋮----
-export interface ServiceStatus {
-  name: string;
-  display_name: string;
-  category: string;
-  status: string;
-  port?: number;
-  managed: boolean;
-  simulated: boolean;
-}
-⋮----
-export interface OverviewData {
-  security_score: number;
-  security_checks: Array<{ id: string; label_key: string; ok: boolean; detail: string }>;
-  services_running: number;
-  services_total: number;
-  hosting_summary: {
-    simulated: boolean;
-    domains: number;
-    ssl_active: number;
-    resellers: number;
-    customers: number;
-    mailboxes: number;
-    databases: number;
-    plugins_active: number;
-  };
-}
-⋮----
-export interface AuditItem {
-  id: number;
-  actor: string;
-  impersonated_by?: string;
-  action: string;
-  target: string;
-  ip_address: string;
-  created_at: string;
-}
-⋮----
-export interface LogLine {
-  ts: string;
-  level: string;
-  msg: string;
-}
-```
-
-## File: .github/workflows/ci.yml
-```yaml
-name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-jobs:
-  build-test-and-zero-trace:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Install & Build Frontend
-        working-directory: web
-        run: |
-          npm ci || npm install
-          npm run build
-      - name: Run Go Unit Tests
-        run: go test -v ./...
-      - name: Build TulparOS Binary
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            go build -o bin/tulpar.exe ./cmd/tulpar
-          else
-            go build -o bin/tulpar ./cmd/tulpar
-          fi
-      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./bin/tulpar version
-          ./bin/tulpar doctor
-          sudo ./bin/tulpar install --root /opt/tulparos --port 18443
-          sudo ./bin/tulpar status --root /opt/tulparos
-          sleep 2
-          curl -fsS http://127.0.0.1:18443/api/v1/health | grep '"product":"TulparOS"'
-          sudo ./bin/tulpar uninstall --root /opt/tulparos --yes
-          # Zero-Trace Verification: fail build if ANY artifact remains
-          if [ -d /opt/tulparos ]; then
-            echo "ZERO-TRACE FAIL: /opt/tulparos still exists!"
-            exit 1
-          fi
-          if [ -f /etc/systemd/system/TulparOS-Core.service ]; then
-            echo "ZERO-TRACE FAIL: TulparOS-Core.service unit still exists!"
-            exit 1
-          fi
-          echo "Linux Zero-Trace E2E PASSED!"
-      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          .\bin\tulpar.exe version
-          .\bin\tulpar.exe doctor
-          .\bin\tulpar.exe install --root C:\TulparOS-CI --port 18443
-          .\bin\tulpar.exe status --root C:\TulparOS-CI
-          Start-Sleep -Seconds 3
-          $health = Invoke-RestMethod -Uri "http://127.0.0.1:18443/api/v1/health" -TimeoutSec 10
-          if ($health.product -ne "TulparOS") {
-            throw "Health check failed: $($health | ConvertTo-Json)"
-          }
-          .\bin\tulpar.exe uninstall --root C:\TulparOS-CI --yes
-          Start-Sleep -Seconds 2
-          # Zero-Trace Verification: fail build if ANY service, firewall rule, or folder remains
-          if (Test-Path C:\TulparOS-CI) {
-            throw "ZERO-TRACE FAIL: C:\TulparOS-CI still exists!"
-          }
-          $svc = Get-Service -Name "TulparOS-Core" -ErrorAction SilentlyContinue
-          if ($svc) {
-            throw "ZERO-TRACE FAIL: Windows service TulparOS-Core still exists!"
-          }
-          $fw = netsh advfirewall firewall show rule name="TulparOS-Panel-18443" 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            throw "ZERO-TRACE FAIL: Firewall rule TulparOS-Panel-18443 still exists!"
-          }
-          Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
+onChange=
 ```
 
 ## File: cmd/tulpar/main.go
@@ -1281,147 +1176,108 @@ const accepted = svc.AcceptStop | svc.AcceptShutdown
 func runMaybeAsService(serviceName string, run func(ctx context.Context) error) (bool, error)
 ```
 
-## File: internal/api/server_test.go
+## File: internal/api/openapi.go
 ```go
 package api
 ⋮----
 import (
-	"bytes"
-	"encoding/json"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"testing"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-)
-⋮----
-func TestHealthSetupAuthAndServiceEndpoints(t *testing.T)
-⋮----
-// 1. Health reports needs_setup=true before setup
-⋮----
-var health map[string]any
-⋮----
-// 2. Protected route must reject unauthenticated requests
-⋮----
-// 3. Complete initial setup wizard
-⋮----
-var setupResp struct {
-		Token string `json:"token"`
-	}
-⋮----
-// 4. Authenticated service start works with Bearer token
-⋮----
-// 5. OpenAPI 3.1 endpoint returns valid schema
-```
-
-## File: internal/api/server.go
-```go
-package api
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"log/slog"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
 	"github.com/tulparos/tulparos/internal/version"
 )
 ⋮----
-// Server wires HTTP API routes, Auth/RBAC middleware, Vite dev proxy, and embedded SPA assets.
-type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
-	coreSvc   *core.Service
-	bfGuard   *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
+func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request)
+```
+
+## File: internal/auth/auth_test.go
+```go
+package auth
+⋮----
+import (
+	"testing"
+	"time"
+)
+⋮----
+func TestArgon2idHashAndVerify(t *testing.T)
+⋮----
+func TestBruteForceGuard(t *testing.T)
+⋮----
+func TestTOTPGenerate(t *testing.T)
+```
+
+## File: internal/auth/auth.go
+```go
+package auth
+⋮----
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"github.com/pquerna/otp/totp"
+	"golang.org/x/crypto/argon2"
+)
+⋮----
+const (
+	argonTime    uint32 = 2
+	argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
+	argonThreads uint8  = 2
+	argonKeyLen  uint32 = 32
+	saltLen             = 16
+)
+⋮----
+argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
+⋮----
+// HashPassword hashes a plaintext password with Argon2id and a random 16-byte salt.
+func HashPassword(password string) (string, error)
+⋮----
+// VerifyPassword checks plaintext against a PHC-formatted Argon2id hash in constant time.
+func VerifyPassword(password, encoded string) bool
+⋮----
+var mem uint32
+var iter uint32
+var par uint8
+⋮----
+// GenerateToken returns a cryptographically random hex token and its SHA-256 digest.
+func GenerateToken(numBytes int) (plain string, hashHex string, err error)
+⋮----
+// HashToken returns the lowercase SHA-256 hex digest of a session or API token.
+func HashToken(token string) string
+⋮----
+// GenerateTOTP creates a new TOTP 2FA secret and otpauth:// URI for authenticator apps.
+func GenerateTOTP(username string) (secret string, otpURL string, err error)
+⋮----
+// VerifyTOTP validates a 6-digit TOTP code against a base32 secret.
+func VerifyTOTP(code, secret string) bool
+⋮----
+// BruteForceGuard enforces sliding-window login failure lockouts per IP/key.
+type BruteForceGuard struct {
+	mu          sync.Mutex
+	maxAttempts int
+	window      time.Duration
+	lockout     time.Duration
+	attempts    map[string][]time.Time
+	lockedUntil map[string]time.Time
 }
 ⋮----
-// NewServer builds the TulparOS HTTP server router.
-func NewServer(
-	cfg config.Config,
-	store *db.Store,
-	vault *secrets.Vault,
-	adapter osadapter.OSAdapter,
-	collector *metrics.Collector,
-	uiFS fs.FS,
-	logger *slog.Logger,
-) *Server
+// NewBruteForceGuard creates a guard allowing maxAttempts within window before locking for lockout.
+func NewBruteForceGuard(maxAttempts int, window, lockout time.Duration) *BruteForceGuard
 ⋮----
-func (s *Server) seedInitialAudit()
+// Check returns remaining lockout duration if key is currently blocked.
+func (g *BruteForceGuard) Check(key string) (blocked bool, retryAfter time.Duration)
 ⋮----
-var count int
+// RecordFailure logs a failed authentication attempt and locks the key if threshold is exceeded.
+func (g *BruteForceGuard) RecordFailure(key string) (lockedNow bool)
 ⋮----
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) buildRouter() chi.Router
-⋮----
-// Public endpoints
-⋮----
-// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
-⋮----
-func (s *Server) securityHeaders(next http.Handler) http.Handler
-⋮----
-func (s *Server) devCORS(next http.Handler) http.Handler
-⋮----
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
-⋮----
-var err error
-⋮----
-func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-type auditItem struct {
-		ID             int64  `json:"id"`
-		Actor          string `json:"actor"`
-		ImpersonatedBy string `json:"impersonated_by,omitempty"`
-		Action         string `json:"action"`
-		Target         string `json:"target"`
-		IPAddress      string `json:"ip_address"`
-		CreatedAt      string `json:"created_at"`
-	}
-⋮----
-var it auditItem
-⋮----
-func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
-⋮----
-func writeJSON(w http.ResponseWriter, status int, payload any)
+// Reset clears failure history after a successful login.
+func (g *BruteForceGuard) Reset(key string)
 ```
 
 ## File: internal/config/config.go
@@ -1456,6 +1312,29 @@ func (c Config) DBPath() string
 func (c Config) MasterKeyPath() string
 ```
 
+## File: internal/core/webhooks.go
+```go
+package core
+⋮----
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+⋮----
+// SignWebhookPayload computes HMAC-SHA256 hex signature for outbound webhooks (plan.md §11.3).
+func SignWebhookPayload(secret string, body []byte) string
+⋮----
+// DispatchWebhook sends an HMAC-signed JSON webhook event and returns the HTTP status code.
+func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data any) (int, error)
+```
+
 ## File: internal/db/migrations/001_init.sql
 ```sql
 -- 001_init.sql: TulparOS Core initial schema (Faz 0 foundation)
@@ -1485,6 +1364,100 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+```
+
+## File: internal/db/migrations/002_auth_rbac.sql
+```sql
+-- 002_auth_rbac.sql: Multi-tenant Auth, RBAC (Admin -> Reseller -> Customer), Packages, Quotas, API Keys, Webhooks & Templates
+CREATE TABLE IF NOT EXISTS users (
+    id              TEXT PRIMARY KEY,
+    username        TEXT NOT NULL UNIQUE,
+    email           TEXT NOT NULL UNIQUE,
+    password_hash   TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('admin', 'reseller', 'customer')),
+    parent_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    totp_secret_enc TEXT,
+    totp_enabled    INTEGER NOT NULL DEFAULT 0,
+    locale          TEXT NOT NULL DEFAULT 'tr',
+    branding_json   TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_id);
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash      TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    impersonator_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    ip_address      TEXT,
+    user_agent      TEXT,
+    expires_at      TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS packages (
+    id                    TEXT PRIMARY KEY,
+    owner_id              TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name                  TEXT NOT NULL,
+    disk_mb               INTEGER NOT NULL DEFAULT 10240,
+    bandwidth_mb          INTEGER NOT NULL DEFAULT 102400,
+    max_inodes            INTEGER NOT NULL DEFAULT 150000,
+    quota_policy          TEXT NOT NULL DEFAULT 'soft' CHECK (quota_policy IN ('soft', 'hard')),
+    max_domains           INTEGER NOT NULL DEFAULT 5,
+    max_subdomains        INTEGER NOT NULL DEFAULT 20,
+    max_databases         INTEGER NOT NULL DEFAULT 5,
+    max_mailboxes         INTEGER NOT NULL DEFAULT 10,
+    hourly_mail_limit     INTEGER NOT NULL DEFAULT 100,
+    max_ftp_accounts      INTEGER NOT NULL DEFAULT 5,
+    max_cron_jobs         INTEGER NOT NULL DEFAULT 5,
+    cpu_limit_pct         INTEGER NOT NULL DEFAULT 100,
+    ram_limit_mb          INTEGER NOT NULL DEFAULT 1024,
+    allowed_runtimes_json TEXT NOT NULL DEFAULT '["static","php","node"]',
+    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    package_id        TEXT NOT NULL REFERENCES packages(id) ON DELETE RESTRICT,
+    used_disk_mb      INTEGER NOT NULL DEFAULT 0,
+    used_bandwidth_mb INTEGER NOT NULL DEFAULT 0,
+    used_inodes       INTEGER NOT NULL DEFAULT 0,
+    used_domains      INTEGER NOT NULL DEFAULT 0,
+    used_databases    INTEGER NOT NULL DEFAULT 0,
+    used_mailboxes    INTEGER NOT NULL DEFAULT 0,
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    key_prefix   TEXT NOT NULL,
+    key_hash     TEXT NOT NULL UNIQUE,
+    scopes_json  TEXT NOT NULL DEFAULT '["read","write"]',
+    last_used_at TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS webhooks (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    secret_enc  TEXT NOT NULL,
+    events_json TEXT NOT NULL DEFAULT '["*"]',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_status INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS notification_templates (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_key  TEXT NOT NULL,
+    locale     TEXT NOT NULL DEFAULT 'tr',
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(owner_id, event_key, locale)
+);
 ```
 
 ## File: internal/db/db_test.go
@@ -1741,118 +1714,6 @@ func TestCatalogAndAtomicUpdateRollback(t *testing.T)
 // Reject mismatched SHA-256
 ⋮----
 // Valid SHA-256 + failing health probe must automatically roll back to v1!
-```
-
-## File: internal/installer/installer.go
-```go
-package installer
-⋮----
-import (
-	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"time"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/version"
-)
-⋮----
-// InstallOptions configures a TulparOS installation.
-type InstallOptions struct {
-	RootDir         string
-	PanelPort       int
-	SourceBinary    string
-	RegisterService bool
-	AddFirewall     bool
-}
-⋮----
-// UninstallOptions configures a Zero-Trace TulparOS removal.
-type UninstallOptions struct {
-	RootDir   string
-	KeepData  bool
-	BackupDir string
-}
-⋮----
-// UninstallReport summarizes every cleaned resource for Zero-Trace verification.
-type UninstallReport struct {
-	RootDir           string   `json:"root_dir"`
-	ServicesRemoved   []string `json:"services_removed"`
-	FirewallRemoved   []string `json:"firewall_removed"`
-	UsersRemoved      []string `json:"users_removed"`
-	BackupSavedTo     string   `json:"backup_saved_to,omitempty"`
-	RootDirRemoved    bool     `json:"root_dir_removed"`
-	DeferredSelfClean bool     `json:"deferred_self_clean"`
-}
-⋮----
-// UpdateOptions configures an atomic binary update with automatic DB backup and rollback (plan.md §11.1).
-type UpdateOptions struct {
-	RootDir         string
-	CandidateBinary string
-	ExpectedSHA256  string
-	HealthCheckURL  string
-	HealthProbeFn   func(ctx context.Context) error
-}
-⋮----
-// Manager orchestrates Zero-Trace install, uninstall, status, and atomic updates.
-type Manager struct {
-	adapter osadapter.OSAdapter
-}
-⋮----
-// NewManager creates an installer Manager bound to an OSAdapter.
-func NewManager(adapter osadapter.OSAdapter) *Manager
-⋮----
-// BinaryName returns the platform-appropriate executable name.
-func BinaryName() string
-⋮----
-// Install creates the isolated TulparOS directory layout, copies the binary, registers OS artifacts,
-// and commits install-manifest.json.
-func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, error)
-⋮----
-// 1. Create encapsulated TulparOS directory structure (plan.md §5.1).
-⋮----
-// 2. Copy binary into <root>/bin/tulpar(.exe).
-⋮----
-// 3. Write default tulpar.yaml config.
-⋮----
-// 4. Register firewall rules (recorded in manifest BEFORE/ON creation for Zero-Trace rollback).
-⋮----
-// 5. Register TulparOS-Core OS service.
-⋮----
-// Roll back firewall if service install failed.
-⋮----
-// Uninstall reverses every change tracked in install-manifest.json (plan.md §6.3).
-func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*UninstallReport, error)
-⋮----
-// 1. Optional --keep-data backup of sites/ and data/backups/.
-⋮----
-// 2. Stop & delete services in reverse order.
-⋮----
-// 3. Remove firewall rules in reverse order.
-⋮----
-// 4. Remove managed OS users in reverse order.
-⋮----
-// 5. Remove <TULPAR_ROOT>. On Windows, if running binary is inside absRoot, schedule delayed self-delete.
-⋮----
-// Update performs an atomic, SHA-256 verified, Rename-Swap binary update with DB backup and automatic rollback.
-func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error
-⋮----
-// 1. Snapshot tulpar.db before upgrading (plan.md §11.1).
-⋮----
-// 2. Rename-Swap binary (works even on Windows while executable is locked — plan.md §11.5 #2).
-⋮----
-// 3. Health probe (default HTTP check if HealthCheckURL provided).
-⋮----
-// Automatic rollback!
-⋮----
-func sameFile(a, b string) bool
-⋮----
-func copyFile(src, dst string, mode os.FileMode) error
-⋮----
-func copyDirIfExists(src, dst string) error
 ```
 
 ## File: internal/installer/manifest.go
@@ -2241,84 +2102,6 @@ func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, err
 func (s *SandboxAdapter) DiagnosePortConflict(_ context.Context, _ int) string
 ```
 
-## File: internal/osadapter/windows.go
-```go
-//go:build windows
-⋮----
-package osadapter
-⋮----
-import (
-	"context"
-	"fmt"
-	"os/exec"
-	"strconv"
-	"strings"
-	"time"
-	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
-)
-⋮----
-// NativeAdapter implements OSAdapter for Windows using Windows SCM and Defender Firewall.
-type NativeAdapter struct{}
-⋮----
-// NewNative returns the platform-native OSAdapter for Windows.
-func NewNative() OSAdapter
-⋮----
-func (w *NativeAdapter) Mode() string
-func (w *NativeAdapter) DefaultRootDir() string
-⋮----
-// IsElevated reports whether the current process has Windows Administrator privileges.
-func (w *NativeAdapter) IsElevated() bool
-⋮----
-var sid *windows.SID
-⋮----
-func (w *NativeAdapter) InstallService(_ context.Context, spec ServiceSpec) error
-⋮----
-// If service already exists, remove it first for idempotent reinstall.
-⋮----
-func (w *NativeAdapter) UninstallService(_ context.Context, name string) error
-⋮----
-return nil // Already absent (idempotent zero-trace cleanup)
-⋮----
-func (w *NativeAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
-⋮----
-var out []ServiceStatus
-⋮----
-func (w *NativeAdapter) StartService(_ context.Context, name string) error
-⋮----
-func (w *NativeAdapter) StopService(_ context.Context, name string) error
-⋮----
-func (w *NativeAdapter) RestartService(ctx context.Context, name string) error
-⋮----
-func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
-⋮----
-// Remove existing rule with same name to keep idempotent.
-⋮----
-func (w *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
-⋮----
-_ = cmd.Run() // Idempotent: ignore if already absent
-⋮----
-func (w *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
-⋮----
-var rules []FirewallRule
-⋮----
-func (w *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
-⋮----
-func (w *NativeAdapter) EnsureUser(ctx context.Context, username string) error
-⋮----
-// Checks if local user already exists; Windows Home/Pro safe approach via net user.
-⋮----
-func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error
-⋮----
-func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
-⋮----
-// DiagnosePortConflict detects Windows HTTP.sys (PID 4) or active process conflicts (plan.md §11.5 #4).
-func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
-⋮----
-func inferCategory(serviceName string) string
-```
-
 ## File: internal/secrets/vault_test.go
 ```go
 package secrets
@@ -2576,6 +2359,64 @@ chmod +x "${TMP_DIR}/${ASSET_NAME}"
 "${TMP_DIR}/${ASSET_NAME}" install --root "${ROOT_DIR}" --port "${PORT}"
 ```
 
+## File: web/src/components/AccountsView.tsx
+```typescript
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, X } from 'lucide-react';
+import type { HostingPackage, User } from '../types';
+⋮----
+interface AccountsViewProps {
+  currentUser: User;
+  users: User[];
+  packages: HostingPackage[];
+  onRefresh: () => void;
+  onImpersonate: (id: string) => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+// Create form
+⋮----
+const handleCreate = async (e: React.FormEvent) =>
+⋮----
+const toggleSuspend = async (u: User) =>
+⋮----
+setPackageId(packages[0]?.id || '');
+setCreateOpen(true);
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+{/* Provisioning Modal (Centered Dialog per design-system.md §5) */}
+⋮----
+{/* User Detail Slide-Over Drawer */}
+```
+
+## File: web/src/components/AuthViews.tsx
+```typescript
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import type { HealthInfo, User } from '../types';
+⋮----
+interface AuthViewsProps {
+  health: HealthInfo;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  onToggleLang: () => void;
+  onAuthenticated: (user: User) => void;
+}
+⋮----
+// Setup state
+⋮----
+// Login state
+⋮----
+const submitSetup = async (e: React.FormEvent) =>
+⋮----
+const submitLogin = async (e: React.FormEvent) =>
+⋮----
+<h1 className="auth-title">
+```
+
 ## File: web/src/components/Charts.tsx
 ```typescript
 import { useId, useMemo, useState } from 'react';
@@ -2607,426 +2448,1243 @@ setHoverIdx(Math.max(0, Math.min(count - 1, idx)));
 ⋮----
 ```
 
-## File: web/src/locales/en.json
-```json
-{
-  "brand": {
-    "subtitle": "Hosting Control Layer"
-  },
-  "sandbox": {
-    "banner": "SANDBOX MODE ACTIVE — Zero modifications to host OS services, ports, or firewall rules.",
-    "zeroTelemetry": "Zero Telemetry"
-  },
-  "nav": {
-    "general": "GENERAL",
-    "overview": "Control Center",
-    "domains": "Domains",
-    "resources": "RESOURCES",
-    "files": "File Manager",
-    "databases": "Databases",
-    "mail": "Mail Server",
-    "dns": "DNS Zones",
-    "backups": "Backups",
-    "admin": "ADMINISTRATION",
-    "customers": "Resellers & Users",
-    "packages": "Packages & Quotas",
-    "automation": "API, 2FA & Brand",
-    "services": "Services",
-    "firewall": "Firewall",
-    "plugins": "Plugins",
-    "soon": "Phase 3–4",
-    "logout": "Sign Out"
-  },
-  "auth": {
-    "setupTitle": "Initial Setup Wizard",
-    "setupSub": "Provision your root Admin account to launch TulparOS securely.",
-    "loginTitle": "Sign in to TulparOS",
-    "loginSub": "Access your Admin, Reseller, or Customer control layer.",
-    "username": "Username",
-    "usernameOrEmail": "Username or Email",
-    "email": "Email Address",
-    "password": "Password (min 8 chars)",
-    "totpCode": "6-Digit 2FA Code",
-    "seedDemo": "Also seed Sandbox demo Reseller, Customers, and Packages",
-    "setupAction": "Complete Setup & Launch",
-    "loginAction": "Sign In",
-    "impersonating": "Viewing as {{user}} ({{role}})",
-    "returnToAdmin": "Return to My Panel"
-  },
-  "accounts": {
-    "title": "Resellers & Customers (RBAC)",
-    "subtitle": "3-tier tenant hierarchy, live disk/inode quotas, instant suspend, and 1-click impersonation.",
-    "filter_all": "All",
-    "filter_reseller": "Resellers",
-    "filter_customer": "Customers",
-    "filter_suspended": "Suspended",
-    "newAccount": "New Account",
-    "searchPlaceholder": "Search username or email...",
-    "colUser": "Account",
-    "colRole": "Role",
-    "colPackage": "Package",
-    "colQuota": "Disk & Inode Quota",
-    "colStatus": "Status",
-    "impersonate": "Impersonate",
-    "suspend": "Suspend",
-    "unsuspend": "Restore",
-    "createSubmit": "Provision Account",
-    "createdOk": "Account provisioned successfully.",
-    "suspendedOk": "Account suspended and sessions revoked.",
-    "unsuspendedOk": "Account restored."
-  },
-  "packages": {
-    "title": "Hosting Packages & Quota Policies",
-    "subtitle": "Disk, bandwidth, Inodes, hourly mail rate limits, and CPU/RAM ceilings.",
-    "newPackage": "New Package",
-    "name": "Package Name",
-    "policy": "Policy",
-    "mailLimit": "Mail/Hour",
-    "save": "Save",
-    "createdOk": "Hosting package created."
-  },
-  "automation": {
-    "title": "API, HMAC Webhooks, 2FA & White-Label",
-    "subtitle": "WHMCS / WISECP / FOSSBilling automation keys, security, and tenant branding.",
-    "tab_apikeys": "API Keys",
-    "tab_webhooks": "HMAC Webhooks",
-    "tab_2fa": "2FA (TOTP)",
-    "tab_templates": "Templates",
-    "tab_branding": "White-Label",
-    "createKey": "Generate API Key",
-    "keyCreated": "API key generated — shown only once.",
-    "createWebhook": "Add Webhook",
-    "webhookCreated": "HMAC-signed webhook added.",
-    "totpActive": "2FA (Google Authenticator / TOTP) Active",
-    "totpInactive": "2FA Is Not Enabled Yet",
-    "setup2fa": "Start 2FA Setup",
-    "confirm2fa": "Verify Code & Enable",
-    "disable2fa": "Disable 2FA",
-    "totpEnabled": "2FA enabled successfully!",
-    "totpInvalid": "Invalid 6-digit verification code.",
-    "totpDisabled": "2FA disabled.",
-    "brandingSaved": "White-Label branding saved."
-  },
-  "topbar": {
-    "searchPlaceholder": "Search domains, services, or run command...",
-    "refresh": "Refresh",
-    "quickCreate": "Quick Create",
-    "terminal": "Console",
-    "createDomain": "New Domain & SSL",
-    "createCustomer": "New Customer / Reseller",
-    "createDb": "New Database",
-    "createMail": "New Mailbox",
-    "copied": "Copied"
-  },
-  "hero": {
-    "uptime": "Uptime",
-    "ipAddress": "Server IP",
-    "platform": "Platform",
-    "servicesOnline": "Services Online",
-    "liveStream": "Live 2s Stream"
-  },
-  "kpi": {
-    "cpu": "Processor (CPU)",
-    "memory": "System Memory (RAM)",
-    "disk": "Disk Capacity",
-    "network": "Network I/O (RX / TX)",
-    "panelRam": "Panel Footprint",
-    "cores": "cores",
-    "goroutines": "goroutines",
-    "rx": "Inbound",
-    "tx": "Outbound"
-  },
-  "chart": {
-    "title": "Live System Telemetry",
-    "tabCompute": "CPU & Memory",
-    "tabNetwork": "Network I/O",
-    "tabDisk": "Disk & Panel",
-    "cpuSeries": "CPU Usage",
-    "memSeries": "RAM Usage",
-    "rxSeries": "Inbound (RX)",
-    "txSeries": "Outbound (TX)",
-    "diskSeries": "Disk Used",
-    "panelSeries": "TulparOS RAM",
-    "current": "Current",
-    "average": "Average",
-    "peak": "Peak"
-  },
-  "security": {
-    "title": "Security & Readiness Score",
-    "scoreLabel": "/ 100 Score",
-    "vault": "Secrets Vault (AES-256-GCM)",
-    "sqlite": "SQLite WAL + 1W/4R Pool",
-    "firewall": "Firewall Rules Active",
-    "telemetry": "Zero Telemetry Policy",
-    "totp": "Admin 2FA (TOTP)"
-  },
-  "hosting": {
-    "title": "Hosting Overview",
-    "domains": "Domains",
-    "ssl": "Active SSL",
-    "accounts": "Users / Resellers",
-    "mailboxes": "Mailboxes",
-    "databases": "Databases",
-    "plugins": "Active Plugins"
-  },
-  "services": {
-    "title": "Managed Services (OSAdapter)",
-    "filterAll": "All",
-    "filterRunning": "Running",
-    "filterStopped": "Stopped",
-    "name": "Service",
-    "category": "Layer",
-    "port": "Port",
-    "status": "Status",
-    "actions": "Actions",
-    "running": "Running",
-    "stopped": "Stopped",
-    "start": "Start",
-    "stop": "Stop",
-    "restart": "Restart",
-    "inspect": "Inspect",
-    "actionOk": "Completed '{{action}}' for {{service}}."
-  },
-  "audit": {
-    "title": "Live Audit Stream",
-    "subtitle": "Backed by SQLite WAL",
-    "empty": "No audit entries yet."
-  },
-  "drawer": {
-    "tabOverview": "Overview",
-    "tabLogs": "Live Logs",
-    "mode": "Adapter Mode",
-    "vault": "Secrets Vault",
-    "db": "SQLite WAL Pool",
-    "port": "Listen Port",
-    "close": "Close"
-  },
-  "console": {
-    "title": "TulparOS Quick Console (Sandbox)",
-    "hint": "Type command: status, doctor, services, clear",
-    "ready": "TulparOS Core Console ready. Read-only diagnostics active."
-  },
-  "cmd": {
-    "placeholder": "Search commands or services (e.g. caddy, console, theme, lang)...",
-    "toggleTheme": "Toggle Theme (Dark / Light)",
-    "toggleLang": "Switch Language (TR / EN)",
-    "toggleConsole": "Toggle Quick Console (>_)",
-    "refreshMetrics": "Refresh Live Metrics",
-    "noResults": "No matching commands."
-  },
-  "phaseToast": "{{feature}} is scheduled for Phases 2–4 per plan.md."
+## File: web/src/i18n.ts
+```typescript
+import i18n from 'i18next';
+import { initReactI18next } from 'react-i18next';
+import tr from './locales/tr.json';
+import en from './locales/en.json';
+```
+
+## File: web/src/main.tsx
+```typescript
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+⋮----
+import { App } from './App';
+```
+
+## File: web/src/types.ts
+```typescript
+export interface HealthInfo {
+  status: string;
+  product: string;
+  version: string;
+  mode: string;
+  dev: boolean;
+  sandbox: boolean;
+  needs_setup: boolean;
+  os: string;
+  arch: string;
+  db_status: string;
+  vault_status: string;
+  uptime_seconds: number;
+  zero_telemetry: boolean;
+}
+⋮----
+export interface Branding {
+  brand_name?: string;
+  accent_color?: string;
+  ns1?: string;
+  ns2?: string;
+}
+⋮----
+export interface QuotaUse {
+  used_disk_mb: number;
+  disk_mb: number;
+  used_bandwidth_mb: number;
+  bandwidth_mb: number;
+  used_inodes: number;
+  max_inodes: number;
+  used_domains: number;
+  max_domains: number;
+  used_databases: number;
+  max_databases: number;
+  used_mailboxes: number;
+  max_mailboxes: number;
+  quota_policy: 'soft' | 'hard';
+  warning_level: 'ok' | 'warn80' | 'warn95' | 'exceeded';
+}
+⋮----
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  role: 'admin' | 'reseller' | 'customer';
+  parent_id?: string;
+  status: 'active' | 'suspended';
+  totp_enabled: boolean;
+  locale: string;
+  branding: Branding;
+  package_id?: string;
+  package_name?: string;
+  quota?: QuotaUse;
+  created_at: string;
+}
+⋮----
+export interface HostingPackage {
+  id: string;
+  owner_id: string;
+  name: string;
+  disk_mb: number;
+  bandwidth_mb: number;
+  max_inodes: number;
+  quota_policy: 'soft' | 'hard';
+  max_domains: number;
+  max_subdomains: number;
+  max_databases: number;
+  max_mailboxes: number;
+  hourly_mail_limit: number;
+  max_ftp_accounts: number;
+  max_cron_jobs: number;
+  cpu_limit_pct: number;
+  ram_limit_mb: number;
+  allowed_runtimes: string[];
+  created_at: string;
+}
+⋮----
+export interface APIKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  last_used_at?: string;
+  created_at: string;
+}
+⋮----
+export interface WebhookItem {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  last_status: number;
+  created_at: string;
+}
+⋮----
+export interface TemplateItem {
+  id: string;
+  event_key: string;
+  locale: string;
+  subject: string;
+  body: string;
+  updated_at: string;
+}
+⋮----
+export interface SystemMetrics {
+  hostname: string;
+  local_ip: string;
+  os: string;
+  platform: string;
+  arch: string;
+  uptime_seconds: number;
+  cpu_percent: number;
+  cpu_cores: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_percent: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  disk_percent: number;
+  net_bytes_recv: number;
+  net_bytes_sent: number;
+  panel_ram_mb: number;
+  goroutines: number;
+}
+⋮----
+export interface TelemetrySample {
+  timestamp: string;
+  cpu_percent: number;
+  mem_percent: number;
+  disk_percent: number;
+  net_rx_kbps: number;
+  net_tx_kbps: number;
+  panel_ram_mb: number;
+}
+⋮----
+export interface ServiceStatus {
+  name: string;
+  display_name: string;
+  category: string;
+  status: string;
+  port?: number;
+  managed: boolean;
+  simulated: boolean;
+}
+⋮----
+export interface OverviewData {
+  security_score: number;
+  security_checks: Array<{ id: string; label_key: string; ok: boolean; detail: string }>;
+  services_running: number;
+  services_total: number;
+  hosting_summary: {
+    simulated: boolean;
+    domains: number;
+    ssl_active: number;
+    resellers: number;
+    customers: number;
+    mailboxes: number;
+    databases: number;
+    plugins_active: number;
+  };
+}
+⋮----
+export interface AuditItem {
+  id: number;
+  actor: string;
+  impersonated_by?: string;
+  action: string;
+  target: string;
+  ip_address: string;
+  created_at: string;
+}
+⋮----
+export interface LogLine {
+  ts: string;
+  level: string;
+  msg: string;
+}
+⋮----
+export interface DomainItem {
+  id: string;
+  user_id: string;
+  node_id: string;
+  name: string;
+  type: 'primary' | 'addon' | 'subdomain' | 'alias' | 'redirect';
+  document_root: string;
+  runtime_type: 'static' | 'php' | 'node' | 'python' | 'proxy';
+  runtime_version: string;
+  proxy_target?: string;
+  php_extensions: string[];
+  ssl_enabled: boolean;
+  force_https: boolean;
+  maintenance_mode: boolean;
+  ip_address: string;
+  status: string;
+  created_at: string;
+}
+⋮----
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mode: string;
+  mod_time: string;
+}
+⋮----
+export interface SSHKeyItem {
+  id: string;
+  domain_id?: string;
+  name: string;
+  key_type: 'user' | 'deploy';
+  public_key: string;
+  fingerprint: string;
+  created_at: string;
+}
+⋮----
+export interface PluginSettingField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'boolean' | 'select';
+  default?: unknown;
+  placeholder?: string;
+  options?: string[];
+}
+⋮----
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  license?: string;
+  description?: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  entry: string;
+  permissions: string[];
+  ui_slots?: Array<{ slot: string; id: string; title: string; description?: string; badge?: string }>;
+  settings_schema?: PluginSettingField[];
+}
+⋮----
+export interface PluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  status: 'installed' | 'active' | 'disabled' | 'error';
+  manifest: PluginManifest;
+  granted_permissions: string[];
+  config: Record<string, unknown>;
+  last_error?: string;
+  logs?: string[];
+  installed_at: string;
+}
+⋮----
+export interface MarketplaceItem {
+  manifest: PluginManifest;
+  official: boolean;
+  category: string;
+  installed: boolean;
+}
+⋮----
+export interface ActiveSlotItem {
+  plugin_id: string;
+  plugin_name: string;
+  slot: string;
+  id: string;
+  title: string;
+  description?: string;
+  badge?: string;
+  config: Record<string, unknown>;
 }
 ```
 
-## File: web/src/locales/tr.json
-```json
-{
-  "brand": {
-    "subtitle": "Hosting Kontrol Katmanı"
-  },
-  "sandbox": {
-    "banner": "SANDBOX MODU AKTİF — Ana makine servislerine, portlarına veya firewall kurallarına dokunulmaz.",
-    "zeroTelemetry": "Sıfır Telemetri"
-  },
-  "nav": {
-    "general": "GENEL",
-    "overview": "Kontrol Merkezi",
-    "domains": "Domainler",
-    "resources": "KAYNAKLAR",
-    "files": "Dosya Yöneticisi",
-    "databases": "Veritabanları",
-    "mail": "E-Posta",
-    "dns": "DNS Bölgeleri",
-    "backups": "Yedekler",
-    "admin": "YÖNETİM",
-    "customers": "Bayi & Müşteriler",
-    "packages": "Paketler & Kotalar",
-    "automation": "API, 2FA & Marka",
-    "services": "Servisler",
-    "firewall": "Güvenlik Duvarı",
-    "plugins": "Eklentiler",
-    "soon": "Faz 3–4",
-    "logout": "Çıkış"
-  },
-  "auth": {
-    "setupTitle": "İlk Kurulum Sihirbazı",
-    "setupSub": "Yönetici (Admin) hesabını oluştur ve TulparOS'u güvenle başlat.",
-    "loginTitle": "TulparOS Panel Girişi",
-    "loginSub": "Admin, Bayi veya Müşteri hesabınla oturum aç.",
-    "username": "Kullanıcı Adı",
-    "usernameOrEmail": "Kullanıcı Adı veya E-Posta",
-    "email": "E-Posta Adresi",
-    "password": "Şifre (en az 8 karakter)",
-    "totpCode": "6 Haneli 2FA Kodu",
-    "seedDemo": "Sandbox için demo Bayi, Müşteri ve Paket verilerini de oluştur",
-    "setupAction": "Kurulumu Tamamla ve Başlat",
-    "loginAction": "Giriş Yap",
-    "impersonating": "Şu anda {{user}} ({{role}}) hesabını görüntülüyorsunuz",
-    "returnToAdmin": "Kendi Panelime Dön"
-  },
-  "accounts": {
-    "title": "Bayi & Müşteri Yönetimi (RBAC)",
-    "subtitle": "3 katmanlı yetki hiyerarşisi, canlı disk/inode kotaları, askıya alma ve tek tıkla panele giriş.",
-    "filter_all": "Tümü",
-    "filter_reseller": "Bayiler",
-    "filter_customer": "Müşteriler",
-    "filter_suspended": "Askıda",
-    "newAccount": "Yeni Hesap",
-    "searchPlaceholder": "Kullanıcı adı veya e-posta ara...",
-    "colUser": "Hesap",
-    "colRole": "Rol",
-    "colPackage": "Paket",
-    "colQuota": "Disk & Inode Kotası",
-    "colStatus": "Durum",
-    "impersonate": "Panele Gir",
-    "suspend": "Askıya Al",
-    "unsuspend": "Aktifleştir",
-    "createSubmit": "Hesabı Oluştur",
-    "createdOk": "Hesap başarıyla oluşturuldu.",
-    "suspendedOk": "Hesap askıya alındı ve aktif oturumları sonlandırıldı.",
-    "unsuspendedOk": "Hesap yeniden aktifleştirildi."
-  },
-  "packages": {
-    "title": "Hosting Paketleri & Kota Politikaları",
-    "subtitle": "Disk, trafik, Inode, saatlik mail gönderim limiti ve CPU/RAM kotaları.",
-    "newPackage": "Yeni Paket",
-    "name": "Paket Adı",
-    "policy": "Politika",
-    "mailLimit": "Mail/Saat",
-    "save": "Kaydet",
-    "createdOk": "Yeni hosting paketi oluşturuldu."
-  },
-  "automation": {
-    "title": "API, HMAC Webhooks, 2FA & White-Label",
-    "subtitle": "WHMCS / WISECP / FOSSBilling entegrasyon anahtarları, güvenlik ve marka ayarları.",
-    "tab_apikeys": "API Anahtarları",
-    "tab_webhooks": "HMAC Webhooks",
-    "tab_2fa": "2FA (TOTP)",
-    "tab_templates": "Bildirim Şablonları",
-    "tab_branding": "White-Label",
-    "createKey": "API Anahtarı Üret",
-    "keyCreated": "API anahtarı oluşturuldu — yalnızca bir kez gösterilir.",
-    "createWebhook": "Webhook Ekle",
-    "webhookCreated": "HMAC imzalı webhook eklendi.",
-    "totpActive": "2FA (Google Authenticator / TOTP) Aktif",
-    "totpInactive": "2FA Henüz Aktif Değil",
-    "setup2fa": "2FA Kurulumunu Başlat",
-    "confirm2fa": "Kodu Doğrula ve Etkinleştir",
-    "disable2fa": "2FA'yı Devre Dışı Bırak",
-    "totpEnabled": "2FA başarıyla etkinleştirildi!",
-    "totpInvalid": "Geçersiz 6 haneli doğrulama kodu.",
-    "totpDisabled": "2FA devre dışı bırakıldı.",
-    "brandingSaved": "White-Label marka ayarları kaydedildi."
-  },
-  "topbar": {
-    "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
-    "refresh": "Yenile",
-    "quickCreate": "Hızlı Oluştur",
-    "terminal": "Konsol",
-    "createDomain": "Yeni Domain & SSL",
-    "createCustomer": "Yeni Müşteri / Bayi",
-    "createDb": "Yeni Veritabanı",
-    "createMail": "Yeni E-Posta Kutusu",
-    "copied": "Kopyalandı"
-  },
-  "hero": {
-    "uptime": "Çalışma Süresi",
-    "ipAddress": "Sunucu IP",
-    "platform": "Platform",
-    "servicesOnline": "Servis Aktif",
-    "liveStream": "Canlı 2sn Akış"
-  },
-  "kpi": {
-    "cpu": "İşlemci (CPU)",
-    "memory": "Sistem Belleği (RAM)",
-    "disk": "Disk Kapasitesi",
-    "network": "Ağ Trafiği (RX / TX)",
-    "panelRam": "Panel Bellek",
-    "cores": "çekirdek",
-    "goroutines": "goroutine",
-    "rx": "Gelen",
-    "tx": "Giden"
-  },
-  "chart": {
-    "title": "Canlı Sistem Telemetrisi",
-    "tabCompute": "CPU & Bellek",
-    "tabNetwork": "Ağ Trafiği",
-    "tabDisk": "Disk & Panel",
-    "cpuSeries": "CPU Kullanımı",
-    "memSeries": "RAM Kullanımı",
-    "rxSeries": "İndirme (RX)",
-    "txSeries": "Yükleme (TX)",
-    "diskSeries": "Disk Doluluk",
-    "panelSeries": "TulparOS RAM",
-    "current": "Anlık",
-    "average": "Ortalama",
-    "peak": "Zirve"
-  },
-  "security": {
-    "title": "Güvenlik & Hazırlık Skoru",
-    "scoreLabel": "/ 100 Puan",
-    "vault": "Secrets Vault (AES-256-GCM)",
-    "sqlite": "SQLite WAL + 1W/4R Havuz",
-    "firewall": "Güvenlik Duvarı Kuralları",
-    "telemetry": "Sıfır Telemetri Politikası",
-    "totp": "Admin 2FA (TOTP)"
-  },
-  "hosting": {
-    "title": "Barındırma Özeti",
-    "domains": "Domain",
-    "ssl": "Aktif SSL",
-    "accounts": "Müşteri / Bayi",
-    "mailboxes": "Mail Kutusu",
-    "databases": "Veritabanı",
-    "plugins": "Aktif Eklenti"
-  },
-  "services": {
-    "title": "Yönetilen Servisler (OSAdapter)",
-    "filterAll": "Tümü",
-    "filterRunning": "Çalışan",
-    "filterStopped": "Durdurulan",
-    "name": "Servis",
-    "category": "Katman",
-    "port": "Port",
-    "status": "Durum",
-    "actions": "Aksiyonlar",
-    "running": "Çalışıyor",
-    "stopped": "Durduruldu",
-    "start": "Başlat",
-    "stop": "Durdur",
-    "restart": "Yeniden Başlat",
-    "inspect": "İncele",
-    "actionOk": "{{service}} için '{{action}}' işlemi tamamlandı."
-  },
-  "audit": {
-    "title": "Canlı Denetim Akışı (Audit Log)",
-    "subtitle": "SQLite WAL anlık kayıt",
-    "empty": "Henüz denetim kaydı yok."
-  },
-  "drawer": {
-    "tabOverview": "Genel",
-    "tabLogs": "Canlı Log",
-    "mode": "Adaptör Modu",
-    "vault": "Secrets Vault",
-    "db": "SQLite WAL Havuzu",
-    "port": "Dinlenen Port",
-    "close": "Kapat"
-  },
-  "console": {
-    "title": "TulparOS Hızlı Konsol (Sandbox)",
-    "hint": "Komut yaz: status, doctor, services, clear",
-    "ready": "TulparOS Çekirdek Konsolu hazır. Salt okunur tanı komutları aktiftir."
-  },
-  "cmd": {
-    "placeholder": "Komut veya servis ara (örn. caddy, konsol, tema, dil)...",
-    "toggleTheme": "Temayı Değiştir (Karanlık / Aydınlık)",
-    "toggleLang": "Dili Değiştir (TR / EN)",
-    "toggleConsole": "Hızlı Konsolu Aç / Kapat (>_)",
-    "refreshMetrics": "Canlı Metrikleri Yenile",
-    "noResults": "Eşleşen komut bulunamadı."
-  },
-  "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
+## File: web/embed.go
+```go
+package web
+⋮----
+import (
+	"embed"
+	"io/fs"
+)
+⋮----
+//go:embed all:dist
+var distEmbed embed.FS
+⋮----
+// DistFS returns the embedded frontend dist filesystem.
+func DistFS() (fs.FS, error)
+```
+
+## File: .github/workflows/ci.yml
+```yaml
+name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  build-test-and-zero-trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install & Build Frontend
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+      - name: Run Go Unit Tests
+        run: go test -v ./...
+      - name: Build TulparOS Binary
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            go build -o bin/tulpar.exe ./cmd/tulpar
+          else
+            go build -o bin/tulpar ./cmd/tulpar
+          fi
+      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./bin/tulpar version
+          ./bin/tulpar doctor
+          sudo ./bin/tulpar install --root /opt/tulparos --port 18443
+          sudo ./bin/tulpar status --root /opt/tulparos
+          sleep 2
+          curl -fsS http://127.0.0.1:18443/api/v1/health | grep '"product":"TulparOS"'
+          sudo ./bin/tulpar uninstall --root /opt/tulparos --yes
+          # Zero-Trace Verification: fail build if ANY artifact remains
+          if [ -d /opt/tulparos ]; then
+            echo "ZERO-TRACE FAIL: /opt/tulparos still exists!"
+            exit 1
+          fi
+          if [ -f /etc/systemd/system/TulparOS-Core.service ]; then
+            echo "ZERO-TRACE FAIL: TulparOS-Core.service unit still exists!"
+            exit 1
+          fi
+          echo "Linux Zero-Trace E2E PASSED!"
+      - name: Zero-Trace Install -> Verify -> Uninstall E2E (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\bin\tulpar.exe version
+          .\bin\tulpar.exe doctor
+          .\bin\tulpar.exe install --root C:\TulparOS-CI --port 18443
+          .\bin\tulpar.exe status --root C:\TulparOS-CI
+          Start-Sleep -Seconds 3
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:18443/api/v1/health" -TimeoutSec 10
+          if ($health.product -ne "TulparOS") {
+            throw "Health check failed: $($health | ConvertTo-Json)"
+          }
+          .\bin\tulpar.exe uninstall --root C:\TulparOS-CI --yes
+          Start-Sleep -Seconds 2
+          # Zero-Trace Verification: fail build if ANY service, firewall rule, or folder remains
+          if (Test-Path C:\TulparOS-CI) {
+            throw "ZERO-TRACE FAIL: C:\TulparOS-CI still exists!"
+          }
+          $svc = Get-Service -Name "TulparOS-Core" -ErrorAction SilentlyContinue
+          if ($svc) {
+            throw "ZERO-TRACE FAIL: Windows service TulparOS-Core still exists!"
+          }
+          $fw = netsh advfirewall firewall show rule name="TulparOS-Panel-18443" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "ZERO-TRACE FAIL: Firewall rule TulparOS-Panel-18443 still exists!"
+          }
+          Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
+          exit 0
+```
+
+## File: internal/api/handlers_faz2.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+)
+⋮----
+type ctxKey string
+⋮----
+const authCtxKey ctxKey = "tulpar_auth_ctx"
+⋮----
+const sessionCookieName = "tulpar_session"
+⋮----
+func getAuth(r *http.Request) *core.AuthContext
+⋮----
+func (s *Server) requireAuth(next http.Handler) http.Handler
+⋮----
+var ac *core.AuthContext
+var err error
+⋮----
+func setSessionCookie(w http.ResponseWriter, token string, dev bool)
+⋮----
+func clearSessionCookie(w http.ResponseWriter)
+⋮----
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Username string `json:"username"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		Locale   string `json:"locale"`
+		SeedDemo bool   `json:"seed_demo"`
+	}
+⋮----
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Login    string `json:"login"`
+		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
+	}
+⋮----
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleImpersonate(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleStopImpersonate(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handle2FASetup(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handle2FAConfirm(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Code string `json:"code"`
+	}
+⋮----
+func (s *Server) handle2FADisable(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Username  string `json:"username"`
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		Role      string `json:"role"`
+		PackageID string `json:"package_id"`
+		Locale    string `json:"locale"`
+	}
+⋮----
+func (s *Server) handleSuspendUser(status string) http.HandlerFunc
+⋮----
+func (s *Server) handleUpdateBranding(w http.ResponseWriter, r *http.Request)
+⋮----
+var b core.Branding
+⋮----
+func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreatePackage(w http.ResponseWriter, r *http.Request)
+⋮----
+var req core.Package
+⋮----
+func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+	}
+⋮----
+func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name   string   `json:"name"`
+		URL    string   `json:"url"`
+		Events []string `json:"events"`
+	}
+⋮----
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleUpsertTemplate(w http.ResponseWriter, r *http.Request)
+⋮----
+var req core.NotificationTemplate
+```
+
+## File: internal/api/server_test.go
+```go
+package api
+⋮----
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestHealthSetupAuthAndServiceEndpoints(t *testing.T)
+⋮----
+// 1. Health reports needs_setup=true before setup
+⋮----
+var health map[string]any
+⋮----
+// 2. Protected route must reject unauthenticated requests
+⋮----
+// 3. Complete initial setup wizard
+⋮----
+var setupResp struct {
+		Token string `json:"token"`
+	}
+⋮----
+// 4. Authenticated service start works with Bearer token
+⋮----
+// 5. OpenAPI 3.1 endpoint returns valid schema
+```
+
+## File: internal/api/server.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
+⋮----
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
+type Server struct {
+	cfg       config.Config
+	store     *db.Store
+	vault     *secrets.Vault
+	adapter   osadapter.OSAdapter
+	collector *metrics.Collector
+	coreSvc   *core.Service
+	hookBus   *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
+	bfGuard   *auth.BruteForceGuard
+	uiFS      fs.FS
+	logger    *slog.Logger
+	startedAt time.Time
+	router    chi.Router
 }
+⋮----
+// NewServer builds the TulparOS HTTP server router.
+func NewServer(
+	cfg config.Config,
+	store *db.Store,
+	vault *secrets.Vault,
+	adapter osadapter.OSAdapter,
+	collector *metrics.Collector,
+	uiFS fs.FS,
+	logger *slog.Logger,
+) *Server
+⋮----
+func (s *Server) seedInitialAudit()
+⋮----
+var count int
+⋮----
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) buildRouter() chi.Router
+⋮----
+// Public endpoints
+⋮----
+// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
+⋮----
+// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
+⋮----
+// Faz 3: WordPress-style Plugins & Marketplace
+⋮----
+func (s *Server) securityHeaders(next http.Handler) http.Handler
+⋮----
+func (s *Server) devCORS(next http.Handler) http.Handler
+⋮----
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
+⋮----
+var err error
+⋮----
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+type auditItem struct {
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
+	}
+⋮----
+var it auditItem
+⋮----
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
+⋮----
+func writeJSON(w http.ResponseWriter, status int, payload any)
+```
+
+## File: internal/core/service_test.go
+```go
+package core
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestMultiTenantRBACImpersonationAndQuotas(t *testing.T)
+⋮----
+// Authenticate admin
+⋮----
+// Verify seeded reseller & customers exist and Admin can impersonate customer
+⋮----
+var customer *User
+⋮----
+// Impersonate customer & verify session switches cleanly
+⋮----
+// Stop impersonation restores admin
+⋮----
+// Suspend & unsuspend customer
+⋮----
+// API key creation & resolution
+⋮----
+// HMAC webhook signing check
+```
+
+## File: internal/core/service.go
+```go
+package core
+⋮----
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"github.com/google/uuid"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+const (
+	RoleAdmin    = "admin"
+	RoleReseller = "reseller"
+	RoleCustomer = "customer"
+)
+⋮----
+// Branding holds White-Label customization for admins and resellers.
+type Branding struct {
+	BrandName   string `json:"brand_name,omitempty"`
+	AccentColor string `json:"accent_color,omitempty"`
+	NS1         string `json:"ns1,omitempty"`
+	NS2         string `json:"ns2,omitempty"`
+}
+⋮----
+// User represents an Admin, Reseller, or Customer account.
+type User struct {
+	ID           string    `json:"id"`
+	Username     string    `json:"username"`
+	Email        string    `json:"email"`
+	Role         string    `json:"role"`
+	ParentID     string    `json:"parent_id,omitempty"`
+	Status       string    `json:"status"`
+	TOTPEnabled  bool      `json:"totp_enabled"`
+	Locale       string    `json:"locale"`
+	Branding     Branding  `json:"branding"`
+	PackageID    string    `json:"package_id,omitempty"`
+	PackageName  string    `json:"package_name,omitempty"`
+	Quota        *QuotaUse `json:"quota,omitempty"`
+	CreatedAt    string    `json:"created_at"`
+}
+⋮----
+// Package defines hosting quotas, inode limits, soft/hard enforcement, and runtime limits.
+type Package struct {
+	ID              string   `json:"id"`
+	OwnerID         string   `json:"owner_id"`
+	Name            string   `json:"name"`
+	DiskMB          int      `json:"disk_mb"`
+	BandwidthMB     int      `json:"bandwidth_mb"`
+	MaxInodes       int      `json:"max_inodes"`
+	QuotaPolicy     string   `json:"quota_policy"` // soft | hard
+	MaxDomains      int      `json:"max_domains"`
+	MaxSubdomains   int      `json:"max_subdomains"`
+	MaxDatabases    int      `json:"max_databases"`
+	MaxMailboxes    int      `json:"max_mailboxes"`
+	HourlyMailLimit int      `json:"hourly_mail_limit"`
+	MaxFTPAccounts  int      `json:"max_ftp_accounts"`
+	MaxCronJobs     int      `json:"max_cron_jobs"`
+	CPULimitPct     int      `json:"cpu_limit_pct"`
+	RAMLimitMB      int      `json:"ram_limit_mb"`
+	AllowedRuntimes []string `json:"allowed_runtimes"`
+	CreatedAt       string   `json:"created_at"`
+}
+⋮----
+QuotaPolicy     string   `json:"quota_policy"` // soft | hard
+⋮----
+// QuotaUse summarizes live resource usage against package limits.
+type QuotaUse struct {
+	UsedDiskMB      int    `json:"used_disk_mb"`
+	DiskMB          int    `json:"disk_mb"`
+	UsedBandwidthMB int    `json:"used_bandwidth_mb"`
+	BandwidthMB     int    `json:"bandwidth_mb"`
+	UsedInodes      int    `json:"used_inodes"`
+	MaxInodes       int    `json:"max_inodes"`
+	UsedDomains     int    `json:"used_domains"`
+	MaxDomains      int    `json:"max_domains"`
+	UsedDatabases   int    `json:"used_databases"`
+	MaxDatabases    int    `json:"max_databases"`
+	UsedMailboxes   int    `json:"used_mailboxes"`
+	MaxMailboxes    int    `json:"max_mailboxes"`
+	QuotaPolicy     string `json:"quota_policy"`
+	WarningLevel    string `json:"warning_level"` // ok | warn80 | warn95 | exceeded
+}
+⋮----
+WarningLevel    string `json:"warning_level"` // ok | warn80 | warn95 | exceeded
+⋮----
+// APIKey represents a scoped automation key (WHMCS / WISECP / FOSSBilling).
+type APIKey struct {
+	ID         string   `json:"id"`
+	UserID     string   `json:"user_id"`
+	Name       string   `json:"name"`
+	KeyPrefix  string   `json:"key_prefix"`
+	Scopes     []string `json:"scopes"`
+	LastUsedAt string   `json:"last_used_at,omitempty"`
+	CreatedAt  string   `json:"created_at"`
+}
+⋮----
+// Webhook represents an outbound HMAC-signed webhook subscription.
+type Webhook struct {
+	ID         string   `json:"id"`
+	UserID     string   `json:"user_id"`
+	Name       string   `json:"name"`
+	URL        string   `json:"url"`
+	Events     []string `json:"events"`
+	Enabled    bool     `json:"enabled"`
+	LastStatus int      `json:"last_status"`
+	CreatedAt  string   `json:"created_at"`
+}
+⋮----
+// NotificationTemplate represents a customizable welcome/SSL/quota notification template.
+type NotificationTemplate struct {
+	ID        string `json:"id"`
+	OwnerID   string `json:"owner_id"`
+	EventKey  string `json:"event_key"`
+	Locale    string `json:"locale"`
+	Subject   string `json:"subject"`
+	Body      string `json:"body"`
+	UpdatedAt string `json:"updated_at"`
+}
+⋮----
+// AuthContext describes the authenticated user and optional impersonator.
+type AuthContext struct {
+	User         User  `json:"user"`
+	Impersonator *User `json:"impersonator,omitempty"`
+	SessionHash  string
+}
+⋮----
+// Service implements TulparOS Faz 2 multi-tenant core domain logic.
+type Service struct {
+	store *db.Store
+	vault *secrets.Vault
+}
+⋮----
+// NewService constructs a core domain Service.
+func NewService(store *db.Store, vault *secrets.Vault) *Service
+⋮----
+// NeedsSetup returns true when no admin user exists yet.
+func (s *Service) NeedsSetup(ctx context.Context) (bool, error)
+⋮----
+var count int
+⋮----
+// SetupAdmin creates the initial root admin account, default hosting packages, and default templates.
+func (s *Service) SetupAdmin(ctx context.Context, username, email, password, locale string, seedDemo bool) (*User, error)
+⋮----
+// Create default starter packages.
+⋮----
+// Seed default Turkish & English notification templates.
+⋮----
+func (s *Service) seedSandboxDemo(ctx context.Context, adminID, starterPkgID, proPkgID string)
+⋮----
+// Authenticate verifies username/email, password, optional TOTP code, and creates a session token.
+func (s *Service) Authenticate(ctx context.Context, login, password, totpCode, ip, ua string) (token string, user *User, totpRequired bool, err error)
+⋮----
+var id, passHash, status string
+var totpEnc sql.NullString
+var totpEnabled int
+⋮----
+// ResolveSession validates a session cookie/token and loads user + optional impersonator.
+func (s *Service) ResolveSession(ctx context.Context, rawToken string) (*AuthContext, error)
+⋮----
+var userID, expiresAt string
+var impID sql.NullString
+⋮----
+// ResolveAPIKey validates an X-API-Key automation key and resolves its owner.
+func (s *Service) ResolveAPIKey(ctx context.Context, rawKey string) (*AuthContext, error)
+⋮----
+var keyID, userID string
+⋮----
+// Logout deletes the active session row.
+func (s *Service) Logout(ctx context.Context, sessionHash string) error
+⋮----
+// Impersonate switches the active session to a managed target user (Admin->any, Reseller->own customer).
+func (s *Service) Impersonate(ctx context.Context, ac *AuthContext, targetUserID, ip string) (*User, error)
+⋮----
+// StopImpersonate restores the session back to the original Admin/Reseller account.
+func (s *Service) StopImpersonate(ctx context.Context, ac *AuthContext, ip string) (*User, error)
+⋮----
+// CanManageUser enforces strict 3-tier RBAC hierarchy (Admin -> Reseller -> Customer).
+func CanManageUser(actor, target *User) bool
+⋮----
+// CreateUser provisions a Reseller or Customer under parentID and optionally assigns a Package.
+func (s *Service) CreateUser(ctx context.Context, parentID, username, email, password, role, packageID, locale string) (*User, error)
+⋮----
+// GetUserByID fetches a user together with subscription package and evaluated quota warning level.
+func (s *Service) GetUserByID(ctx context.Context, id string) (*User, error)
+⋮----
+var u User
+var parentID sql.NullString
+⋮----
+var brandJSON string
+var pkgID, pkgName, policy sql.NullString
+var diskMB, bwMB, maxInodes, maxDom, maxDB, maxMail sql.NullInt64
+var usedDisk, usedBW, usedInodes, usedDom, usedDB, usedMail sql.NullInt64
+⋮----
+// EvaluateQuotaWarning computes ok / warn80 / warn95 / exceeded across disk, bandwidth, and inodes (plan.md §11.1).
+func EvaluateQuotaWarning(q *QuotaUse) string
+⋮----
+// ListUsers returns accounts visible to actor (Admin sees all; Reseller sees self + own customers).
+func (s *Service) ListUsers(ctx context.Context, actor *User) ([]User, error)
+⋮----
+var rows *sql.Rows
+var err error
+⋮----
+var ids []string
+⋮----
+var id string
+⋮----
+// SetUserStatus suspends or unsuspends an account (with RBAC check and impersonation audit).
+func (s *Service) SetUserStatus(ctx context.Context, actor *User, impersonatedBy, targetID, status, ip string) (*User, error)
+⋮----
+// Invalidate active sessions of suspended user immediately.
+⋮----
+// UpdateBranding saves White-Label branding for an Admin or Reseller.
+func (s *Service) UpdateBranding(ctx context.Context, userID string, b Branding) error
+⋮----
+// BeginTOTPSetup generates a new TOTP secret, encrypts it in Secrets Vault, and stores it pending verification.
+func (s *Service) BeginTOTPSetup(ctx context.Context, userID, username string) (secret, otpURL string, err error)
+⋮----
+// ConfirmTOTP verifies a 6-digit code and activates 2FA on the user account.
+func (s *Service) ConfirmTOTP(ctx context.Context, userID, code string) error
+⋮----
+var enc sql.NullString
+⋮----
+// DisableTOTP turns off 2FA for a user.
+func (s *Service) DisableTOTP(ctx context.Context, userID string) error
+⋮----
+// CreatePackage adds a new hosting package with disk, bandwidth, inode, mail, and CPU/RAM quotas.
+func (s *Service) CreatePackage(ctx context.Context, p Package) (*Package, error)
+⋮----
+// ListPackages lists all packages visible to actor.
+func (s *Service) ListPackages(ctx context.Context, actor *User) ([]Package, error)
+⋮----
+var p Package
+var rtJSON string
+⋮----
+// CreateAPIKey generates a new WHMCS/WISECP-compatible automation API key (plaintext returned once).
+func (s *Service) CreateAPIKey(ctx context.Context, userID, name string, scopes []string) (plainKey string, rec *APIKey, err error)
+⋮----
+// ListAPIKeys lists keys owned by userID (never exposes raw secret).
+func (s *Service) ListAPIKeys(ctx context.Context, userID string) ([]APIKey, error)
+⋮----
+var k APIKey
+var scJSON string
+⋮----
+// DeleteAPIKey revokes an API key.
+func (s *Service) DeleteAPIKey(ctx context.Context, userID, keyID string) error
+⋮----
+// CreateWebhook stores an encrypted-secret HMAC outbound webhook subscription.
+func (s *Service) CreateWebhook(ctx context.Context, userID, name, targetURL string, events []string) (secret string, wh *Webhook, err error)
+⋮----
+// ListWebhooks lists outbound webhooks for userID.
+func (s *Service) ListWebhooks(ctx context.Context, userID string) ([]Webhook, error)
+⋮----
+var w Webhook
+var evJSON string
+var enabled int
+⋮----
+// DeleteWebhook deletes a webhook subscription.
+func (s *Service) DeleteWebhook(ctx context.Context, userID, id string) error
+⋮----
+// UpsertTemplate creates or updates a notification template.
+func (s *Service) UpsertTemplate(ctx context.Context, tpl NotificationTemplate) error
+⋮----
+// ListTemplates returns notification templates owned by userID.
+func (s *Service) ListTemplates(ctx context.Context, ownerID string) ([]NotificationTemplate, error)
+⋮----
+var t NotificationTemplate
+⋮----
+// RecordAudit writes a structured entry into SQLite audit_logs.
+func (s *Service) RecordAudit(ctx context.Context, actor, impersonatedBy, action, target, ip, details string)
+```
+
+## File: internal/installer/installer.go
+```go
+package installer
+⋮----
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/version"
+)
+⋮----
+// InstallOptions configures a TulparOS installation.
+type InstallOptions struct {
+	RootDir         string
+	PanelPort       int
+	SourceBinary    string
+	RegisterService bool
+	AddFirewall     bool
+}
+⋮----
+// UninstallOptions configures a Zero-Trace TulparOS removal.
+type UninstallOptions struct {
+	RootDir   string
+	KeepData  bool
+	BackupDir string
+}
+⋮----
+// UninstallReport summarizes every cleaned resource for Zero-Trace verification.
+type UninstallReport struct {
+	RootDir           string   `json:"root_dir"`
+	ServicesRemoved   []string `json:"services_removed"`
+	FirewallRemoved   []string `json:"firewall_removed"`
+	UsersRemoved      []string `json:"users_removed"`
+	BackupSavedTo     string   `json:"backup_saved_to,omitempty"`
+	RootDirRemoved    bool     `json:"root_dir_removed"`
+	DeferredSelfClean bool     `json:"deferred_self_clean"`
+}
+⋮----
+// UpdateOptions configures an atomic binary update with automatic DB backup and rollback (plan.md §11.1).
+type UpdateOptions struct {
+	RootDir         string
+	CandidateBinary string
+	ExpectedSHA256  string
+	HealthCheckURL  string
+	HealthProbeFn   func(ctx context.Context) error
+}
+⋮----
+// Manager orchestrates Zero-Trace install, uninstall, status, and atomic updates.
+type Manager struct {
+	adapter osadapter.OSAdapter
+}
+⋮----
+// NewManager creates an installer Manager bound to an OSAdapter.
+func NewManager(adapter osadapter.OSAdapter) *Manager
+⋮----
+// BinaryName returns the platform-appropriate executable name.
+func BinaryName() string
+⋮----
+// Install creates the isolated TulparOS directory layout, copies the binary, registers OS artifacts,
+// and commits install-manifest.json.
+func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, error)
+⋮----
+// 1. Create encapsulated TulparOS directory structure (plan.md §5.1).
+⋮----
+// 2. Copy binary into <root>/bin/tulpar(.exe).
+⋮----
+// 3. Write default tulpar.yaml config.
+⋮----
+// 4. Register firewall rules (recorded in manifest BEFORE/ON creation for Zero-Trace rollback).
+⋮----
+// 5. Register TulparOS-Core OS service.
+⋮----
+// Roll back firewall if service install failed.
+⋮----
+// Uninstall reverses every change tracked in install-manifest.json (plan.md §6.3).
+func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*UninstallReport, error)
+⋮----
+// 1. Optional --keep-data backup of sites/ and data/backups/.
+⋮----
+// 2. Stop & delete services in reverse order.
+⋮----
+// 3. Remove firewall rules in reverse order.
+⋮----
+// 4. Remove managed OS users in reverse order.
+⋮----
+// 5. Remove <TULPAR_ROOT>. Retry briefly to allow Windows handles (WAL/exe) to close cleanly after service stop.
+var removeErr error
+⋮----
+// Update performs an atomic, SHA-256 verified, Rename-Swap binary update with DB backup and automatic rollback.
+func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error
+⋮----
+// 1. Snapshot tulpar.db before upgrading (plan.md §11.1).
+⋮----
+// 2. Rename-Swap binary (works even on Windows while executable is locked — plan.md §11.5 #2).
+⋮----
+// 3. Health probe (default HTTP check if HealthCheckURL provided).
+⋮----
+// Automatic rollback!
+⋮----
+func sameFile(a, b string) bool
+⋮----
+func copyFile(src, dst string, mode os.FileMode) error
+⋮----
+func copyDirIfExists(src, dst string) error
+```
+
+## File: internal/osadapter/windows.go
+```go
+//go:build windows
+⋮----
+package osadapter
+⋮----
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+⋮----
+// NativeAdapter implements OSAdapter for Windows using Windows SCM and Defender Firewall.
+type NativeAdapter struct{}
+⋮----
+// NewNative returns the platform-native OSAdapter for Windows.
+func NewNative() OSAdapter
+⋮----
+func (w *NativeAdapter) Mode() string
+func (w *NativeAdapter) DefaultRootDir() string
+⋮----
+// IsElevated reports whether the current process has Windows Administrator privileges.
+func (w *NativeAdapter) IsElevated() bool
+⋮----
+var sid *windows.SID
+⋮----
+func (w *NativeAdapter) InstallService(_ context.Context, spec ServiceSpec) error
+⋮----
+// If service already exists, remove it first for idempotent reinstall.
+⋮----
+func (w *NativeAdapter) UninstallService(_ context.Context, name string) error
+⋮----
+return nil // Already absent (idempotent zero-trace cleanup)
+⋮----
+// Wait briefly for Windows SCM to finalize removal from DELETE_PENDING state.
+⋮----
+func (w *NativeAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
+⋮----
+var out []ServiceStatus
+⋮----
+func (w *NativeAdapter) StartService(_ context.Context, name string) error
+⋮----
+func (w *NativeAdapter) StopService(_ context.Context, name string) error
+⋮----
+func (w *NativeAdapter) RestartService(ctx context.Context, name string) error
+⋮----
+func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
+⋮----
+// Remove existing rule with same name to keep idempotent.
+⋮----
+func (w *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
+⋮----
+_ = cmd.Run() // Idempotent: ignore if already absent
+⋮----
+func (w *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
+⋮----
+var rules []FirewallRule
+⋮----
+func (w *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
+⋮----
+func (w *NativeAdapter) EnsureUser(ctx context.Context, username string) error
+⋮----
+// Checks if local user already exists; Windows Home/Pro safe approach via net user.
+⋮----
+func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error
+⋮----
+func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
+⋮----
+// DiagnosePortConflict detects Windows HTTP.sys (PID 4) or active process conflicts (plan.md §11.5 #4).
+func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
+⋮----
+func inferCategory(serviceName string) string
+```
+
+## File: web/src/components/AutomationView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+⋮----
+interface AutomationViewProps {
+  currentUser: User;
+  onRefreshMe: () => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+const createKey = async (e: React.FormEvent) =>
+⋮----
+const deleteKey = async (id: string) =>
+⋮----
+const createWebhook = async (e: React.FormEvent) =>
+⋮----
+const deleteWebhook = async (id: string) =>
+⋮----
+const start2FA = async () =>
+⋮----
+const confirm2FA = async (e: React.FormEvent) =>
+⋮----
+const disable2FA = async () =>
+⋮----
+const saveBranding = async (e: React.FormEvent) =>
+⋮----
+const saveTemplate = async (e: React.FormEvent) =>
+⋮----
+const copySecret = (val: string) =>
+⋮----
+<button type="button" className="btn" onClick=
+```
+
+## File: web/src/components/PackagesView.tsx
+```typescript
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Plus, X } from 'lucide-react';
+import type { HostingPackage, User } from '../types';
+⋮----
+interface PackagesViewProps {
+  currentUser: User;
+  packages: HostingPackage[];
+  onRefresh: () => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+const handleCreate = async (e: React.FormEvent) =>
+⋮----
+{/* Slide-Over Drawer for Creating Package */}
 ```
 
 ## File: web/src/styles/tokens.css
@@ -3399,8 +4057,12 @@ import { AccountsView } from './components/AccountsView';
 import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
+import { DomainsView } from './components/DomainsView';
 import { PackagesView } from './components/PackagesView';
+import { PluginSlotList } from './components/PluginSlot';
+import { PluginsView } from './components/PluginsView';
 import type {
+  ActiveSlotItem,
   AuditItem,
   HealthInfo,
   HostingPackage,
@@ -3412,7 +4074,7 @@ import type {
   User,
 } from './types';
 ⋮----
-type PageId = 'overview' | 'accounts' | 'packages' | 'automation';
+type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins';
 ⋮----
 function fmtGB(bytes: number): string
 ⋮----
@@ -3462,34 +4124,514 @@ v
 onImpersonate={(id) =>
 ```
 
-## File: web/src/i18n.ts
-```typescript
-import i18n from 'i18next';
-import { initReactI18next } from 'react-i18next';
-import tr from './locales/tr.json';
-import en from './locales/en.json';
+## File: web/src/locales/en.json
+```json
+{
+  "brand": {
+    "subtitle": "Hosting Control Layer"
+  },
+  "sandbox": {
+    "banner": "SANDBOX MODE ACTIVE — Zero modifications to host OS services, ports, or firewall rules.",
+    "zeroTelemetry": "Zero Telemetry"
+  },
+  "nav": {
+    "general": "GENERAL",
+    "overview": "Control Center",
+    "domains": "Domains",
+    "resources": "RESOURCES",
+    "files": "File Manager",
+    "databases": "Databases",
+    "mail": "Mail Server",
+    "dns": "DNS Zones",
+    "backups": "Backups",
+    "admin": "ADMINISTRATION",
+    "customers": "Resellers & Users",
+    "packages": "Packages & Quotas",
+    "automation": "API, 2FA & Brand",
+    "services": "Services",
+    "firewall": "Firewall",
+    "plugins": "Plugins",
+    "soon": "Phase 3–4",
+    "logout": "Sign Out"
+  },
+  "auth": {
+    "setupTitle": "Initial Setup Wizard",
+    "setupSub": "Provision your root Admin account to launch TulparOS securely.",
+    "loginTitle": "Sign in to TulparOS",
+    "loginSub": "Access your Admin, Reseller, or Customer control layer.",
+    "username": "Username",
+    "usernameOrEmail": "Username or Email",
+    "email": "Email Address",
+    "password": "Password (min 8 chars)",
+    "totpCode": "6-Digit 2FA Code",
+    "seedDemo": "Also seed Sandbox demo Reseller, Customers, and Packages",
+    "setupAction": "Complete Setup & Launch",
+    "loginAction": "Sign In",
+    "impersonating": "Viewing as {{user}} ({{role}})",
+    "returnToAdmin": "Return to My Panel"
+  },
+  "accounts": {
+    "title": "Resellers & Customers (RBAC)",
+    "subtitle": "3-tier tenant hierarchy, live disk/inode quotas, instant suspend, and 1-click impersonation.",
+    "filter_all": "All",
+    "filter_reseller": "Resellers",
+    "filter_customer": "Customers",
+    "filter_suspended": "Suspended",
+    "newAccount": "New Account",
+    "searchPlaceholder": "Search username or email...",
+    "colUser": "Account",
+    "colRole": "Role",
+    "colPackage": "Package",
+    "colQuota": "Disk & Inode Quota",
+    "colStatus": "Status",
+    "impersonate": "Impersonate",
+    "suspend": "Suspend",
+    "unsuspend": "Restore",
+    "createSubmit": "Provision Account",
+    "createdOk": "Account provisioned successfully.",
+    "suspendedOk": "Account suspended and sessions revoked.",
+    "unsuspendedOk": "Account restored."
+  },
+  "packages": {
+    "title": "Hosting Packages & Quota Policies",
+    "subtitle": "Disk, bandwidth, Inodes, hourly mail rate limits, and CPU/RAM ceilings.",
+    "newPackage": "New Package",
+    "name": "Package Name",
+    "policy": "Policy",
+    "mailLimit": "Mail/Hour",
+    "save": "Save",
+    "createdOk": "Hosting package created."
+  },
+  "automation": {
+    "title": "API, HMAC Webhooks, 2FA & White-Label",
+    "subtitle": "WHMCS / WISECP / FOSSBilling automation keys, security, and tenant branding.",
+    "tab_apikeys": "API Keys",
+    "tab_webhooks": "HMAC Webhooks",
+    "tab_2fa": "2FA (TOTP)",
+    "tab_templates": "Templates",
+    "tab_branding": "White-Label",
+    "createKey": "Generate API Key",
+    "keyCreated": "API key generated — shown only once.",
+    "createWebhook": "Add Webhook",
+    "webhookCreated": "HMAC-signed webhook added.",
+    "totpActive": "2FA (Google Authenticator / TOTP) Active",
+    "totpInactive": "2FA Is Not Enabled Yet",
+    "setup2fa": "Start 2FA Setup",
+    "confirm2fa": "Verify Code & Enable",
+    "disable2fa": "Disable 2FA",
+    "totpEnabled": "2FA enabled successfully!",
+    "totpInvalid": "Invalid 6-digit verification code.",
+    "totpDisabled": "2FA disabled.",
+    "brandingSaved": "White-Label branding saved."
+  },
+  "domains": {
+    "title": "Domain Hub & Web Management",
+    "subtitle": "Caddy Auto-SSL, multi-version PHP/Node/Python runtimes, smart file manager, and Deploy Keys.",
+    "newDomain": "New Domain",
+    "empty": "No domains yet. Provision your first website in seconds.",
+    "openHub": "Open Domain Hub",
+    "maintenance": "Maintenance Mode",
+    "tabWeb": "Web & Runtime",
+    "tabFiles": "Files",
+    "tabSSH": "SSH & Deploy Key",
+    "runtimeConfig": "Runtime & SSL",
+    "createdOk": "Domain provisioned and site root created.",
+    "updatedOk": "Domain configuration updated.",
+    "deletedOk": "Domain removed.",
+    "newFile": "New File",
+    "newFolder": "New Folder",
+    "newFilePrompt": "File name:",
+    "newFolderPrompt": "Folder name:",
+    "fileSaved": "File saved.",
+    "genDeployKey": "Generate ed25519 Deploy Key",
+    "deployKeyOk": "ed25519 Deploy Key generated."
+  },
+  "plugins": {
+    "title": "Plugin Manager & Marketplace",
+    "subtitle": "WordPress-style Hook/Filter bus, explicit permission approval, sandbox-js, and dynamic UI Slots.",
+    "tabInstalled": "Installed",
+    "tabMarketplace": "Marketplace",
+    "uploadZip": "Upload .zip",
+    "emptyInstalled": "No plugins installed yet. Install WAF Headers, Edge Cache, or Telegram Alerts in 1 click.",
+    "browseMarketplace": "Browse Marketplace",
+    "install": "Install",
+    "alreadyInstalled": "Installed",
+    "activate": "Activate",
+    "deactivate": "Deactivate",
+    "settings": "Settings",
+    "permTitle": "Plugin Permission Approval",
+    "permDesc": "requests the following core permissions:",
+    "approveAndActivate": "Approve, Install & Activate",
+    "installedOk": "{{name}} installed.",
+    "activatedOk": "Plugin activated — Hooks and UI Slots are now live!",
+    "deactivatedOk": "Plugin deactivated.",
+    "uninstalledOk": "Plugin uninstalled cleanly.",
+    "zipUploaded": "Plugin .zip archive uploaded."
+  },
+  "topbar": {
+    "searchPlaceholder": "Search domains, services, or run command...",
+    "refresh": "Refresh",
+    "quickCreate": "Quick Create",
+    "terminal": "Console",
+    "createDomain": "New Domain & SSL",
+    "createCustomer": "New Customer / Reseller",
+    "createDb": "New Database",
+    "createMail": "New Mailbox",
+    "copy": "Copy",
+    "copied": "Copied"
+  },
+  "hero": {
+    "uptime": "Uptime",
+    "ipAddress": "Server IP",
+    "platform": "Platform",
+    "servicesOnline": "Services Online",
+    "liveStream": "Live 2s Stream"
+  },
+  "kpi": {
+    "cpu": "Processor (CPU)",
+    "memory": "System Memory (RAM)",
+    "disk": "Disk Capacity",
+    "network": "Network I/O (RX / TX)",
+    "panelRam": "Panel Footprint",
+    "cores": "cores",
+    "goroutines": "goroutines",
+    "rx": "Inbound",
+    "tx": "Outbound"
+  },
+  "chart": {
+    "title": "Live System Telemetry",
+    "tabCompute": "CPU & Memory",
+    "tabNetwork": "Network I/O",
+    "tabDisk": "Disk & Panel",
+    "cpuSeries": "CPU Usage",
+    "memSeries": "RAM Usage",
+    "rxSeries": "Inbound (RX)",
+    "txSeries": "Outbound (TX)",
+    "diskSeries": "Disk Used",
+    "panelSeries": "TulparOS RAM",
+    "current": "Current",
+    "average": "Average",
+    "peak": "Peak"
+  },
+  "security": {
+    "title": "Security & Readiness Score",
+    "scoreLabel": "/ 100 Score",
+    "vault": "Secrets Vault (AES-256-GCM)",
+    "sqlite": "SQLite WAL + 1W/4R Pool",
+    "firewall": "Firewall Rules Active",
+    "telemetry": "Zero Telemetry Policy",
+    "totp": "Admin 2FA (TOTP)"
+  },
+  "hosting": {
+    "title": "Hosting Overview",
+    "domains": "Domains",
+    "ssl": "Active SSL",
+    "accounts": "Users / Resellers",
+    "mailboxes": "Mailboxes",
+    "databases": "Databases",
+    "plugins": "Active Plugins"
+  },
+  "services": {
+    "title": "Managed Services (OSAdapter)",
+    "filterAll": "All",
+    "filterRunning": "Running",
+    "filterStopped": "Stopped",
+    "name": "Service",
+    "category": "Layer",
+    "port": "Port",
+    "status": "Status",
+    "actions": "Actions",
+    "running": "Running",
+    "stopped": "Stopped",
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart",
+    "inspect": "Inspect",
+    "actionOk": "Completed '{{action}}' for {{service}}."
+  },
+  "audit": {
+    "title": "Live Audit Stream",
+    "subtitle": "Backed by SQLite WAL",
+    "empty": "No audit entries yet."
+  },
+  "drawer": {
+    "tabOverview": "Overview",
+    "tabLogs": "Live Logs",
+    "mode": "Adapter Mode",
+    "vault": "Secrets Vault",
+    "db": "SQLite WAL Pool",
+    "port": "Listen Port",
+    "close": "Close"
+  },
+  "console": {
+    "title": "TulparOS Quick Console (Sandbox)",
+    "hint": "Type command: status, doctor, services, clear",
+    "ready": "TulparOS Core Console ready. Read-only diagnostics active."
+  },
+  "cmd": {
+    "placeholder": "Search commands or services (e.g. caddy, console, theme, lang)...",
+    "toggleTheme": "Toggle Theme (Dark / Light)",
+    "toggleLang": "Switch Language (TR / EN)",
+    "toggleConsole": "Toggle Quick Console (>_)",
+    "refreshMetrics": "Refresh Live Metrics",
+    "noResults": "No matching commands."
+  },
+  "phaseToast": "{{feature}} is scheduled for Phases 2–4 per plan.md."
+}
 ```
 
-## File: web/src/main.tsx
-```typescript
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-⋮----
-import { App } from './App';
-```
-
-## File: web/embed.go
-```go
-package web
-⋮----
-import (
-	"embed"
-	"io/fs"
-)
-⋮----
-//go:embed all:dist
-var distEmbed embed.FS
-⋮----
-// DistFS returns the embedded frontend dist filesystem.
-func DistFS() (fs.FS, error)
+## File: web/src/locales/tr.json
+```json
+{
+  "brand": {
+    "subtitle": "Hosting Kontrol Katmanı"
+  },
+  "sandbox": {
+    "banner": "SANDBOX MODU AKTİF — Ana makine servislerine, portlarına veya firewall kurallarına dokunulmaz.",
+    "zeroTelemetry": "Sıfır Telemetri"
+  },
+  "nav": {
+    "general": "GENEL",
+    "overview": "Kontrol Merkezi",
+    "domains": "Domainler",
+    "resources": "KAYNAKLAR",
+    "files": "Dosya Yöneticisi",
+    "databases": "Veritabanları",
+    "mail": "E-Posta",
+    "dns": "DNS Bölgeleri",
+    "backups": "Yedekler",
+    "admin": "YÖNETİM",
+    "customers": "Bayi & Müşteriler",
+    "packages": "Paketler & Kotalar",
+    "automation": "API, 2FA & Marka",
+    "services": "Servisler",
+    "firewall": "Güvenlik Duvarı",
+    "plugins": "Eklentiler",
+    "soon": "Faz 3–4",
+    "logout": "Çıkış"
+  },
+  "auth": {
+    "setupTitle": "İlk Kurulum Sihirbazı",
+    "setupSub": "Yönetici (Admin) hesabını oluştur ve TulparOS'u güvenle başlat.",
+    "loginTitle": "TulparOS Panel Girişi",
+    "loginSub": "Admin, Bayi veya Müşteri hesabınla oturum aç.",
+    "username": "Kullanıcı Adı",
+    "usernameOrEmail": "Kullanıcı Adı veya E-Posta",
+    "email": "E-Posta Adresi",
+    "password": "Şifre (en az 8 karakter)",
+    "totpCode": "6 Haneli 2FA Kodu",
+    "seedDemo": "Sandbox için demo Bayi, Müşteri ve Paket verilerini de oluştur",
+    "setupAction": "Kurulumu Tamamla ve Başlat",
+    "loginAction": "Giriş Yap",
+    "impersonating": "Şu anda {{user}} ({{role}}) hesabını görüntülüyorsunuz",
+    "returnToAdmin": "Kendi Panelime Dön"
+  },
+  "accounts": {
+    "title": "Bayi & Müşteri Yönetimi (RBAC)",
+    "subtitle": "3 katmanlı yetki hiyerarşisi, canlı disk/inode kotaları, askıya alma ve tek tıkla panele giriş.",
+    "filter_all": "Tümü",
+    "filter_reseller": "Bayiler",
+    "filter_customer": "Müşteriler",
+    "filter_suspended": "Askıda",
+    "newAccount": "Yeni Hesap",
+    "searchPlaceholder": "Kullanıcı adı veya e-posta ara...",
+    "colUser": "Hesap",
+    "colRole": "Rol",
+    "colPackage": "Paket",
+    "colQuota": "Disk & Inode Kotası",
+    "colStatus": "Durum",
+    "impersonate": "Panele Gir",
+    "suspend": "Askıya Al",
+    "unsuspend": "Aktifleştir",
+    "createSubmit": "Hesabı Oluştur",
+    "createdOk": "Hesap başarıyla oluşturuldu.",
+    "suspendedOk": "Hesap askıya alındı ve aktif oturumları sonlandırıldı.",
+    "unsuspendedOk": "Hesap yeniden aktifleştirildi."
+  },
+  "packages": {
+    "title": "Hosting Paketleri & Kota Politikaları",
+    "subtitle": "Disk, trafik, Inode, saatlik mail gönderim limiti ve CPU/RAM kotaları.",
+    "newPackage": "Yeni Paket",
+    "name": "Paket Adı",
+    "policy": "Politika",
+    "mailLimit": "Mail/Saat",
+    "save": "Kaydet",
+    "createdOk": "Yeni hosting paketi oluşturuldu."
+  },
+  "automation": {
+    "title": "API, HMAC Webhooks, 2FA & White-Label",
+    "subtitle": "WHMCS / WISECP / FOSSBilling entegrasyon anahtarları, güvenlik ve marka ayarları.",
+    "tab_apikeys": "API Anahtarları",
+    "tab_webhooks": "HMAC Webhooks",
+    "tab_2fa": "2FA (TOTP)",
+    "tab_templates": "Bildirim Şablonları",
+    "tab_branding": "White-Label",
+    "createKey": "API Anahtarı Üret",
+    "keyCreated": "API anahtarı oluşturuldu — yalnızca bir kez gösterilir.",
+    "createWebhook": "Webhook Ekle",
+    "webhookCreated": "HMAC imzalı webhook eklendi.",
+    "totpActive": "2FA (Google Authenticator / TOTP) Aktif",
+    "totpInactive": "2FA Henüz Aktif Değil",
+    "setup2fa": "2FA Kurulumunu Başlat",
+    "confirm2fa": "Kodu Doğrula ve Etkinleştir",
+    "disable2fa": "2FA'yı Devre Dışı Bırak",
+    "totpEnabled": "2FA başarıyla etkinleştirildi!",
+    "totpInvalid": "Geçersiz 6 haneli doğrulama kodu.",
+    "totpDisabled": "2FA devre dışı bırakıldı.",
+    "brandingSaved": "White-Label marka ayarları kaydedildi."
+  },
+  "domains": {
+    "title": "Domain Hub & Web Yönetimi",
+    "subtitle": "Caddy otomatik SSL, çoklu PHP/Node/Python runtime, dosya yöneticisi ve Deploy Key.",
+    "newDomain": "Yeni Domain",
+    "empty": "Henüz domain eklenmemiş. İlk siteni saniyeler içinde oluştur.",
+    "openHub": "Domain Hub'ı Aç",
+    "maintenance": "Bakım Modu",
+    "tabWeb": "Web & Runtime",
+    "tabFiles": "Dosyalar",
+    "tabSSH": "SSH & Deploy Key",
+    "runtimeConfig": "Çalışma Zamanı & SSL",
+    "createdOk": "Domain oluşturuldu ve site dizini hazırlandı.",
+    "updatedOk": "Domain ayarları güncellendi.",
+    "deletedOk": "Domain kaldırıldı.",
+    "newFile": "Yeni Dosya",
+    "newFolder": "Yeni Klasör",
+    "newFilePrompt": "Dosya adı:",
+    "newFolderPrompt": "Klasör adı:",
+    "fileSaved": "Dosya kaydedildi.",
+    "genDeployKey": "ed25519 Deploy Key Üret",
+    "deployKeyOk": "ed25519 Deploy Key üretildi."
+  },
+  "plugins": {
+    "title": "Eklenti Yöneticisi & Mağazası",
+    "subtitle": "WordPress tarzı Hook/Filter motoru, izin onay sistemi, sandbox-js ve dinamik UI Slotları.",
+    "tabInstalled": "Kurulu Eklentiler",
+    "tabMarketplace": "Eklenti Mağazası",
+    "uploadZip": ".zip Yükle",
+    "emptyInstalled": "Henüz kurulu eklenti yok. Mağazadan tek tıkla WAF, Önbellek veya Telegram eklentisi kurabilirsin.",
+    "browseMarketplace": "Mağazaya Göz At",
+    "install": "Kur",
+    "alreadyInstalled": "Kurulu",
+    "activate": "Aktifleştir",
+    "deactivate": "Pasifleştir",
+    "settings": "Ayarlar",
+    "permTitle": "Eklenti İzin Onayı",
+    "permDesc": "eklentisi aşağıdaki çekirdek izinlerini talep ediyor:",
+    "approveAndActivate": "Onayla, Kur ve Aktifleştir",
+    "installedOk": "{{name}} kuruldu.",
+    "activatedOk": "Eklenti aktifleştirildi — Hook ve UI Slotları canlı!",
+    "deactivatedOk": "Eklenti pasifleştirildi.",
+    "uninstalledOk": "Eklenti iz bırakmadan kaldırıldı.",
+    "zipUploaded": ".zip eklenti paketi yüklendi."
+  },
+  "topbar": {
+    "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
+    "refresh": "Yenile",
+    "quickCreate": "Hızlı Oluştur",
+    "terminal": "Konsol",
+    "createDomain": "Yeni Domain & SSL",
+    "createCustomer": "Yeni Müşteri / Bayi",
+    "createDb": "Yeni Veritabanı",
+    "createMail": "Yeni E-Posta Kutusu",
+    "copy": "Kopyala",
+    "copied": "Kopyalandı"
+  },
+  "hero": {
+    "uptime": "Çalışma Süresi",
+    "ipAddress": "Sunucu IP",
+    "platform": "Platform",
+    "servicesOnline": "Servis Aktif",
+    "liveStream": "Canlı 2sn Akış"
+  },
+  "kpi": {
+    "cpu": "İşlemci (CPU)",
+    "memory": "Sistem Belleği (RAM)",
+    "disk": "Disk Kapasitesi",
+    "network": "Ağ Trafiği (RX / TX)",
+    "panelRam": "Panel Bellek",
+    "cores": "çekirdek",
+    "goroutines": "goroutine",
+    "rx": "Gelen",
+    "tx": "Giden"
+  },
+  "chart": {
+    "title": "Canlı Sistem Telemetrisi",
+    "tabCompute": "CPU & Bellek",
+    "tabNetwork": "Ağ Trafiği",
+    "tabDisk": "Disk & Panel",
+    "cpuSeries": "CPU Kullanımı",
+    "memSeries": "RAM Kullanımı",
+    "rxSeries": "İndirme (RX)",
+    "txSeries": "Yükleme (TX)",
+    "diskSeries": "Disk Doluluk",
+    "panelSeries": "TulparOS RAM",
+    "current": "Anlık",
+    "average": "Ortalama",
+    "peak": "Zirve"
+  },
+  "security": {
+    "title": "Güvenlik & Hazırlık Skoru",
+    "scoreLabel": "/ 100 Puan",
+    "vault": "Secrets Vault (AES-256-GCM)",
+    "sqlite": "SQLite WAL + 1W/4R Havuz",
+    "firewall": "Güvenlik Duvarı Kuralları",
+    "telemetry": "Sıfır Telemetri Politikası",
+    "totp": "Admin 2FA (TOTP)"
+  },
+  "hosting": {
+    "title": "Barındırma Özeti",
+    "domains": "Domain",
+    "ssl": "Aktif SSL",
+    "accounts": "Müşteri / Bayi",
+    "mailboxes": "Mail Kutusu",
+    "databases": "Veritabanı",
+    "plugins": "Aktif Eklenti"
+  },
+  "services": {
+    "title": "Yönetilen Servisler (OSAdapter)",
+    "filterAll": "Tümü",
+    "filterRunning": "Çalışan",
+    "filterStopped": "Durdurulan",
+    "name": "Servis",
+    "category": "Katman",
+    "port": "Port",
+    "status": "Durum",
+    "actions": "Aksiyonlar",
+    "running": "Çalışıyor",
+    "stopped": "Durduruldu",
+    "start": "Başlat",
+    "stop": "Durdur",
+    "restart": "Yeniden Başlat",
+    "inspect": "İncele",
+    "actionOk": "{{service}} için '{{action}}' işlemi tamamlandı."
+  },
+  "audit": {
+    "title": "Canlı Denetim Akışı (Audit Log)",
+    "subtitle": "SQLite WAL anlık kayıt",
+    "empty": "Henüz denetim kaydı yok."
+  },
+  "drawer": {
+    "tabOverview": "Genel",
+    "tabLogs": "Canlı Log",
+    "mode": "Adaptör Modu",
+    "vault": "Secrets Vault",
+    "db": "SQLite WAL Havuzu",
+    "port": "Dinlenen Port",
+    "close": "Kapat"
+  },
+  "console": {
+    "title": "TulparOS Hızlı Konsol (Sandbox)",
+    "hint": "Komut yaz: status, doctor, services, clear",
+    "ready": "TulparOS Çekirdek Konsolu hazır. Salt okunur tanı komutları aktiftir."
+  },
+  "cmd": {
+    "placeholder": "Komut veya servis ara (örn. caddy, konsol, tema, dil)...",
+    "toggleTheme": "Temayı Değiştir (Karanlık / Aydınlık)",
+    "toggleLang": "Dili Değiştir (TR / EN)",
+    "toggleConsole": "Hızlı Konsolu Aç / Kapat (>_)",
+    "refreshMetrics": "Canlı Metrikleri Yenile",
+    "noResults": "Eşleşen komut bulunamadı."
+  },
+  "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
+}
 ```

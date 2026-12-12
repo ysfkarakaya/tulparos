@@ -176,3 +176,97 @@ export interface LogLine {
   level: string;
   msg: string;
 }
+
+export interface DomainItem {
+  id: string;
+  user_id: string;
+  node_id: string;
+  name: string;
+  type: 'primary' | 'addon' | 'subdomain' | 'alias' | 'redirect';
+  document_root: string;
+  runtime_type: 'static' | 'php' | 'node' | 'python' | 'proxy';
+  runtime_version: string;
+  proxy_target?: string;
+  php_extensions: string[];
+  ssl_enabled: boolean;
+  force_https: boolean;
+  maintenance_mode: boolean;
+  ip_address: string;
+  status: string;
+  created_at: string;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mode: string;
+  mod_time: string;
+}
+
+export interface SSHKeyItem {
+  id: string;
+  domain_id?: string;
+  name: string;
+  key_type: 'user' | 'deploy';
+  public_key: string;
+  fingerprint: string;
+  created_at: string;
+}
+
+export interface PluginSettingField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'boolean' | 'select';
+  default?: unknown;
+  placeholder?: string;
+  options?: string[];
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  license?: string;
+  description?: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  entry: string;
+  permissions: string[];
+  ui_slots?: Array<{ slot: string; id: string; title: string; description?: string; badge?: string }>;
+  settings_schema?: PluginSettingField[];
+}
+
+export interface PluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  status: 'installed' | 'active' | 'disabled' | 'error';
+  manifest: PluginManifest;
+  granted_permissions: string[];
+  config: Record<string, unknown>;
+  last_error?: string;
+  logs?: string[];
+  installed_at: string;
+}
+
+export interface MarketplaceItem {
+  manifest: PluginManifest;
+  official: boolean;
+  category: string;
+  installed: boolean;
+}
+
+export interface ActiveSlotItem {
+  plugin_id: string;
+  plugin_name: string;
+  slot: string;
+  id: string;
+  title: string;
+  description?: string;
+  badge?: string;
+  config: Record<string, unknown>;
+}
