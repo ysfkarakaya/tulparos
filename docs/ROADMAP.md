@@ -13,7 +13,7 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 - [ ] Gerçek Google Drive, S3, R2 ve SFTP aktarım testleri.
 - [x] Domain bazlı DKIM anahtarı, DNS şablonu ve isteğe bağlı DNS karşılaştırması.
 - [ ] Mail sunucusu hesap eşitleme, imzalayıcıya anahtar bağlama, yetkili gerçek alanda DNS ve gönderilen ileti doğrulaması.
-- [ ] WordPress ayarlarının siteye uygulanması ve Git dağıtımında önceki sürüme dönüş.
+- [x] WordPress ayarlarının panelin ürettiği wp-config.php dosyasına uygulanması ve Git dağıtımında önceki sürüme dönüş.
 
 ## 2. Yedekleme ve kurtarma
 
@@ -111,3 +111,14 @@ Go testlerinde anahtar çifti, tekrar uygulama, özel kayıt koruması, DNS eşl
 
 ![E-posta sağlığı](panel-preview/mail-desktop.webp)
 ![Mobil e-posta sağlığı](panel-preview/mail-mobile.webp)
+
+### WordPress ayarları ve Git yayını
+
+Panelin oluşturduğu wp-config.php dosyasında WP_DEBUG ve WP_AUTO_UPDATE_CORE güncellenir. Otomatik güncelleme açıldığında küçük sürümler etkinleşir. Belirsiz veya dinamik tanımlar reddedilir. Deneme sitesi yayına alınırken canlı yapılandırma korunur. Yerel WordPress test arşiviyle kurulum, ayar değişikliği, klon ve yayına alma test edildi. PHP 8.4 ile sabit değerleri doğrulandı. Gerçek WordPress güncellemesi yapılmadı.
+
+Git önce aynı diskte ayrı bir dizinde derlenir. Başarısız derleme ve derleme sırasında site dosyalarının değişmesi yayını durdurur. Panel son iki dosya sürümü arasında geçiş yapabilir. Değiştirilmiş dizin ve eski işlem belirteci reddedilir. Veritabanı ve derlemenin çalışma dizini dışındaki etkileri bu işlemle geri alınmaz. Dizin değişimi sırasında kısa erişim kesintisi olabilir. Sembolik bağlantı ve özel dosya içeren ağaçlar desteklenmez. Başarılı dağıtımlarda eski dizinler .tulpar-previous- önekiyle site dizini yanında kalır. Otomatik temizleme yoktur, disk kullanımı izlenmelidir.
+
+Go testleri başarısız derleme, dosya değişikliği, eski istek ve çift yönlü dönüşü kapsar. Chromium sandbox testinde iki yerel Git sürümü yayımlandı ve panelden ilk sürüme dönüldü.
+
+![Git dağıtımı](panel-preview/git-panel.webp)
+![Mobil onay](panel-preview/git-mobile.webp)

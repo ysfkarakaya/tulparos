@@ -620,4 +620,5 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Google Drive kopyaları için durum ve son kontrol zamanı
 - [x] MariaDB ve PostgreSQL site yedeklerini ayrı veritabanına geri yükleme ve geçici sunucularda sınama
 - [x] Şifreli DKIM anahtarı, DNS şablonu, anahtar karşılaştırması ve e-posta sağlık ekranı
+- [x] WordPress ayarlarını dosyaya uygulama, canlı yapılandırmayı koruma ve Git geri dönüşü
 - [ ] Canlı ortam ve kalan modül doğrulamaları için [geliştirme sırası](docs/ROADMAP.md)

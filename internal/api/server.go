@@ -340,6 +340,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/git-deploys", s.handleCreateGitDeploy)
 			r.Patch("/git-deploys/{id}", s.handleUpdateGitDeploy)
 			r.Post("/git-deploys/{id}/trigger", s.handleTriggerGitDeploy)
+			r.Post("/git-deploys/{id}/rollback", s.handleRollbackGit)
 			r.Delete("/git-deploys/{id}", s.handleDeleteGitDeploy)
 
 			r.Get("/migrations", s.handleListMigrations)

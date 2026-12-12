@@ -1,3 +1,4 @@
+import { GitRollback } from './GitRollback';
 import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -152,6 +153,7 @@ interface GitItem {
   webhook_url: string;
   last_status: string;
   last_log: string;
+  rollback_version?: string;
   last_deployed_at?: string;
 }
 
@@ -1307,12 +1309,15 @@ export function DomainHubTabs({
                     <tr key={g.id}>
                       <td className="mono">{g.repo_url}</td>
                       <td className="mono">{g.branch}</td>
-                      <td><span className={`badge ${g.last_status === 'success' ? 'badge-ok' : ''}`}>{g.last_status || 'ready'}</span></td>
+                      <td><span className={`badge ${['success','completed','rolled_back'].includes(g.last_status) ? 'badge-ok' : ''}`}>{g.last_status || 'ready'}</span></td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
                           <button type="button" className="btn btn-primary" onClick={() => void runAction(`git-${g.id}`, async () => { await api(`/api/v1/git-deploys/${g.id}/trigger`, { method: 'POST' }); onToast(t('eco.gitDeployed')); await loadAll(); })}>
                             <Play size={11} /> {t('eco.deployNow')}
                           </button>
+                          {g.rollback_version && (
+                            <GitRollback id={g.id} version={g.rollback_version} refresh={loadAll} notify={onToast} />
+                          )}
                           {g.last_log && (
                             <button type="button" className="btn" onClick={() => setLogModal({ title: g.repo_url, text: g.last_log })}>
                               Log

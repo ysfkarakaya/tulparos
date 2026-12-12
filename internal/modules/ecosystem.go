@@ -330,21 +330,6 @@ func readWPVersion(versionPHPPath string) string {
 	return ""
 }
 
-func rewriteWPConfigURLAndDB(cfgPath, oldURL, newURL, oldDB, newDB string) {
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		return
-	}
-	s := string(raw)
-	if oldURL != "" && newURL != "" {
-		s = strings.ReplaceAll(s, "'"+oldURL+"'", "'"+newURL+"'")
-	}
-	if oldDB != "" && newDB != "" {
-		s = strings.ReplaceAll(s, "'"+oldDB+"'", "'"+newDB+"'")
-	}
-	_ = os.WriteFile(cfgPath, []byte(s), 0o640)
-}
-
 func (h *HostingService) CloneWordPressStaging(ctx context.Context, wpID string) (*WordPressSite, error) {
 	var p WordPressSite
 	var stg, dbg, auto int
@@ -360,12 +345,14 @@ func (h *HostingService) CloneWordPressStaging(ctx context.Context, wpID string)
 	}
 
 	stagingDir := filepath.Join(filepath.Dir(p.InstallPath), "staging_"+filepath.Base(p.InstallPath))
-	if err := copyDirContents(p.InstallPath, stagingDir); err != nil {
+	if err := copyDirContents(p.InstallPath, stagingDir, false); err != nil {
 		return nil, err
 	}
 	stagingURL := strings.Replace(p.SiteURL, "https://", "https://staging.", 1)
 	stagingDB := p.DBName + "_stg"
-	rewriteWPConfigURLAndDB(filepath.Join(stagingDir, "wp-config.php"), p.SiteURL, stagingURL, p.DBName, stagingDB)
+	if err := configureStaging(filepath.Join(stagingDir, "wp-config.php"), p.SiteURL, stagingURL, p.DBName, stagingDB); err != nil {
+		return nil, err
+	}
 	id := newModID("wpstg")
 	_, err = h.store.Writer.ExecContext(ctx, `
 		INSERT INTO wordpress_sites (id, user_id, domain_id, site_title, site_url, install_path, admin_user, admin_email, wp_version, db_name, is_staging, parent_wp_id, debug_mode, auto_update)
@@ -395,23 +382,14 @@ func (h *HostingService) PushStagingToLive(ctx context.Context, stagingID string
 	if err := h.store.Reader.QueryRowContext(ctx, `SELECT install_path, site_url, db_name FROM wordpress_sites WHERE id = ?`, parentID).Scan(&livePath, &liveURL, &liveDB); err != nil {
 		return "", errors.New("parent production site not found")
 	}
-	if err := copyDirContents(stagingPath, livePath); err != nil {
+	if info, err := os.Lstat(filepath.Join(livePath, "wp-config.php")); err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("live wp-config.php unavailable")
+	}
+	if err := copyDirContents(stagingPath, livePath, true); err != nil {
 		return "", err
 	}
-	rewriteWPConfigURLAndDB(filepath.Join(livePath, "wp-config.php"), stagingURL, liveURL, stagingDB, liveDB)
-	return liveURL, nil
-}
 
-func (h *HostingService) PatchWordPress(ctx context.Context, id string, debugMode, autoUpdate bool) error {
-	d, a := 0, 0
-	if debugMode {
-		d = 1
-	}
-	if autoUpdate {
-		a = 1
-	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE wordpress_sites SET debug_mode = ?, auto_update = ? WHERE id = ?`, d, a, id)
-	return err
+	return liveURL, nil
 }
 
 func (h *HostingService) DeleteWordPress(ctx context.Context, id string) error {
@@ -422,26 +400,27 @@ func (h *HostingService) DeleteWordPress(ctx context.Context, id string) error {
 // --- 3. Git Auto-Deploy (GitHub / GitLab HMAC Webhooks) ---
 
 type GitDeployItem struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	DomainID       string `json:"domain_id"`
-	DomainName     string `json:"domain_name"`
-	RepoURL        string `json:"repo_url"`
-	Branch         string `json:"branch"`
-	BuildCmd       string `json:"build_cmd"`
-	WebhookToken   string `json:"webhook_token"`
-	WebhookURL     string `json:"webhook_url"`
-	LastCommit     string `json:"last_commit"`
-	LastStatus     string `json:"last_status"`
-	LastLog        string `json:"last_log"`
-	LastDeployedAt string `json:"last_deployed_at,omitempty"`
-	CreatedAt      string `json:"created_at"`
+	RollbackVersion string `json:"rollback_version,omitempty"`
+	ID              string `json:"id"`
+	UserID          string `json:"user_id"`
+	DomainID        string `json:"domain_id"`
+	DomainName      string `json:"domain_name"`
+	RepoURL         string `json:"repo_url"`
+	Branch          string `json:"branch"`
+	BuildCmd        string `json:"build_cmd"`
+	WebhookToken    string `json:"webhook_token"`
+	WebhookURL      string `json:"webhook_url"`
+	LastCommit      string `json:"last_commit"`
+	LastStatus      string `json:"last_status"`
+	LastLog         string `json:"last_log"`
+	LastDeployedAt  string `json:"last_deployed_at,omitempty"`
+	CreatedAt       string `json:"created_at"`
 }
 
 func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAdmin bool) ([]GitDeployItem, error) {
 	q := `
 		SELECT g.id, g.user_id, g.domain_id, COALESCE(d.name, ''), g.repo_url, g.branch, g.build_cmd,
-		       g.webhook_token, g.last_commit, g.last_status, g.last_log, COALESCE(g.last_deployed_at, ''), g.created_at
+		       g.webhook_token, g.last_commit, g.last_status, g.last_log, COALESCE(g.last_deployed_at, ''), g.created_at,COALESCE((SELECT version FROM git_releases WHERE deploy_id=g.id),'')
 		FROM git_deploys g LEFT JOIN domains d ON d.id = g.domain_id
 	`
 	var args []any
@@ -459,7 +438,7 @@ func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAd
 	out := []GitDeployItem{}
 	for rows.Next() {
 		var it GitDeployItem
-		if err := rows.Scan(&it.ID, &it.UserID, &it.DomainID, &it.DomainName, &it.RepoURL, &it.Branch, &it.BuildCmd, &it.WebhookToken, &it.LastCommit, &it.LastStatus, &it.LastLog, &it.LastDeployedAt, &it.CreatedAt); err == nil {
+		if err := rows.Scan(&it.ID, &it.UserID, &it.DomainID, &it.DomainName, &it.RepoURL, &it.Branch, &it.BuildCmd, &it.WebhookToken, &it.LastCommit, &it.LastStatus, &it.LastLog, &it.LastDeployedAt, &it.CreatedAt, &it.RollbackVersion); err == nil {
 			it.WebhookURL = "/api/v1/webhooks/git/" + it.WebhookToken
 			out = append(out, it)
 		}
@@ -525,7 +504,7 @@ func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource
 	fmt.Fprintf(&logBuf, "[%s] Triggered by %s (%s @ %s)\n", now, triggerSource, repoURL, branch)
 	gitJobID := h.StartJob(ctx, "git_deploy", repoURL+"@"+branch, "Deploying via real git runner ("+triggerSource+")")
 
-	commit, realLog, deployErr := RunRealGitDeploy(ctx, repoURL, branch, docRoot, buildCmd)
+	commit, realLog, deployErr := publishGit(ctx, repoURL, branch, docRoot, buildCmd, h.recordGitRelease(ctx, domainID, id))
 	if realLog != "" {
 		logBuf.WriteString(realLog)
 		if !strings.HasSuffix(realLog, "\n") {
@@ -544,8 +523,8 @@ func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource
 	}
 
 	_, dbErr := h.store.Writer.ExecContext(ctx, `
-		UPDATE git_deploys SET last_commit = ?, last_status = ?, last_log = ?, last_deployed_at = ? WHERE id = ?
-	`, commit, status, logBuf.String(), now, id)
+		UPDATE git_deploys SET last_status = ?, last_log = ?, last_deployed_at = ? WHERE id = ?
+	`, status, logBuf.String(), now, id)
 	if dbErr != nil {
 		return nil, dbErr
 	}
@@ -1459,26 +1438,47 @@ func randHex(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func copyDirContents(src, dst string) error {
-	if err := os.MkdirAll(dst, 0o750); err != nil {
+func copyDirContents(src, dst string, keepConfig bool) error {
+	if err := os.MkdirAll(dst, 0750); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(src)
+	root, err := os.OpenRoot(dst)
 	if err != nil {
-		return nil
+		return err
 	}
-	for _, e := range entries {
-		sp := filepath.Join(src, e.Name())
-		dp := filepath.Join(dst, e.Name())
-		if e.IsDir() {
-			if err := copyDirContents(sp, dp); err != nil {
-				return err
-			}
-			continue
+	defer root.Close()
+	return filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if data, err := os.ReadFile(sp); err == nil {
-			_ = os.WriteFile(dp, data, 0o640)
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
 		}
-	}
-	return nil
+		if rel == "." || keepConfig && strings.EqualFold(rel, "wp-config.php") {
+			return nil
+		}
+		if !entry.Type().IsRegular() && !entry.IsDir() {
+			return errors.New("unsupported staging entry")
+		}
+		if entry.IsDir() {
+			return root.MkdirAll(rel, 0750)
+		}
+		srcFile, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer srcFile.Close()
+		tmp := filepath.Join(filepath.Dir(rel), ".copy-"+rand.Text()+".php")
+		out, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0640)
+		if err != nil {
+			return err
+		}
+		defer root.Remove(tmp)
+		_, err = io.Copy(out, srcFile)
+		if err = errors.Join(err, out.Close()); err != nil {
+			return err
+		}
+		return root.Rename(tmp, rel)
+	})
 }

@@ -1,3 +1,4 @@
+import { GitRollback } from './GitRollback';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -84,6 +85,7 @@ interface GitDeployItem {
   last_commit: string;
   last_status: string;
   last_log: string;
+  rollback_version?: string;
   last_deployed_at?: string;
 }
 
@@ -872,7 +874,7 @@ export function TunnelsWorkspace({ currentUser, domains, routeTab, onTabChange, 
                         {g.repo_url} <span className="badge mono" style={{ marginLeft: 4 }}>{g.branch}</span>
                       </td>
                       <td>
-                        <span className={`badge ${g.last_status === 'success' ? 'badge-ok' : ''}`}>{g.last_status || 'ready'}</span>
+                        <span className={`badge ${['success','completed','rolled_back'].includes(g.last_status) ? 'badge-ok' : ''}`}>{g.last_status || 'ready'}</span>
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -889,6 +891,9 @@ export function TunnelsWorkspace({ currentUser, domains, routeTab, onTabChange, 
                           >
                             <Play size={11} /> {t('eco.deployNow')}
                           </button>
+                          {g.rollback_version && (
+                            <GitRollback id={g.id} version={g.rollback_version} refresh={loadAll} notify={onToast} />
+                          )}
                           {g.last_log && (
                             <button
                               type="button"

@@ -89,6 +89,14 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 	if err != nil || !strings.Contains(string(wpCfgRaw), "AUTH_KEY") || !strings.Contains(string(wpCfgRaw), "https://faz5.test") {
 		t.Fatalf("expected complete salted wp-config.php, err=%v", err)
 	}
+	if err = svc.PatchWordPress(ctx, wp.ID, true, false); err != nil {
+		t.Fatal(err)
+	}
+	checkWPFlags(t, wp.InstallPath, true)
+	if err = svc.PatchWordPress(ctx, wp.ID, false, true); err != nil {
+		t.Fatal(err)
+	}
+	checkWPFlags(t, wp.InstallPath, false)
 	stg, err := svc.CloneWordPressStaging(ctx, wp.ID)
 	if err != nil || !stg.IsStaging {
 		t.Fatalf("clone staging: %v", err)
@@ -97,11 +105,16 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 	if err != nil || !strings.Contains(string(stgCfgRaw), stg.SiteURL) {
 		t.Fatalf("expected staging wp-config.php URL rewrite to %s, err=%v", stg.SiteURL, err)
 	}
+	checkWPFlags(t, stg.InstallPath, true)
 	liveURL, err := svc.PushStagingToLive(ctx, stg.ID)
 	if err != nil || liveURL != wp.SiteURL {
 		t.Fatalf("push staging to live: %v %s", err, liveURL)
 	}
 
+	liveConfig, e := os.ReadFile(filepath.Join(wp.InstallPath, "wp-config.php"))
+	if e != nil || !bytes.Equal(wpCfgRaw, liveConfig) {
+		t.Fatal("live config overwritten")
+	}
 	// 3. REAL Git Auto-Deploy (local bare/work repo -> verified real commit SHA) + HMAC-SHA256 webhook
 	srcRepo := filepath.Join(tmp, "origin-repo")
 	_ = os.MkdirAll(srcRepo, 0o755)
@@ -142,6 +155,35 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 		t.Fatalf("expected invalid HMAC signature to fail")
 	}
 
+	if deployed.RollbackVersion == "" {
+		t.Fatal("missing rollback")
+	}
+	changed := filepath.Join(dom.DocumentRoot, "postdeploy.txt")
+	if err = os.WriteFile(changed, []byte("new"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if svc.RollbackGit(ctx, gd.ID, deployed.RollbackVersion) == nil {
+		t.Fatal("rollback would hide live edits")
+	}
+	if err = os.Remove(changed); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.RollbackGit(ctx, gd.ID, deployed.RollbackVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(dom.DocumentRoot, "hello.txt")); !os.IsNotExist(err) {
+		t.Fatal("rollback did not restore prior files")
+	}
+	if svc.RollbackGit(ctx, gd.ID, deployed.RollbackVersion) == nil {
+		t.Fatal("replayed rollback")
+	}
+	list, err := svc.ListGitDeploys(ctx, admin.ID, false)
+	if err != nil || len(list) != 1 || list[0].LastStatus != "rolled_back" {
+		t.Fatal("rollback metadata", err)
+	}
+	if err = svc.RollbackGit(ctx, gd.ID, list[0].RollbackVersion); err != nil {
+		t.Fatal(err)
+	}
 	// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection + 33 MiB lossless check)
 	var zbuf bytes.Buffer
 	zw := zip.NewWriter(&zbuf)

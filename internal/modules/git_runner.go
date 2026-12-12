@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// RunRealGitDeploy executes a real git clone/pull into workDir (with strict timeout) and optional build command.
+// buildRelease executes a real git clone/pull into workDir (with strict timeout) and optional build command.
 // Returns the checked-out short commit hash and combined build log.
-func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd string) (commitSHA string, logOutput string, err error) {
+func buildRelease(ctx context.Context, repoURL, branch, workDir, buildCmd string) (commitSHA string, logOutput string, err error) {
 	if _, lookErr := exec.LookPath("git"); lookErr != nil {
 		return "", "", fmt.Errorf("git binary not installed on host: %w", lookErr)
 	}
@@ -34,7 +34,7 @@ func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd st
 		// Check whether workDir already contains files (e.g. default index.html); if so, init+fetch+checkout cleanly.
 		entries, _ := os.ReadDir(workDir)
 		if len(entries) == 0 {
-			cmd := exec.CommandContext(cctx, "git", "clone", "--depth", "1", "--branch", branch, repoURL, workDir)
+			cmd := exec.CommandContext(cctx, "git", "clone", "--no-local", "--depth", "1", "--branch", branch, repoURL, workDir)
 			out, cErr := cmd.CombinedOutput()
 			logBuf.Write(out)
 			if cErr != nil {
@@ -56,13 +56,16 @@ func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd st
 			}
 		}
 	} else {
+		if err := exec.CommandContext(cctx, "git", "-C", workDir, "remote", "set-url", "origin", repoURL).Run(); err != nil {
+			return "", logBuf.String(), err
+		}
 		cmd := exec.CommandContext(cctx, "git", "-C", workDir, "fetch", "origin", branch)
 		out, fErr := cmd.CombinedOutput()
 		logBuf.Write(out)
 		if fErr != nil {
 			return "", logBuf.String(), fmt.Errorf("git fetch failed: %w", fErr)
 		}
-		rst := exec.CommandContext(cctx, "git", "-C", workDir, "reset", "--hard", "origin/"+branch)
+		rst := exec.CommandContext(cctx, "git", "-C", workDir, "reset", "--hard", "FETCH_HEAD")
 		out2, rErr := rst.CombinedOutput()
 		logBuf.Write(out2)
 		if rErr != nil {

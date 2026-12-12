@@ -158,14 +158,14 @@ func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DebugMode  bool `json:"debug_mode"`
-		AutoUpdate bool `json:"auto_update"`
+		DebugMode  *bool `json:"debug_mode"`
+		AutoUpdate *bool `json:"auto_update"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DebugMode == nil || req.AutoUpdate == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	if err := s.hostingSvc.PatchWordPress(r.Context(), id, req.DebugMode, req.AutoUpdate); err != nil {
+	if err := s.hostingSvc.PatchWordPress(r.Context(), id, *req.DebugMode, *req.AutoUpdate); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -526,4 +526,33 @@ func (s *Server) handleApplyResourceLimit(w http.ResponseWriter, r *http.Request
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "resources.limit_applied", rec.Username+" ("+rec.Engine+")", r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]any{"limit": rec})
+}
+
+func (s *Server) handleRollbackGit(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "git_deploys", id) {
+		return
+	}
+	var req struct {
+		Version string `json:"version"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Version == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing version"})
+		return
+	}
+	var domain string
+	if s.store.Reader.QueryRowContext(r.Context(), "SELECT domain_id FROM git_deploys WHERE id=?", id).Scan(&domain) != nil {
+		writeJSON(w, 404, map[string]string{"error": "unknown deployment"})
+		return
+	}
+	if _, ok := s.requireAuthorizedDomainID(w, r, domain); !ok {
+		return
+	}
+	if err := s.hostingSvc.RollbackGit(r.Context(), id, req.Version); err != nil {
+		writeJSON(w, 409, map[string]string{"error": "release unavailable or files changed"})
+		return
+	}
+	ac := getAuth(r)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.rollback", id, r.RemoteAddr, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
