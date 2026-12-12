@@ -6,6 +6,7 @@ import {
   Check,
   Code2,
   Copy,
+  ExternalLink,
   FilePlus,
   FileText,
   Folder,
@@ -20,6 +21,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
+import { DomainHubTabs, type DomainHubCounts, type DomainHubTabId } from './DomainHubTabs';
 import { PluginSlotList } from './PluginSlot';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 
@@ -48,9 +50,15 @@ export function DomainsView({
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeVersion[]>([]);
   const [selected, setSelected] = useState<DomainItem | null>(null);
-  const [hubTab, setHubTab] = useState<'web' | 'files' | 'ssh' | 'plugins'>(() => {
-    if (routeTab === 'files' || routeTab === 'ssh' || routeTab === 'plugins') return routeTab;
-    return 'web';
+  const VALID_HUB_TABS: DomainHubTabId[] = ['overview', 'web', 'dns', 'mail', 'databases', 'files', 'deploy', 'backups', 'ssh', 'plugins'];
+  const [hubTab, setHubTab] = useState<DomainHubTabId>(() => {
+    if (routeTab && VALID_HUB_TABS.includes(routeTab as DomainHubTabId)) {
+      return routeTab as DomainHubTabId;
+    }
+    return 'overview';
+  });
+  const [hubCounts, setHubCounts] = useState<DomainHubCounts>({
+    dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0,
   });
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmDelDom, setConfirmDelDom] = useState<DomainItem | null>(null);
@@ -158,17 +166,18 @@ export function DomainsView({
       const match = domains.find((d) => d.name.toLowerCase() === routeSub.toLowerCase() || d.id === routeSub) || null;
       setSelected(match);
     }
-    if (routeTab === 'files' || routeTab === 'ssh' || routeTab === 'plugins' || routeTab === 'web') {
-      setHubTab(routeTab);
+    if (routeTab && VALID_HUB_TABS.includes(routeTab as DomainHubTabId)) {
+      setHubTab(routeTab as DomainHubTabId);
     } else if (!routeTab) {
-      setHubTab('web');
+      setHubTab('overview');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeSub, routeTab, domains]);
 
-  const openDomain = (d: DomainItem, tab: 'web' | 'files' | 'ssh' | 'plugins' = 'web') => {
+  const openDomain = (d: DomainItem, tab: DomainHubTabId = 'overview') => {
     setSelected(d);
     setHubTab(tab);
-    onRouteChange?.(d.name, tab === 'web' ? undefined : tab);
+    onRouteChange?.(d.name, tab === 'overview' ? undefined : tab);
   };
 
   const closeDomain = () => {
@@ -176,10 +185,10 @@ export function DomainsView({
     onRouteChange?.(undefined, undefined);
   };
 
-  const changeHubTab = (tab: 'web' | 'files' | 'ssh' | 'plugins') => {
+  const changeHubTab = (tab: DomainHubTabId) => {
     setHubTab(tab);
     if (selected) {
-      onRouteChange?.(selected.name, tab === 'web' ? undefined : tab);
+      onRouteChange?.(selected.name, tab === 'overview' ? undefined : tab);
     }
   };
 
@@ -395,6 +404,16 @@ export function DomainsView({
             </div>
 
             <div className="hero-meta-row">
+              <a
+                href={`https://${selected.name}`}
+                target="_blank"
+                rel="noreferrer"
+                className="btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <ExternalLink size={12} />
+                <span>https://{selected.name}</span>
+              </a>
               <button type="button" className="copy-chip mono" onClick={() => copyVal('root', selected.document_root)}>
                 <span>{selected.document_root}</span>
                 {copied === 'root' ? <Check size={12} color="var(--status-ok)" /> : <Copy size={12} />}
@@ -415,11 +434,29 @@ export function DomainsView({
           </div>
 
           <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+            <button type="button" className={`tab-btn ${hubTab === 'overview' ? 'active' : ''}`} onClick={() => changeHubTab('overview')}>
+              {t('hub.tabOverview')}
+            </button>
             <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
               {t('domains.tabWeb')}
             </button>
+            <button type="button" className={`tab-btn ${hubTab === 'dns' ? 'active' : ''}`} onClick={() => changeHubTab('dns')}>
+              {t('hub.tabDns')} ({hubCounts.dns})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'mail' ? 'active' : ''}`} onClick={() => changeHubTab('mail')}>
+              {t('hub.tabMail')} ({hubCounts.mail})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'databases' ? 'active' : ''}`} onClick={() => changeHubTab('databases')}>
+              {t('hub.tabDb')} ({hubCounts.databases})
+            </button>
             <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
               {t('domains.tabFiles')} ({files.length})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'deploy' ? 'active' : ''}`} onClick={() => changeHubTab('deploy')}>
+              {t('hub.tabDeploy')} ({hubCounts.tunnels + hubCounts.wp + hubCounts.git})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'backups' ? 'active' : ''}`} onClick={() => changeHubTab('backups')}>
+              {t('hub.tabBackups')} ({hubCounts.backups + hubCounts.sftp})
             </button>
             <button type="button" className={`tab-btn ${hubTab === 'ssh' ? 'active' : ''}`} onClick={() => changeHubTab('ssh')}>
               {t('domains.tabSSH')} ({sshKeys.length})
@@ -431,6 +468,15 @@ export function DomainsView({
             )}
           </div>
         </section>
+
+        <DomainHubTabs
+          domain={selected}
+          tab={hubTab}
+          onChangeTab={changeHubTab}
+          onPatchDomain={patchDomain}
+          onToast={onToast}
+          onCountsChange={setHubCounts}
+        />
 
         {hubTab === 'web' && (
           <section className="grid-hero">
@@ -470,6 +516,24 @@ export function DomainsView({
                   )}
                 </div>
               </div>
+
+              {(selected.runtime_type === 'proxy' || selected.runtime_type === 'node' || selected.runtime_type === 'python') && (
+                <label className="field">
+                  <FieldLabel label={t('domains.proxyTargetLabel')} tip={t('tips.proxyTarget')} />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="input mono"
+                      defaultValue={selected.proxy_target || 'http://127.0.0.1:3000'}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (val && val !== selected.proxy_target) {
+                          void patchDomain({ proxy_target: val });
+                        }
+                      }}
+                    />
+                  </div>
+                </label>
+              )}
 
               <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                 <label className="check-box">
