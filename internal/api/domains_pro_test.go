@@ -50,6 +50,33 @@ func TestDomainsProFileManagerBulkCloneProtectionsAndLogs(t *testing.T) {
 		t.Fatalf("expected laravel blueprint custom_root_subpath='public', got %q", dRes.Domain.CustomRootSubpath)
 	}
 
+	t.Run("editor revisions", func(t *testing.T) {
+		endpoint := "/api/v1/domains/" + domID + "/files/content"
+		save := func(content string, headers map[string]string, want int) {
+			r := doReq(srv, "PUT", endpoint, tok, map[string]string{"path": "draft.ts", "content": content}, headers)
+			if r.Code != want {
+				t.Fatalf("save: %d %s", r.Code, r.Body.String())
+			}
+		}
+		create := map[string]string{"If-None-Match": "*"}
+		save("original", create, 200)
+		save("duplicate", create, 412)
+		read := func() string {
+			r := doReq(srv, "GET", endpoint+"?path=draft.ts", tok, nil, nil)
+			tag := r.Header().Get("ETag")
+			if r.Code != 200 || tag == "" {
+				t.Fatal(r.Code, tag)
+			}
+			return tag
+		}
+		match := map[string]string{"If-Match": read()}
+		save("updated", match, 200)
+		save("stale", match, 412)
+		if read() != editorETag("updated") {
+			t.Fatal("stale write replaced newer file")
+		}
+	})
+
 	// 3. File Manager Pro: Multipart Upload -> Download -> Rename -> Copy -> Compress -> Extract
 	var mb bytes.Buffer
 	mw := multipart.NewWriter(&mb)

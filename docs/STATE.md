@@ -44,3 +44,8 @@
 - MariaDB için TULPAR_MYSQL_ADMIN_HOST / TULPAR_MYSQL_ADMIN_PORT, PostgreSQL için PGHOST / PGPORT kullanılır. Varsayılan bağlantı yerel sunucu ve standart porttur.
 - Uzak hedeflerde RESTIC_REPOSITORY_S3, RESTIC_REPOSITORY_R2 veya RESTIC_REPOSITORY_SFTP gerekir. Yerel snapshot için RESTIC_REPOSITORY kullanılabilir. Yeni snapshot içindeki /backup.zip geri okunarak doğrulanır. Geçici disk alanı gerekir.
 - SQL aktarılamadan dosya taşıma tamamlanırsa durum pending_import olur. Otomatik tekrar yoktur.
+
+## Dosya yöneticisi ve kod editörü
+- DomainFileManager ile CodeEditor ortak FileExplorer kullanır. Ctrl+P yüklenen klasörleri filtreler. Ctrl+S etkin sekmeyi, Ctrl+Shift+S değişen sekmeleri kaydeder.
+- Dosya API'si ETag, If-Match ve If-None-Match destekler. Editör UTF-8 metin ve dosya başına 2 MiB ile sınırlıdır. Kaydedilmemiş içerik yalnızca açık sekmede tutulur.
+- Chromium ve geçici Go sandbox ile iki dosya kaydı, sekmeler arası geri alma, arama, yeni dosya, kayıt çakışması ve kapatma uyarısı sınandı.
