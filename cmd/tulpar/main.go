@@ -96,6 +96,7 @@ func runServer(ctx context.Context, cfg config.Config, safeMode bool) error {
 	collector.Start(ctx)
 
 	handler := api.NewServer(cfg, store, vault, adapter, collector, uiFS, logger)
+	defer handler.Close()
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           handler,

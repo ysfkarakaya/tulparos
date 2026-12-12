@@ -360,8 +360,20 @@
     "autoModeNote": "Cloudflare API bağlı — Tünel, Ingress kuralı, Proxied CNAME ve yerel cloudflared bağlantısı otomatik kurulur; manuel token gerekmez!",
     "manualTokenToggle": "Manuel Tunnel Token gir (Gelişmiş)",
     "connectorSandbox": "Bağlayıcı: Sandbox Simüle",
-    "connectorLive": "cloudflared: Hazır",
-    "connectorMissing": "cloudflared: Kurulu Değil"
+    "connectorLive": "cloudflared: Canlı Aktif",
+    "connectorMissing": "cloudflared: Kurulu Değil",
+    "liveBoxTitle": "cloudflared Bağlayıcı Kontrolü (Canlı / Simülasyon)",
+    "liveBoxSub": "Açıldığında yalnızca izole .dev-data/bin/cloudflared alt süreç olarak çalışır; kapattığında veya TulparOS durduğunda anında kapanır, Windows servisi veya kayıt defteri eklemez.",
+    "liveBadge": "CANLI SÜREÇ",
+    "simBadge": "SİMÜLASYON",
+    "liveToggleLabel": "Gerçek cloudflared Çalıştır",
+    "installBinBtn": "cloudflared İndir (.dev-data/bin)",
+    "installingBin": "cloudflared indiriliyor...",
+    "binReady": "Binary hazır",
+    "liveSwitchedOn": "Gerçek cloudflared bağlayıcısı AKTİF — tüneller canlı başlatıldı!",
+    "liveSwitchedOff": "cloudflared süreçleri durduruldu — güvenli Simülasyon moduna dönüldü.",
+    "binInstalledOk": "cloudflared izole dizine başarıyla indirildi!",
+    "tunnelLogsBtn": "Log"
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",

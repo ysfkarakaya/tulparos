@@ -23,7 +23,7 @@
   - **CodeMirror 6** sözdizimi renklendirmeli kod editörü (`web/src/components/CodeEditor.tsx`).
   - **xterm.js + Go WebSocket (`/api/v1/terminal/ws`)** gerçek etkileşimli alt konsol (`web/src/components/WebTerminal.tsx`).
   - **Mail Queue** yönetimi (`007_queue_ddns.sql` + `HostingModulesView.tsx`) ve **DDNS** arayüzü.
-  - **Birleşik Cloudflare Entegrasyonu & Sıfır Dokunuşlu Auto-Tunnel (`008_cloudflare.sql`, `009_cf_autotunnel.sql`, `cloudflare.go`, `cloudflared_runner.go`, `CloudflarePanel.tsx`):** Gerçek Cloudflare API v4 doğrulaması (AES-256-GCM Vault), `.com.tr`/çoklu TLD uyumlu Zone eşleme, DNS Push/Pull, 4 adımlı Token Kurulum Rehberi modalı, `cloudflared` bağlayıcı yöneticisi, Zone satırından tek tıkla Tunnel yayını, mevcut tünelleri senkronlama (`/cloudflare/tunnels/sync`) ve yeni domainde otomatik Tunnel oluşturma.
+  - **Birleşik Cloudflare Entegrasyonu & Hibrit Canlı/Simülasyon `cloudflared` (`008_cloudflare.sql`, `009_cf_autotunnel.sql`, `010_cf_live_connector.sql`, `cloudflare.go`, `cloudflared_runner.go`, `CloudflarePanel.tsx`):** Gerçek Cloudflare API v4 doğrulaması (AES-256-GCM Vault), `.com.tr` uyumlu Zone eşleme, özel LAN IP koruması, kök domainde otomatik `@ + www` Tunnel Ingress/CNAME, 4 adımlı Token Rehberi, tek tıkla açılıp kapatılabilen **Gerçek `cloudflared` / Simülasyon** anahtarı, izole `.dev-data/bin/cloudflared` indirici ve canlı tünel logları (`/tunnels/{id}/logs`).
   - **`React.lazy` + `manualChunks` Code-Splitting** (ana bundle `537 kB → 94 kB`, gzip `29 kB`).
   - **GitHub Release Pipeline** (`.github/workflows/release.yml`: Windows `amd64`, Linux `amd64` & `arm64`, `SHA256SUMS.txt`).
 

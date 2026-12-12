@@ -1132,6 +1132,19 @@ export function DomainHubTabs({
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={async () => {
+                              const res = await api<{ logs: string[] }>(`/api/v1/tunnels/${tu.id}/logs`);
+                              setGitLogModal({
+                                title: `cloudflared Log — ${tu.public_hostname}`,
+                                text: (res.logs || []).join('\n'),
+                              });
+                            }}
+                          >
+                            {t('cf.tunnelLogsBtn')}
+                          </button>
                           <button type="button" className="btn" onClick={() => void runAction(`tog-${tu.id}`, async () => { await api(`/api/v1/tunnels/${tu.id}/toggle`, { method: 'POST' }); await loadAll(); })}>
                             <Power size={12} />
                           </button>

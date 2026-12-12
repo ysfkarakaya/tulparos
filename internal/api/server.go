@@ -83,6 +83,7 @@ func NewServer(
 		startedAt: time.Now(),
 	}
 	s.hostingSvc.SetSandboxMode(cfg.Sandbox)
+	s.hostingSvc.RestoreCloudflareConnectors(context.Background())
 	s.hostingSvc.SeedDefaultRuntimes(context.Background(), filepath.Join(cfg.DataDir, "runtimes"))
 	s.hostingSvc.StartBackgroundWorkers(context.Background(), cfg.Sandbox)
 	s.seedInitialAudit()
@@ -308,6 +309,9 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/cloudflare/domains/{id}/pull-dns", s.handleCloudflarePullDNS)
 			r.Post("/cloudflare/tunnels/one-click", s.handleCloudflareOneClickTunnel)
 			r.Post("/cloudflare/tunnels/sync", s.handleCloudflareSyncTunnels)
+			r.Post("/cloudflare/connector/mode", s.handleCloudflareConnectorMode)
+			r.Post("/cloudflare/connector/install", s.handleCloudflareConnectorInstall)
+			r.Get("/tunnels/{id}/logs", s.handleGetTunnelLogs)
 			r.Get("/mail/queue", s.handleListMailQueue)
 			r.Post("/mail/queue", s.handleEnqueueMail)
 			r.Post("/mail/queue/{id}/retry", s.handleRetryMailQueue)

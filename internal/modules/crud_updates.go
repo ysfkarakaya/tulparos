@@ -157,11 +157,17 @@ func (h *HostingService) UpdateTunnel(ctx context.Context, id, name, hostname, l
 		_, err = h.store.Writer.ExecContext(ctx, `
 			UPDATE tunnels SET name = ?, public_hostname = ?, local_target = ?, token_enc = ? WHERE id = ?
 		`, name, hostname, localTarget, enc, id)
+		if err == nil {
+			h.SyncTunnelIngress(ctx, id, hostname, localTarget)
+		}
 		return err
 	}
 	_, err := h.store.Writer.ExecContext(ctx, `
 		UPDATE tunnels SET name = ?, public_hostname = ?, local_target = ? WHERE id = ?
 	`, name, hostname, localTarget, id)
+	if err == nil {
+		h.SyncTunnelIngress(ctx, id, hostname, localTarget)
+	}
 	return err
 }
 

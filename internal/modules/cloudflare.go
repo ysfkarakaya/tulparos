@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type CloudflareStatus struct {
 	AutoDNSSync    bool                     `json:"auto_dns_sync"`
 	DefaultProxied bool                     `json:"default_proxied"`
 	AutoTunnel     bool                     `json:"auto_tunnel"`
+	LiveConnector  bool                     `json:"live_connector"`
 	VerifiedAt     string                   `json:"verified_at"`
 	Connector      CloudflaredConnectorInfo `json:"connector"`
 }
@@ -113,17 +115,17 @@ func cfDo(ctx context.Context, method, path, token string, body any) (json.RawMe
 
 func (h *HostingService) loadCloudflareToken(ctx context.Context) (token, accountID string, status *CloudflareStatus, err error) {
 	var enc, accID, accName, verAt string
-	var autoSync, defProx, autoTun int
-	connInfo := CloudflaredConnectorInfo{Mode: "sandbox", BinaryAvailable: true}
+	var autoSync, defProx, autoTun, liveConn int
+	connInfo := CloudflaredConnectorInfo{Mode: "sandbox", BinaryAvailable: false}
 	if h.cfRunner != nil {
 		connInfo = h.cfRunner.Info()
 	}
 	err = h.store.Reader.QueryRowContext(ctx, `
-		SELECT api_token_enc, account_id, account_name, auto_dns_sync, default_proxied, auto_tunnel, verified_at
+		SELECT api_token_enc, account_id, account_name, auto_dns_sync, default_proxied, auto_tunnel, live_connector, verified_at
 		FROM cloudflare_config WHERE id = 1
-	`).Scan(&enc, &accID, &accName, &autoSync, &defProx, &autoTun, &verAt)
+	`).Scan(&enc, &accID, &accName, &autoSync, &defProx, &autoTun, &liveConn, &verAt)
 	if err != nil || enc == "" {
-		return "", "", &CloudflareStatus{Connected: false, AutoDNSSync: true, DefaultProxied: true, AutoTunnel: false, Connector: connInfo}, nil
+		return "", "", &CloudflareStatus{Connected: false, AutoDNSSync: true, DefaultProxied: true, AutoTunnel: false, LiveConnector: false, Connector: connInfo}, nil
 	}
 	plain := enc
 	if h.vault != nil {
@@ -139,6 +141,7 @@ func (h *HostingService) loadCloudflareToken(ctx context.Context) (token, accoun
 		AutoDNSSync:    autoSync == 1,
 		DefaultProxied: defProx == 1,
 		AutoTunnel:     autoTun == 1,
+		LiveConnector:  liveConn == 1,
 		VerifiedAt:     verAt,
 		Connector:      connInfo,
 	}
@@ -425,6 +428,14 @@ func (h *HostingService) PushDNSToCloudflare(ctx context.Context, domainID strin
 	}
 
 	for _, rec := range records {
+		// Never push private LAN / loopback IPs (192.168.x.x, 10.x.x.x, 127.x.x.x) to public Cloudflare DNS
+		if (rec.RecordType == "A" || rec.RecordType == "AAAA") && isPrivateIP(rec.Value) {
+			continue
+		}
+		// Never push local placeholder NS records to Cloudflare (Cloudflare manages authoritative NS)
+		if rec.RecordType == "NS" {
+			continue
+		}
 		fqdn := rec.Name
 		if fqdn == "@" || fqdn == "" {
 			fqdn = domName
@@ -590,58 +601,43 @@ func (h *HostingService) CreateOneClickCloudflareTunnel(ctx context.Context, use
 			}
 		}
 
-		// 2. Configure remote ingress rule (hostname -> localTarget)
+		// 2. Configure remote ingress rule (hostname + automatic www.<root> -> localTarget)
+		ingressRules := []map[string]any{
+			{"hostname": hostname, "service": localTarget},
+		}
+		isRoot := hostname == rootDomainName(hostname)
+		if isRoot {
+			ingressRules = append(ingressRules, map[string]any{
+				"hostname": "www." + hostname,
+				"service":  localTarget,
+			})
+		}
+		ingressRules = append(ingressRules, map[string]any{"service": "http_status:404"})
+
 		if _, iErr := cfDo(ctx, http.MethodPut, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, map[string]any{
-			"config": map[string]any{
-				"ingress": []map[string]any{
-					{"hostname": hostname, "service": localTarget},
-					{"service": "http_status:404"},
-				},
-			},
+			"config": map[string]any{"ingress": ingressRules},
 		}); iErr == nil {
 			ingressOK = true
-			steps = append(steps, "Remote ingress configured: https://"+hostname+" → "+localTarget)
+			if isRoot {
+				steps = append(steps, "Remote ingress configured: https://"+hostname+" (+ www) → "+localTarget)
+			} else {
+				steps = append(steps, "Remote ingress configured: https://"+hostname+" → "+localTarget)
+			}
 		}
 
-		// 3. Upsert Proxied CNAME record in Cloudflare DNS (replaces conflicting A/AAAA/CNAME on same hostname)
+		// 3. Upsert Proxied CNAME record in Cloudflare DNS (both @ and www when root domain)
 		cnameVal := cfTunnelID + ".cfargotunnel.com"
 		if zID, zErr := h.findOrCreateZoneID(ctx, token, accID, hostname); zErr == nil {
 			zoneID = zID
-			dnsPayload := map[string]any{
-				"type":    "CNAME",
-				"name":    hostname,
-				"content": cnameVal,
-				"proxied": true,
-				"ttl":     1,
+			upsertTargets := []string{hostname}
+			if isRoot {
+				upsertTargets = append(upsertTargets, "www."+hostname)
 			}
-			existingID := ""
-			if exRaw, eErr := cfDo(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?name="+hostname, token, nil); eErr == nil {
-				var recs []struct {
-					ID   string `json:"id"`
-					Type string `json:"type"`
+			for _, targetHost := range upsertTargets {
+				if h.upsertCloudflareCNAME(ctx, token, zoneID, targetHost, cnameVal) == nil {
+					dnsOK = true
+					steps = append(steps, "Proxied CNAME synced: "+targetHost+" → "+cnameVal)
 				}
-				if json.Unmarshal(exRaw, &recs) == nil {
-					for _, r := range recs {
-						if r.Type == "CNAME" || r.Type == "A" || r.Type == "AAAA" {
-							if existingID == "" {
-								existingID = r.ID
-							} else {
-								// Remove extra conflicting A/AAAA records so CNAME succeeds cleanly
-								_, _ = cfDo(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+r.ID, token, nil)
-							}
-						}
-					}
-				}
-			}
-			var dErr error
-			if existingID != "" {
-				_, dErr = cfDo(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+existingID, token, dnsPayload)
-			} else {
-				_, dErr = cfDo(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", token, dnsPayload)
-			}
-			if dErr == nil {
-				dnsOK = true
-				steps = append(steps, "Proxied CNAME synced: "+hostname+" → "+cnameVal)
 			}
 		}
 	}
@@ -776,4 +772,168 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func isPrivateIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+}
+
+func (h *HostingService) upsertCloudflareCNAME(ctx context.Context, token, zoneID, fqdn, target string) error {
+	dnsPayload := map[string]any{
+		"type":    "CNAME",
+		"name":    fqdn,
+		"content": target,
+		"proxied": true,
+		"ttl":     1,
+	}
+	existingID := ""
+	if exRaw, eErr := cfDo(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?name="+fqdn, token, nil); eErr == nil {
+		var recs []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(exRaw, &recs) == nil {
+			for _, r := range recs {
+				if r.Type == "CNAME" || r.Type == "A" || r.Type == "AAAA" {
+					if existingID == "" {
+						existingID = r.ID
+					} else {
+						_, _ = cfDo(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+r.ID, token, nil)
+					}
+				}
+			}
+		}
+	}
+	if existingID != "" {
+		_, err := cfDo(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+existingID, token, dnsPayload)
+		return err
+	}
+	_, err := cfDo(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", token, dnsPayload)
+	return err
+}
+
+// SyncTunnelIngress updates remote Cloudflare Tunnel ingress rules whenever a managed tunnel is edited.
+func (h *HostingService) SyncTunnelIngress(ctx context.Context, tunnelID, hostname, localTarget string) {
+	var cfTunnelID string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT cf_tunnel_id FROM tunnels WHERE id = ?`, tunnelID).Scan(&cfTunnelID); err != nil || cfTunnelID == "" {
+		return
+	}
+	token, accID, st, err := h.loadCloudflareToken(ctx)
+	if err != nil || !st.Connected || st.DemoMode || accID == "" {
+		return
+	}
+	hostname = strings.ToLower(strings.TrimSpace(hostname))
+	rules := []map[string]any{
+		{"hostname": hostname, "service": localTarget},
+	}
+	if hostname == rootDomainName(hostname) {
+		rules = append(rules, map[string]any{"hostname": "www." + hostname, "service": localTarget})
+	}
+	rules = append(rules, map[string]any{"service": "http_status:404"})
+	_, _ = cfDo(ctx, http.MethodPut, "/accounts/"+accID+"/cfd_tunnel/"+cfTunnelID+"/configurations", token, map[string]any{
+		"config": map[string]any{"ingress": rules},
+	})
+}
+
+// SetCloudflareLiveConnector toggles real cloudflared execution ON/OFF at runtime and restarts all running tunnels.
+func (h *HostingService) SetCloudflareLiveConnector(ctx context.Context, enabled, autoInstall bool) (*CloudflareStatus, error) {
+	if h.cfRunner == nil {
+		return nil, errors.New("cloudflared manager not initialized")
+	}
+	if enabled && autoInstall {
+		if _, ok := h.cfRunner.FindBinary(); !ok {
+			if _, err := h.cfRunner.DownloadBinary(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
+	v := 0
+	if enabled {
+		v = 1
+	}
+	_, _ = h.store.Writer.ExecContext(ctx, `
+		UPDATE cloudflare_config SET live_connector = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1
+	`, v)
+
+	h.cfRunner.StopAll()
+	h.cfRunner.SetLiveOverride(enabled)
+	h.restartRunningCloudflareTunnels(ctx)
+	return h.GetCloudflareStatus(ctx)
+}
+
+// InstallCloudflaredBinary downloads the official cloudflared binary strictly into TulparOS's isolated bin dir.
+func (h *HostingService) InstallCloudflaredBinary(ctx context.Context) (string, *CloudflareStatus, error) {
+	if h.cfRunner == nil {
+		return "", nil, errors.New("cloudflared manager not initialized")
+	}
+	path, err := h.cfRunner.DownloadBinary(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	h.restartRunningCloudflareTunnels(ctx)
+	st, _ := h.GetCloudflareStatus(ctx)
+	return path, st, nil
+}
+
+// RestoreCloudflareConnectors restores saved live_connector mode and starts running Cloudflare tunnels on boot.
+func (h *HostingService) RestoreCloudflareConnectors(ctx context.Context) {
+	if h.cfRunner == nil {
+		return
+	}
+	_, _, st, err := h.loadCloudflareToken(ctx)
+	if err == nil && st != nil && st.LiveConnector {
+		h.cfRunner.SetLiveOverride(true)
+	}
+	h.restartRunningCloudflareTunnels(ctx)
+}
+
+// StopAllConnectors terminates all child cloudflared processes cleanly on shutdown.
+func (h *HostingService) StopAllConnectors() {
+	if h.cfRunner != nil {
+		h.cfRunner.StopAll()
+	}
+}
+
+// GetTunnelLogs returns recent captured cloudflared stdout/stderr log lines for a tunnel.
+func (h *HostingService) GetTunnelLogs(tunnelID string) []string {
+	if h.cfRunner == nil {
+		return []string{}
+	}
+	return h.cfRunner.Logs(tunnelID)
+}
+
+func (h *HostingService) restartRunningCloudflareTunnels(ctx context.Context) {
+	if h.cfRunner == nil {
+		return
+	}
+	rows, err := h.store.Reader.QueryContext(ctx, `
+		SELECT id, token_enc FROM tunnels WHERE provider = 'cloudflare' AND status = 'running' AND token_enc != ''
+	`)
+	if err != nil {
+		return
+	}
+	type pair struct{ id, enc string }
+	var list []pair
+	for rows.Next() {
+		var p pair
+		if rows.Scan(&p.id, &p.enc) == nil {
+			list = append(list, p)
+		}
+	}
+	_ = rows.Close()
+
+	for _, p := range list {
+		plain := p.enc
+		if h.vault != nil {
+			if dec, dErr := h.vault.Decrypt(p.enc); dErr == nil {
+				plain = dec
+			}
+		}
+		connStatus := h.cfRunner.Start(p.id, plain)
+		_, _ = h.store.Writer.ExecContext(ctx, `UPDATE tunnels SET connector_status = ? WHERE id = ?`, connStatus, p.id)
+	}
 }

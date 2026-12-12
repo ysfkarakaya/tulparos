@@ -126,10 +126,23 @@ func TestCloudflareIntegrationRealAPIAndOneClickTunnel(t *testing.T) {
 		t.Fatalf("expected yusufkarakaya.com.tr, got %s", got)
 	}
 
-	// 5c. Auto-Tunnel preference toggle
+	// 5c. Auto-Tunnel preference toggle & Private IP filter
 	stPrefs, err := svc.UpdateCloudflarePrefs(ctx, true, true, true)
 	if err != nil || !stPrefs.AutoTunnel {
 		t.Fatalf("auto_tunnel pref update failed: %v %+v", err, stPrefs)
+	}
+	if !isPrivateIP("192.168.1.104") || !isPrivateIP("10.0.0.5") || !isPrivateIP("127.0.0.1") || isPrivateIP("198.51.100.10") {
+		t.Fatalf("isPrivateIP classification mismatch")
+	}
+
+	// 5d. Live connector toggle off/on without auto-install
+	stLive, err := svc.SetCloudflareLiveConnector(ctx, true, false)
+	if err != nil || !stLive.LiveConnector || stLive.Connector.Mode != "live" {
+		t.Fatalf("live connector toggle failed: %v %+v", err, stLive)
+	}
+	stSim, err := svc.SetCloudflareLiveConnector(ctx, false, false)
+	if err != nil || stSim.LiveConnector || stSim.Connector.Mode != "sandbox" {
+		t.Fatalf("sandbox connector revert failed: %v %+v", err, stSim)
 	}
 
 	// 6. Disconnect wipes token cleanly

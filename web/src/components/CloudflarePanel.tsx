@@ -6,10 +6,12 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
+  Download,
   ExternalLink,
   Globe,
   Loader2,
   Plus,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Unlink,
@@ -27,9 +29,12 @@ export interface CloudflareStatus {
   auto_dns_sync: boolean;
   default_proxied: boolean;
   auto_tunnel: boolean;
+  live_connector: boolean;
   verified_at: string;
   connector?: {
     mode: string;
+    global_sandbox: boolean;
+    live_override: boolean;
     binary_available: boolean;
     binary_path: string;
     active_count: number;
@@ -67,6 +72,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
   const [zones, setZones] = useState<CloudflareZone[]>([]);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connBusy, setConnBusy] = useState<'toggle' | 'install' | null>(null);
 
   // Add Zone Modal
   const [zoneModal, setZoneModal] = useState(false);
@@ -165,6 +171,39 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
     }
   };
 
+  const toggleLiveConnector = async (enable: boolean) => {
+    setConnBusy('toggle');
+    try {
+      const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/connector/mode', {
+        method: 'POST',
+        body: JSON.stringify({ live: enable, auto_install: enable }),
+      });
+      setStatus(res.cloudflare);
+      onToast(enable ? t('cf.liveSwitchedOn') : t('cf.liveSwitchedOff'));
+      onTunnelCreated();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
+  const installCloudflared = async () => {
+    setConnBusy('install');
+    try {
+      const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/connector/install', {
+        method: 'POST',
+      });
+      setStatus(res.cloudflare);
+      onToast(t('cf.binInstalledOk'));
+      onTunnelCreated();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setConnBusy(null);
+    }
+  };
+
   const handleAddZone = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -238,12 +277,21 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
                   {status.demo_mode ? ' (Demo)' : ''}
                 </span>
                 {status.connector && (
-                  <span className={`badge mono ${status.connector.binary_available ? 'badge-accent' : ''}`} style={{ fontSize: 10.5 }}>
-                    {status.connector.mode === 'sandbox'
-                      ? t('cf.connectorSandbox')
-                      : status.connector.binary_available
-                        ? t('cf.connectorLive')
-                        : t('cf.connectorMissing')}
+                  <span
+                    className={`badge mono ${
+                      status.connector.mode === 'live'
+                        ? status.connector.binary_available
+                          ? 'badge-ok'
+                          : 'badge-spark'
+                        : 'badge-accent'
+                    }`}
+                    style={{ fontSize: 10.5 }}
+                  >
+                    {status.connector.mode === 'live'
+                      ? status.connector.binary_available
+                        ? `${t('cf.connectorLive')} (${status.connector.active_count})`
+                        : t('cf.connectorMissing')
+                      : t('cf.connectorSandbox')}
                   </span>
                 )}
               </>
@@ -359,6 +407,62 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
         </div>
       ) : (
         <>
+          {/* Live vs Simulation cloudflared Connector Control Box */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 12,
+              padding: '12px 14px',
+              borderRadius: 9,
+              border: `1px solid ${status.live_connector ? 'rgba(16,185,129,0.4)' : 'var(--border-subtle)'}`,
+              background: status.live_connector ? 'var(--status-ok-soft)' : 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minWidth: 240 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Radio size={14} color={status.live_connector ? 'var(--status-ok)' : '#f59e0b'} />
+                <strong style={{ fontSize: 13 }}>{t('cf.liveBoxTitle')}</strong>
+                <span className={`badge mono ${status.live_connector ? 'badge-ok' : 'badge-spark'}`} style={{ fontSize: 10.5 }}>
+                  {status.live_connector ? t('cf.liveBadge') : t('cf.simBadge')}
+                </span>
+                {status.connector?.binary_available && (
+                  <span className="badge mono" style={{ fontSize: 10.5 }}>
+                    ✓ {t('cf.binReady')}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                {t('cf.liveBoxSub')}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {isAdmin && !status.connector?.binary_available && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={connBusy !== null}
+                  onClick={() => void installCloudflared()}
+                >
+                  {connBusy === 'install' ? <Loader2 size={12} className="t-spin" /> : <Download size={12} />}
+                  {connBusy === 'install' ? t('cf.installingBin') : t('cf.installBinBtn')}
+                </button>
+              )}
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {connBusy === 'toggle' && <Loader2 size={13} className="t-spin" color="var(--accent-primary)" />}
+                <span style={{ fontSize: 12.5, fontWeight: 500 }}>{t('cf.liveToggleLabel')}</span>
+                <ToggleSwitch
+                  checked={Boolean(status.live_connector)}
+                  disabled={!isAdmin || connBusy !== null}
+                  onChange={(v) => void toggleLiveConnector(v)}
+                  ariaLabel="Toggle Live cloudflared Connector"
+                />
+              </div>
+            </div>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
             <div
               style={{

@@ -164,3 +164,58 @@ func (s *Server) handleCloudflareSyncTunnels(w http.ResponseWriter, r *http.Requ
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.tunnels_synced", "account", r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
 }
+
+func (s *Server) handleCloudflareConnectorMode(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var req struct {
+		Live        bool `json:"live"`
+		AutoInstall bool `json:"auto_install"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	st, err := s.hostingSvc.SetCloudflareLiveConnector(r.Context(), req.Live, req.AutoInstall)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	modeStr := "sandbox"
+	if req.Live {
+		modeStr = "live"
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.connector_mode", modeStr, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"cloudflare": st})
+}
+
+func (s *Server) handleCloudflareConnectorInstall(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	binPath, st, err := s.hostingSvc.InstallCloudflaredBinary(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.connector_installed", binPath, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"binary_path": binPath, "cloudflare": st})
+}
+
+func (s *Server) handleGetTunnelLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	logs := s.hostingSvc.GetTunnelLogs(id)
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+}
+
+// Close stops all background managed connector child processes cleanly.
+func (s *Server) Close() {
+	if s.hostingSvc != nil {
+		s.hostingSvc.StopAllConnectors()
+	}
+}

@@ -453,6 +453,20 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           <button
                             type="button"
                             className="btn"
+                            title={t('cf.tunnelLogsBtn')}
+                            onClick={async () => {
+                              const res = await api<{ logs: string[] }>(`/api/v1/tunnels/${item.id}/logs`);
+                              setLogModal({
+                                title: `cloudflared Log — ${item.public_hostname}`,
+                                text: (res.logs || []).join('\n'),
+                              });
+                            }}
+                          >
+                            {t('cf.tunnelLogsBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
                             title={t('common.edit')}
                             onClick={() => setEditTun({ ...item, token: '' })}
                           >
