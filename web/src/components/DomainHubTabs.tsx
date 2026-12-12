@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Code2,
   Copy,
@@ -24,25 +26,16 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
+  Terminal,
   Trash2,
   Wand2,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem } from '../types';
-import { ConfirmModal, FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+import { ConfirmModal, FieldLabel, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
-export type DomainHubTabId =
-  | 'overview'
-  | 'web'
-  | 'dns'
-  | 'mail'
-  | 'databases'
-  | 'files'
-  | 'deploy'
-  | 'backups'
-  | 'ssh'
-  | 'plugins';
+export type DomainHubTabId = 'overview' | 'files' | 'dns' | 'apps' | 'services' | 'settings';
 
 interface DNSRecord {
   id: string;
@@ -148,6 +141,7 @@ interface CFStatus {
   account_name: string;
   auto_dns_sync: boolean;
   auto_tunnel: boolean;
+  live_connector?: boolean;
 }
 
 export interface DomainHubCounts {
@@ -164,6 +158,13 @@ export interface DomainHubCounts {
 interface Props {
   domain: DomainItem;
   tab: DomainHubTabId;
+  filesCount: number;
+  sshCount: number;
+  pluginSlotsCount: number;
+  renderFilesSlot: () => ReactNode;
+  renderSshSlot: () => ReactNode;
+  renderWebSlot: () => ReactNode;
+  renderPluginsSlot?: () => ReactNode;
   onChangeTab: (tab: DomainHubTabId) => void;
   onPatchDomain: (patch: Partial<DomainItem>) => Promise<void>;
   onToast: (msg: string) => void;
@@ -173,6 +174,13 @@ interface Props {
 export function DomainHubTabs({
   domain,
   tab,
+  filesCount,
+  sshCount,
+  pluginSlotsCount,
+  renderFilesSlot,
+  renderSshSlot,
+  renderWebSlot,
+  renderPluginsSlot,
   onChangeTab,
   onPatchDomain,
   onToast,
@@ -180,7 +188,15 @@ export function DomainHubTabs({
 }: Props) {
   const { t } = useTranslation();
 
-  // Live domain-scoped state
+  // Sub-tab pills per section (keeps each view super focused & calm)
+  const [filesSub, setFilesSub] = useState<'files' | 'sftp' | 'ssh'>('files');
+  const [dnsSub, setDnsSub] = useState<'tunnel' | 'records'>('tunnel');
+  const [appsSub, setAppsSub] = useState<'wp' | 'git'>('wp');
+  const [svcSub, setSvcSub] = useState<'mail' | 'db'>('mail');
+  const [setSub, setSetSub] = useState<'web' | 'backups' | 'plugins'>('web');
+  const [showClassicDNS, setShowClassicDNS] = useState(false);
+
+  // Domain-scoped live data
   const [serverIP, setServerIP] = useState('127.0.0.1');
   const [cfStatus, setCfStatus] = useState<CFStatus | null>(null);
   const [cfZones, setCfZones] = useState<CFZone[]>([]);
@@ -227,10 +243,11 @@ export function DomainHubTabs({
   const [gitRepo, setGitRepo] = useState('');
   const [gitBranch, setGitBranch] = useState('main');
   const [gitBuild, setGitBuild] = useState('');
-  const [gitLogModal, setGitLogModal] = useState<{ title: string; text: string } | null>(null);
+  const [logModal, setLogModal] = useState<{ title: string; text: string; reload?: () => Promise<void> } | null>(null);
 
   const [tunModal, setTunModal] = useState(false);
-  const [tunTarget, setTunTarget] = useState('http://127.0.0.1:80');
+  const [tunTarget, setTunTarget] = useState('http://127.0.0.1:8088');
+  const [editTun, setEditTun] = useState<TunnelItem | null>(null);
 
   const [sftpModal, setSftpModal] = useState(false);
   const [sftpUser, setSftpUser] = useState('');
@@ -249,7 +266,7 @@ export function DomainHubTabs({
   const loadAll = useCallback(async () => {
     try {
       const [
-        ovRes,
+        mRes,
         cfRes,
         dnsRes,
         mbRes,
@@ -272,7 +289,7 @@ export function DomainHubTabs({
         fetch('/api/v1/git-deploys').then((r) => (r.ok ? r.json() : null)),
       ]);
 
-      const ip = (ovRes as { local_ip?: string } | null)?.local_ip;
+      const ip = (mRes as { local_ip?: string } | null)?.local_ip;
       if (ip) setServerIP(ip);
 
       const cf = (cfRes as { cloudflare?: CFStatus } | null)?.cloudflare || null;
@@ -322,7 +339,7 @@ export function DomainHubTabs({
         git: domGit.length,
       });
     } catch {
-      // ignore transient poll errors
+      // ignore
     }
   }, [domain.id, domain.name, onCountsChange]);
 
@@ -330,7 +347,6 @@ export function DomainHubTabs({
     void loadAll();
   }, [loadAll]);
 
-  // Match the longest Cloudflare zone for this domain (supports .com.tr & subdomains)
   const matchedZone = useMemo(() => {
     const host = domain.name.toLowerCase();
     let best: CFZone | null = null;
@@ -390,7 +406,7 @@ export function DomainHubTabs({
       await loadAll();
     });
 
-  const publishOneClickTunnel = (target = 'http://127.0.0.1:80') =>
+  const publishOneClickTunnel = (target = 'http://127.0.0.1:8088') =>
     runAction('cf-tunnel', async () => {
       await api('/api/v1/cloudflare/tunnels/one-click', {
         method: 'POST',
@@ -405,757 +421,621 @@ export function DomainHubTabs({
       await loadAll();
     });
 
-  const addZoneToCF = () =>
-    runAction('cf-zone', async () => {
-      await api('/api/v1/cloudflare/zones', {
-        method: 'POST',
-        body: JSON.stringify({ domain: domain.name }),
-      });
-      onToast(t('cf.zoneAddedOk'));
-      await loadAll();
+  const openTunnelLogs = async (tu: TunnelItem) => {
+    const res = await api<{ logs: string[] }>(`/api/v1/tunnels/${tu.id}/logs`);
+    setLogModal({
+      title: `cloudflared — ${tu.public_hostname}`,
+      text: (res.logs || []).join('\n'),
+      reload: async () => {
+        const fresh = await api<{ logs: string[] }>(`/api/v1/tunnels/${tu.id}/logs`);
+        setLogModal((prev) => (prev ? { ...prev, text: (fresh.logs || []).join('\n') } : null));
+      },
     });
+  };
 
   const safeSlug = domain.name.replace(/[^a-z0-9]/gi, '_').toLowerCase().slice(0, 14) || 'site';
 
   return (
     <>
       {/* ================================================================= */}
-      {/* TAB: OVERVIEW — SMART SETUP CHECKLIST & DNS DIRECTION GUIDE        */}
+      {/* 1. OVERVIEW TAB — CALM, SCANNABLE COCKPIT                         */}
       {/* ================================================================= */}
       {tab === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Smart Next-Steps & DNS Guidance Card */}
+          {/* 4 Clean Clickable Summary Tiles */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+            <button
+              type="button"
+              className="card"
+              onClick={() => onChangeTab('dns')}
+              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>{t('hub.tabDns')}</span>
+                <Zap size={14} color={activeTunnel ? 'var(--status-ok)' : '#f59e0b'} />
+              </div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>
+                {activeTunnel
+                  ? activeTunnel.connector_status === 'connected'
+                    ? t('cf.stateLive')
+                    : t('cf.stateSim')
+                  : matchedZone
+                    ? `Cloudflare (${matchedZone.status})`
+                    : `${dnsRecords.length} DNS`}
+              </div>
+              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {activeTunnel ? activeTunnel.local_target : `${dnsRecords.length} kayıt · ${tunnels.length} tünel`}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="card"
+              onClick={() => { setSetSub('web'); onChangeTab('settings'); }}
+              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>{t('hub.subWebSsl')}</span>
+                <Lock size={14} color={domain.ssl_enabled ? 'var(--status-ok)' : 'var(--text-muted)'} />
+              </div>
+              <div className="mono" style={{ fontWeight: 600, fontSize: 14 }}>
+                {domain.runtime_type.toUpperCase()} {domain.runtime_version || ''}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                SSL {domain.ssl_enabled ? 'Aktif' : 'Kapalı'} · HTTPS {domain.force_https ? '301' : 'Opsiyonel'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="card"
+              onClick={() => onChangeTab('services')}
+              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>{t('hub.tabServices')}</span>
+                <Mail size={14} color="var(--accent-primary)" />
+              </div>
+              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
+                {mailboxes.length} Mail · {databases.length} DB
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                SPF/DKIM: {hasSPF && hasDKIM ? 'Hazır ✓' : 'Yapılandırılabilir'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="card"
+              onClick={() => onChangeTab('files')}
+              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>{t('hub.tabFilesSftp')}</span>
+                <FolderOpen size={14} color="var(--accent-primary)" />
+              </div>
+              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
+                {filesCount} Dosya · {backups.length} Yedek
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {sftpUsers.length} SFTP · {sshCount} SSH Key
+              </div>
+            </button>
+          </div>
+
+          {/* Smart, Calm Domain Setup & DNS Direction Card */}
           <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="section-head" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                  <Rocket size={16} color="var(--accent-primary)" />
-                  <span>{t('hub.guideTitle')}</span>
-                  {activeTunnel || (matchedZone?.status === 'active' && hasWebDNS) ? (
-                    <span className="badge badge-ok">{t('hub.readyBadge')}</span>
-                  ) : (
-                    <span className="badge badge-spark">{t('hub.actionBadge')}</span>
-                  )}
-                </h2>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {t('hub.guideSub', { domain: domain.name })}
-                </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Rocket size={15} color="var(--accent-primary)" />
+                <h3 className="section-title" style={{ margin: 0 }}>{t('hub.guideTitle')}</h3>
+                <span className={`badge ${activeTunnel || (matchedZone?.status === 'active' && hasWebDNS) ? 'badge-ok' : 'badge-spark'}`}>
+                  {activeTunnel || (matchedZone?.status === 'active' && hasWebDNS) ? t('hub.readyBadge') : t('hub.actionBadge')}
+                </span>
               </div>
-              <button type="button" className="btn" onClick={() => void loadAll()}>
-                <RefreshCw size={12} /> {t('topbar.refresh')}
-              </button>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {cfStatus?.connected && !activeTunnel && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={actionBusy !== null}
+                    onClick={() => void publishOneClickTunnel()}
+                  >
+                    {actionBusy === 'cf-tunnel' ? <Loader2 size={12} className="t-spin" /> : <Zap size={12} />}
+                    {actionBusy === 'cf-tunnel' ? t('common.cfWorking') : t('hub.publishViaTunnel')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowClassicDNS((v) => !v)}
+                >
+                  {showClassicDNS ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                  {showClassicDNS ? t('hub.hideDnsRecords') : t('hub.showDnsRecords')}
+                </button>
+              </div>
             </div>
 
-            {/* STEP 1: DNS & NAMESERVER DIRECTION */}
+            {/* 3-Step Visual Progress Chips */}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <span className={`badge ${activeTunnel || hasWebDNS ? 'badge-ok' : 'badge-spark'}`}>
+                1. DNS & Yayın {activeTunnel || hasWebDNS ? '✓' : ''}
+              </span>
+              <span className={`badge ${filesCount > 0 || wpSites.length > 0 ? 'badge-ok' : ''}`}>
+                2. İçerik / Uygulama {filesCount > 0 || wpSites.length > 0 ? '✓' : ''}
+              </span>
+              <span className={`badge ${domain.ssl_enabled ? 'badge-ok' : 'badge-spark'}`}>
+                3. SSL & HTTPS {domain.ssl_enabled ? '✓' : ''}
+              </span>
+            </div>
+
+            {/* Active Tunnel Crisp Strip */}
+            {activeTunnel ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(16,185,129,0.35)',
+                  background: 'var(--status-ok-soft)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
+                  <CheckCircle2 size={15} color="var(--status-ok)" />
+                  <span>{t('hub.tunnelActiveDesc')}</span>
+                  <a
+                    href={`https://${activeTunnel.public_hostname}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mono"
+                    style={{ fontWeight: 600, color: 'var(--accent-primary)', textDecoration: 'none' }}
+                  >
+                    https://{activeTunnel.public_hostname} ↗
+                  </a>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className="badge mono">{activeTunnel.local_target}</span>
+                  <button type="button" className="btn" onClick={() => void openTunnelLogs(activeTunnel)}>
+                    <Terminal size={12} /> {t('cf.tunnelLogsBtn')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                {cfStatus?.connected ? t('hub.dnsHintCF') : t('hub.dnsHintClassic')}
+              </div>
+            )}
+
+            {/* Collapsible DNS / NS Guide Table (Auto-expanded if no tunnel, collapsed if Tunnel is already active!) */}
+            {(showClassicDNS || !activeTunnel) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {matchedZone && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-canvas)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Cloud size={13} color="#f59e0b" />
+                      <strong>Cloudflare NS1/NS2 ({matchedZone.name}):</strong>
+                      <span className={`badge mono ${matchedZone.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>
+                        {matchedZone.status}
+                      </span>
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(matchedZone.name_servers || []).map((ns) => (
+                        <button key={ns} type="button" className="copy-chip mono" onClick={() => copy(ns, ns)}>
+                          <span>{ns}</span>
+                          {copiedKey === ns ? <Check size={10} /> : <Copy size={10} />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Type</th>
+                        <th>Host</th>
+                        <th>Value</th>
+                        <th>{t('hub.purposeCol')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><span className="badge badge-accent mono">A</span></td>
+                        <td className="mono">@</td>
+                        <td>
+                          <button type="button" className="copy-chip mono" onClick={() => copy('ip-a', serverIP)}>
+                            <span>{serverIP}</span>
+                            {copiedKey === 'ip-a' ? <Check size={10} /> : <Copy size={10} />}
+                          </button>
+                        </td>
+                        <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsRootPurpose')}</td>
+                      </tr>
+                      <tr>
+                        <td><span className="badge badge-accent mono">CNAME</span></td>
+                        <td className="mono">www</td>
+                        <td>
+                          <button type="button" className="copy-chip mono" onClick={() => copy('www', domain.name)}>
+                            <span>{domain.name}</span>
+                            {copiedKey === 'www' ? <Check size={10} /> : <Copy size={10} />}
+                          </button>
+                        </td>
+                        <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsWwwPurpose')}</td>
+                      </tr>
+                      <tr>
+                        <td><span className="badge mono">MX</span></td>
+                        <td className="mono">@ (10)</td>
+                        <td>
+                          <button type="button" className="copy-chip mono" onClick={() => copy('mx', `mail.${domain.name}`)}>
+                            <span>mail.{domain.name}</span>
+                            {copiedKey === 'mx' ? <Check size={10} /> : <Copy size={10} />}
+                          </button>
+                        </td>
+                        <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsMxPurpose')}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Action Bar */}
             <div
               style={{
                 display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-                padding: 14,
-                borderRadius: 9,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-canvas)',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                paddingTop: 10,
+                borderTop: '1px solid var(--border-subtle)',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
-                  <span className={`badge mono ${activeTunnel || hasWebDNS ? 'badge-ok' : 'badge-accent'}`}>1</span>
-                  <span>{t('hub.step1Title')}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {cfStatus?.connected && !activeTunnel && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={actionBusy !== null}
-                      onClick={() => void publishOneClickTunnel()}
-                    >
-                      {actionBusy === 'cf-tunnel' ? <Loader2 size={12} className="t-spin" /> : <Zap size={12} />}
-                      {actionBusy === 'cf-tunnel' ? t('common.cfWorking') : t('hub.publishViaTunnel')}
-                    </button>
-                  )}
-                  {cfStatus?.connected && !matchedZone && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={actionBusy !== null}
-                      onClick={() => void addZoneToCF()}
-                    >
-                      {actionBusy === 'cf-zone' ? <Loader2 size={12} className="t-spin" /> : <Cloud size={12} color="#f59e0b" />}
-                      {t('cf.addZone')}
-                    </button>
-                  )}
-                  {dnsRecords.length === 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={actionBusy !== null}
-                      onClick={() => void applyDNSTemplate()}
-                    >
-                      {actionBusy === 'dns-tpl' ? <Loader2 size={12} className="t-spin" /> : <Wand2 size={12} />}
-                      {t('modules.applyTemplate')}
-                    </button>
-                  )}
-                  {cfStatus?.connected && dnsRecords.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={actionBusy !== null}
-                      onClick={() => void pushCF()}
-                    >
-                      {actionBusy === 'cf-push' ? <Loader2 size={12} className="t-spin" /> : <Cloud size={12} color="#f59e0b" />}
-                      {t('cf.pushDns')}
-                    </button>
-                  )}
-                </div>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>{t('hub.quickActions')}</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn" onClick={() => { setFilesSub('files'); onChangeTab('files'); }}>
+                  <FolderOpen size={12} /> {t('hub.subFiles')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setWpTitle(domain.name);
+                    setWpEmail(`admin@${domain.name}`);
+                    setWpModal(true);
+                  }}
+                >
+                  <Globe size={12} /> {t('eco.installWp')}
+                </button>
+                <button type="button" className="btn" onClick={() => { setAppsSub('git'); onChangeTab('apps'); }}>
+                  <GitBranch size={12} /> {t('eco.tabGit')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={actionBusy !== null}
+                  onClick={() =>
+                    void runAction('bk-quick', async () => {
+                      await api('/api/v1/backups', {
+                        method: 'POST',
+                        body: JSON.stringify({ domain_id: domain.id, target: 'local', scope: 'full' }),
+                      });
+                      onToast(t('modules.backupCreated'));
+                      await loadAll();
+                    })
+                  }
+                >
+                  {actionBusy === 'bk-quick' ? <Loader2 size={12} className="t-spin" /> : <Archive size={12} />}
+                  {t('modules.createBackup')}
+                </button>
+                {!domain.ssl_enabled && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void onPatchDomain({ ssl_enabled: true, force_https: true })}
+                  >
+                    <ShieldCheck size={12} /> {t('hub.enableSSLBtn')}
+                  </button>
+                )}
               </div>
+            </div>
+          </section>
+        </div>
+      )}
 
-              {/* Scenario A: Cloudflare Tunnel Active */}
-              {activeTunnel ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(16,185,129,0.35)',
-                    background: 'var(--status-ok-soft)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
-                    <CheckCircle2 size={15} color="var(--status-ok)" />
-                    <span>{t('hub.tunnelActiveDesc')}</span>
-                    <a
-                      href={`https://${activeTunnel.public_hostname}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mono"
-                      style={{ color: 'var(--accent-primary)', fontWeight: 600, textDecoration: 'none' }}
-                    >
-                      https://{activeTunnel.public_hostname} ↗
-                    </a>
-                  </div>
-                  {activeTunnel.cf_tunnel_id && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-                      <span style={{ color: 'var(--text-muted)' }}>CNAME:</span>
-                      <button
-                        type="button"
-                        className="copy-chip mono"
-                        onClick={() => copy('cname', `${activeTunnel.cf_tunnel_id}.cfargotunnel.com`)}
-                      >
-                        <span>{activeTunnel.cf_tunnel_id}.cfargotunnel.com</span>
-                        {copiedKey === 'cname' ? <Check size={11} /> : <Copy size={11} />}
-                      </button>
-                      <span className="badge mono">{activeTunnel.connector_status || 'running'}</span>
-                    </div>
-                  )}
-                </div>
-              ) : null}
+      {/* ================================================================= */}
+      {/* 2. FILES & SFTP TAB (Sub-pills: File Manager | SFTP | SSH Keys)   */}
+      {/* ================================================================= */}
+      {tab === 'files' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div className="tabs">
+              <button type="button" className={`tab-btn ${filesSub === 'files' ? 'active' : ''}`} onClick={() => setFilesSub('files')}>
+                {t('hub.subFiles')} ({filesCount})
+              </button>
+              <button type="button" className={`tab-btn ${filesSub === 'sftp' ? 'active' : ''}`} onClick={() => setFilesSub('sftp')}>
+                {t('hub.subSftp')} ({sftpUsers.length})
+              </button>
+              <button type="button" className={`tab-btn ${filesSub === 'ssh' ? 'active' : ''}`} onClick={() => setFilesSub('ssh')}>
+                {t('hub.subSsh')} ({sshCount})
+              </button>
+            </div>
+            {filesSub === 'sftp' && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setSftpUser(`${safeSlug}_sftp`);
+                  setSftpPass('');
+                  setSftpReadOnly(false);
+                  setSftpModal(true);
+                }}
+              >
+                <Plus size={12} /> SFTP Hesabı Aç
+              </button>
+            )}
+          </div>
 
-              {/* Matched Cloudflare Zone Nameservers */}
-              {matchedZone && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    padding: '9px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--bg-surface)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
-                    <Cloud size={14} color="#f59e0b" />
-                    <span>
-                      <strong>{matchedZone.name}</strong> ({t('hub.cfZoneLabel')})
-                    </span>
-                    <span className={`badge mono ${matchedZone.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>
-                      {matchedZone.status}
-                    </span>
-                    {matchedZone.status !== 'active' && (
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        — {t('hub.setNameserversHint')}
-                      </span>
+          {filesSub === 'files' && renderFilesSlot()}
+          {filesSub === 'ssh' && renderSshSlot()}
+          {filesSub === 'sftp' && (
+            <section className="card">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Username</th>
+                      <th>Chroot Directory</th>
+                      <th>Mode</th>
+                      <th>Command</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sftpUsers.map((s) => (
+                      <tr key={s.id}>
+                        <td className="mono"><strong>{s.username}</strong></td>
+                        <td className="mono" style={{ color: 'var(--text-muted)' }}>{s.home_dir}</td>
+                        <td><span className="badge">{s.read_only ? 'Read-Only' : 'Read/Write'}</span></td>
+                        <td>
+                          <button type="button" className="copy-chip mono" onClick={() => copy(`sftp-${s.id}`, `sftp ${s.username}@${serverIP}`)}>
+                            <span>sftp {s.username}@{serverIP}</span>
+                            <Copy size={10} />
+                          </button>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
+                            onClick={() =>
+                              setConfirmDel({
+                                label: s.username,
+                                run: async () => {
+                                  await api(`/api/v1/sftp/${s.id}`, { method: 'DELETE' });
+                                  onToast(t('common.deletedOk'));
+                                  await loadAll();
+                                },
+                              })
+                            }
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {sftpUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                          Henüz Chroot SFTP hesabı oluşturulmamış.
+                        </td>
+                      </tr>
                     )}
-                  </div>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* 3. DNS & PUBLISHING TAB (Sub-pills: Tunnel & CF | DNS Records)    */}
+      {/* ================================================================= */}
+      {tab === 'dns' && (
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <div className="tabs">
+              <button type="button" className={`tab-btn ${dnsSub === 'tunnel' ? 'active' : ''}`} onClick={() => setDnsSub('tunnel')}>
+                {t('hub.subTunnels')} ({tunnels.length})
+              </button>
+              <button type="button" className={`tab-btn ${dnsSub === 'records' ? 'active' : ''}`} onClick={() => setDnsSub('records')}>
+                {t('hub.subDnsRecords')} ({dnsRecords.length})
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {dnsSub === 'tunnel' ? (
+                cfStatus?.connected && (
+                  <button type="button" className="btn btn-primary" onClick={() => { setTunTarget('http://127.0.0.1:8088'); setTunModal(true); }}>
+                    <Zap size={12} /> {t('cf.oneClickTunnel')}
+                  </button>
+                )
+              ) : (
+                <>
+                  <button type="button" className="btn btn-primary" onClick={() => { setDnsType('A'); setDnsName('@'); setDnsVal(serverIP); setDnsTTL(300); setDnsPrio(10); setDnsModal(true); }}>
+                    <Plus size={12} /> Kayıt Ekle
+                  </button>
+                  <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void applyDNSTemplate()}>
+                    <Wand2 size={12} /> Şablon
+                  </button>
+                  {cfStatus?.connected && (
+                    <>
+                      <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void pushCF()}>
+                        {actionBusy === 'cf-push' ? <Loader2 size={12} className="t-spin" color="#f59e0b" /> : <Cloud size={12} color="#f59e0b" />}
+                        {t('cf.pushDns')}
+                      </button>
+                      <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void pullCF()}>
+                        {actionBusy === 'cf-pull' ? <Loader2 size={12} className="t-spin" /> : <Cloud size={12} />}
+                        {t('cf.pullDns')}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      const res = await fetch(`/api/v1/domains/${domain.id}/dns/bind`);
+                      if (res.ok) setBindPreview(await res.text());
+                    }}
+                  >
+                    <Code2 size={12} /> BIND
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {dnsSub === 'tunnel' ? (
+            <>
+              {matchedZone && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '8px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)', fontSize: 12 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Cloud size={13} color="#f59e0b" />
+                    <strong>{matchedZone.name}</strong>
+                    <span className={`badge mono ${matchedZone.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>{matchedZone.status}</span>
+                  </span>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {(matchedZone.name_servers || []).map((ns) => (
                       <button key={ns} type="button" className="copy-chip mono" onClick={() => copy(ns, ns)}>
                         <span>{ns}</span>
-                        {copiedKey === ns ? <Check size={10} /> : <Copy size={10} />}
+                        <Copy size={10} />
                       </button>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* Registrar / Classic DNS Table (always visible if no active tunnel, so user knows EXACT records to add!) */}
-              {!activeTunnel && (
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8, lineHeight: 1.5 }}>
-                    {cfStatus?.connected ? t('hub.dnsHintCF') : t('hub.dnsHintClassic')}
-                  </div>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>Type</th>
-                          <th>Host / Name</th>
-                          <th>Value / Target</th>
-                          <th>{t('hub.purposeCol')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <td><span className="badge badge-accent mono">A</span></td>
-                          <td className="mono">@</td>
-                          <td>
-                            <button type="button" className="copy-chip mono" onClick={() => copy('ip-a', serverIP)}>
-                              <span>{serverIP}</span>
-                              {copiedKey === 'ip-a' ? <Check size={10} /> : <Copy size={10} />}
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Public HTTPS</th>
+                      <th>Local Target</th>
+                      <th>Durum</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tunnels.map((tu) => (
+                      <tr key={tu.id}>
+                        <td className="mono">
+                          <a href={`https://${tu.public_hostname}`} target="_blank" rel="noreferrer" style={{ fontWeight: 600, color: 'var(--accent-primary)', textDecoration: 'none' }}>
+                            https://{tu.public_hostname} <ExternalLink size={10} />
+                          </a>
+                        </td>
+                        <td className="mono" style={{ color: 'var(--text-secondary)' }}>{tu.local_target}</td>
+                        <td>
+                          <span className={`badge ${tu.connector_status === 'connected' ? 'badge-ok' : tu.status === 'running' ? 'badge-accent' : ''}`}>
+                            <span className={`dot ${tu.status === 'running' ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
+                            {tu.connector_status === 'connected'
+                              ? t('cf.stateLive')
+                              : tu.status === 'running'
+                                ? t('cf.stateSim')
+                                : t('cf.stateStopped')}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: 6 }}>
+                            <button type="button" className="btn" onClick={() => void openTunnelLogs(tu)}>
+                              <Terminal size={12} /> {t('cf.tunnelLogsBtn')}
                             </button>
-                          </td>
-                          <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsRootPurpose')}</td>
-                        </tr>
-                        <tr>
-                          <td><span className="badge badge-accent mono">CNAME</span></td>
-                          <td className="mono">www</td>
-                          <td>
-                            <button type="button" className="copy-chip mono" onClick={() => copy('www', domain.name)}>
-                              <span>{domain.name}</span>
-                              {copiedKey === 'www' ? <Check size={10} /> : <Copy size={10} />}
+                            <button type="button" className="btn" onClick={() => setEditTun(tu)} title={t('common.edit')}>
+                              <Pencil size={12} />
                             </button>
-                          </td>
-                          <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsWwwPurpose')}</td>
-                        </tr>
-                        <tr>
-                          <td><span className="badge mono">A</span></td>
-                          <td className="mono">mail</td>
-                          <td>
-                            <button type="button" className="copy-chip mono" onClick={() => copy('ip-mail', serverIP)}>
-                              <span>{serverIP}</span>
-                              {copiedKey === 'ip-mail' ? <Check size={10} /> : <Copy size={10} />}
+                            <button type="button" className="btn" onClick={() => void runAction(`tog-${tu.id}`, async () => { await api(`/api/v1/tunnels/${tu.id}/toggle`, { method: 'POST' }); await loadAll(); })}>
+                              <Power size={12} />
                             </button>
-                          </td>
-                          <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsMailHostPurpose')}</td>
-                        </tr>
-                        <tr>
-                          <td><span className="badge mono">MX</span></td>
-                          <td className="mono">@ (Priority: 10)</td>
-                          <td>
-                            <button type="button" className="copy-chip mono" onClick={() => copy('mx', `mail.${domain.name}`)}>
-                              <span>mail.{domain.name}</span>
-                              {copiedKey === 'mx' ? <Check size={10} /> : <Copy size={10} />}
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={() =>
+                                setConfirmDel({
+                                  label: tu.name,
+                                  run: async () => {
+                                    await api(`/api/v1/tunnels/${tu.id}`, { method: 'DELETE' });
+                                    onToast(t('common.deletedOk'));
+                                    await loadAll();
+                                  },
+                                })
+                              }
+                            >
+                              <Trash2 size={12} />
                             </button>
-                          </td>
-                          <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsMxPurpose')}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* STEP 2 & STEP 3 Side by Side */}
-            <div className="form-grid-2">
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                  padding: 14,
-                  borderRadius: 9,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-canvas)',
-                }}
-              >
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
-                  <span className="badge mono badge-accent">2</span>
-                  <span>{t('hub.step2Title')}</span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  {t('hub.step2Desc')}
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn" onClick={() => onChangeTab('files')}>
-                    <FolderOpen size={12} /> {t('domains.tabFiles')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setWpTitle(domain.name);
-                      setWpEmail(`admin@${domain.name}`);
-                      setWpModal(true);
-                    }}
-                  >
-                    <Globe size={12} /> {t('eco.installWp')}
-                  </button>
-                  <button type="button" className="btn" onClick={() => onChangeTab('deploy')}>
-                    <GitBranch size={12} /> {t('eco.tabGit')}
-                  </button>
-                </div>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {tunnels.length === 0 && (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                          Bu domain için aktif tünel yok.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                  padding: 14,
-                  borderRadius: 9,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-canvas)',
-                }}
-              >
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
-                  <span className={`badge mono ${domain.ssl_enabled ? 'badge-ok' : 'badge-spark'}`}>3</span>
-                  <span>{t('hub.step3Title')}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <span className={`badge ${domain.ssl_enabled ? 'badge-ok' : 'badge-spark'}`}>
-                    <Lock size={11} /> SSL: {domain.ssl_enabled ? 'Aktif' : 'Kapalı'}
-                  </span>
-                  <span className={`badge ${domain.force_https ? 'badge-ok' : ''}`}>
-                    HTTPS 301: {domain.force_https ? 'Aktif' : 'Kapalı'}
-                  </span>
-                  <span className={`badge ${hasSPF && hasDKIM ? 'badge-ok' : ''}`}>
-                    SPF/DKIM: {hasSPF && hasDKIM ? 'Hazır' : 'Eksik'}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {!domain.ssl_enabled && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void onPatchDomain({ ssl_enabled: true, force_https: true })}
-                    >
-                      <ShieldCheck size={12} /> {t('hub.enableSSLBtn')}
-                    </button>
-                  )}
-                  <button type="button" className="btn" onClick={() => onChangeTab('web')}>
-                    <Code2 size={12} /> {t('domains.tabWeb')}
-                  </button>
-                  <button type="button" className="btn" onClick={() => onChangeTab('backups')}>
-                    <Archive size={12} /> {t('hub.tabBackups')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 6 Clickable Domain Resource Summary KPI Cards */}
-          <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
-            {[
-              { tab: 'dns' as DomainHubTabId, icon: <Network size={15} />, label: t('hub.tabDns'), val: dnsRecords.length },
-              { tab: 'mail' as DomainHubTabId, icon: <Mail size={15} />, label: t('hub.tabMail'), val: mailboxes.length },
-              { tab: 'databases' as DomainHubTabId, icon: <Database size={15} />, label: t('hub.tabDb'), val: databases.length },
-              { tab: 'deploy' as DomainHubTabId, icon: <Zap size={15} />, label: t('hub.tabDeploy'), val: tunnels.length + wpSites.length + gitDeploys.length },
-              { tab: 'backups' as DomainHubTabId, icon: <Archive size={15} />, label: t('hub.tabBackups'), val: backups.length },
-              { tab: 'backups' as DomainHubTabId, icon: <HardDrive size={15} />, label: 'SFTP', val: sftpUsers.length },
-            ].map((item, i) => (
-              <button
-                key={i}
-                type="button"
-                className="card"
-                onClick={() => onChangeTab(item.tab)}
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '12px 14px',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{item.label}</div>
-                  <div className="mono tabular" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>{item.val}</div>
-                </div>
-                <div style={{ color: 'var(--accent-primary)' }}>{item.icon}</div>
-              </button>
-            ))}
-          </section>
-        </div>
-      )}
-
-      {/* ================================================================= */}
-      {/* TAB: DNS & CLOUDFLARE                                             */}
-      {/* ================================================================= */}
-      {tab === 'dns' && (
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <div>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Network size={15} color="var(--accent-primary)" />
-                <span>{t('modules.dnsTitle')} — {domain.name}</span>
-                <InfoTip text={t('tips.dnsTemplate')} />
-              </h3>
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary" onClick={() => { setDnsType('A'); setDnsName('@'); setDnsVal(serverIP); setDnsTTL(300); setDnsPrio(10); setDnsModal(true); }}>
-                <Plus size={12} /> Kayıt Ekle
-              </button>
-              <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void applyDNSTemplate()}>
-                {actionBusy === 'dns-tpl' ? <Loader2 size={12} className="t-spin" /> : <Wand2 size={12} />}
-                {t('modules.applyTemplate')}
-              </button>
-              {cfStatus?.connected && (
-                <>
-                  <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void pushCF()}>
-                    {actionBusy === 'cf-push' ? <Loader2 size={12} className="t-spin" color="#f59e0b" /> : <Cloud size={12} color="#f59e0b" />}
-                    {t('cf.pushDns')}
-                  </button>
-                  <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void pullCF()}>
-                    {actionBusy === 'cf-pull' ? <Loader2 size={12} className="t-spin" /> : <Cloud size={12} />}
-                    {t('cf.pullDns')}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => {
-                  const res = await fetch(`/api/v1/domains/${domain.id}/dns/bind`);
-                  if (res.ok) setBindPreview(await res.text());
-                }}
-              >
-                <Code2 size={12} /> BIND
-              </button>
-            </div>
-          </div>
-
-          {matchedZone && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '8px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)', fontSize: 12 }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Cloud size={13} color="#f59e0b" />
-                <strong>Cloudflare Zone:</strong> {matchedZone.name}
-                <span className={`badge mono ${matchedZone.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>{matchedZone.status}</span>
-              </span>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {(matchedZone.name_servers || []).map((ns) => (
-                  <button key={ns} type="button" className="copy-chip mono" onClick={() => copy(ns, ns)}>
-                    <span>{ns}</span>
-                    <Copy size={10} />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Type</th>
-                  <th>Name</th>
-                  <th>Value</th>
-                  <th>TTL</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {dnsRecords.map((r) => (
-                  <tr key={r.id}>
-                    <td><span className="badge badge-accent mono">{r.record_type}</span></td>
-                    <td className="mono">{r.name}</td>
-                    <td className="mono" style={{ maxWidth: 340, wordBreak: 'break-all' }}>{r.value}</td>
-                    <td className="mono tabular" style={{ color: 'var(--text-muted)' }}>{r.ttl}s</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <button type="button" className="btn" onClick={() => setEditDns(r)} title={t('common.edit')}>
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          onClick={() =>
-                            setConfirmDel({
-                              label: `${r.record_type} ${r.name}`,
-                              run: async () => {
-                                await api(`/api/v1/dns/${r.id}`, { method: 'DELETE' });
-                                onToast(t('common.deletedOk'));
-                                await loadAll();
-                              },
-                            })
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {dnsRecords.length === 0 && (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                      {t('hub.emptyDns')}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* ================================================================= */}
-      {/* TAB: MAIL & DELIVERABILITY                                        */}
-      {/* ================================================================= */}
-      {tab === 'mail' && (
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <div>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Mail size={15} color="var(--accent-primary)" />
-                <span>{t('modules.mailTitle')} — {domain.name}</span>
-                <InfoTip text={t('tips.mailHealth')} />
-              </h3>
-            </div>
-            <button type="button" className="btn btn-primary" onClick={() => { setMbLocal('info'); setMbPass(''); setMbQuota(1024); setMbForward(''); setMbModal(true); }}>
-              <Plus size={12} /> {t('modules.addMailbox')}
-            </button>
-          </div>
-
-          {/* Connection Details + SPF/DKIM/DMARC Health */}
-          <div className="form-grid-2">
-            <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-              <strong>IMAP / SMTP Ayarları</strong>
-              <div className="kv-row">
-                <span>Sunucu (IMAP/SMTP):</span>
-                <button type="button" className="copy-chip mono" onClick={() => copy('mailhost', `mail.${domain.name}`)}>
-                  <span>mail.{domain.name}</span>
-                  <Copy size={10} />
-                </button>
-              </div>
-              <div className="kv-row"><span>IMAP (SSL/TLS):</span><span className="mono">993</span></div>
-              <div className="kv-row"><span>SMTP (STARTTLS / SSL):</span><span className="mono">587 / 465</span></div>
-            </div>
-            <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-              <strong>Teslimat Sağlığı (Spam Koruması)</strong>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <span className={`badge mono ${hasSPF ? 'badge-ok' : 'badge-spark'}`}>SPF: {hasSPF ? 'OK' : 'Eksik'}</span>
-                <span className={`badge mono ${hasDKIM ? 'badge-ok' : 'badge-spark'}`}>DKIM: {hasDKIM ? 'OK' : 'Eksik'}</span>
-                <span className={`badge mono ${hasDMARC ? 'badge-ok' : 'badge-spark'}`}>DMARC: {hasDMARC ? 'OK' : 'Eksik'}</span>
-              </div>
-              {(!hasSPF || !hasDKIM || !hasDMARC) && (
-                <button type="button" className="btn" style={{ alignSelf: 'flex-start' }} disabled={actionBusy !== null} onClick={() => void applyDNSTemplate()}>
-                  <Wand2 size={12} /> {t('modules.applyTemplate')}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>E-Posta Adresi</th>
-                  <th>Kota</th>
-                  <th>Yönlendirme</th>
-                  <th>Saatlik Limit</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mailboxes.map((mb) => (
-                  <tr key={mb.id}>
-                    <td className="mono"><strong>{mb.address}</strong></td>
-                    <td className="mono tabular">{mb.used_mb} / {mb.quota_mb} MB</td>
-                    <td className="mono" style={{ color: 'var(--text-muted)' }}>{mb.forward_to || '—'}</td>
-                    <td className="mono tabular">{mb.hourly_limit}/sa</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-icon btn-danger-ghost"
-                        onClick={() =>
-                          setConfirmDel({
-                            label: mb.address,
-                            run: async () => {
-                              await api(`/api/v1/mailboxes/${mb.id}`, { method: 'DELETE' });
-                              onToast(t('common.deletedOk'));
-                              await loadAll();
-                            },
-                          })
-                        }
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {mailboxes.length === 0 && (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                      Henüz e-posta hesabı yok (örn. info@{domain.name}).
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* ================================================================= */}
-      {/* TAB: DATABASES                                                    */}
-      {/* ================================================================= */}
-      {tab === 'databases' && (
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Database size={15} color="var(--accent-primary)" />
-              <span>{t('modules.dbTitle')}</span>
-            </h3>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setDbEngine('mariadb');
-                setDbName(`${safeSlug}_db`);
-                setDbUser(`${safeSlug}_usr`);
-                setDbPass('');
-                setDbRemote(false);
-                setDbModal(true);
-              }}
-            >
-              <Plus size={12} /> {t('modules.addDb')}
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Engine</th>
-                  <th>Database</th>
-                  <th>User</th>
-                  <th>Host : Port</th>
-                  <th>Remote</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {databases.map((d) => (
-                  <tr key={d.id}>
-                    <td><span className="badge badge-accent mono">{d.engine}</span></td>
-                    <td className="mono"><strong>{d.db_name}</strong></td>
-                    <td className="mono">{d.db_user}</td>
-                    <td className="mono">{d.host}:{d.port}</td>
-                    <td><span className={`badge ${d.remote_access ? 'badge-spark' : 'badge-ok'}`}>{d.remote_access ? 'Remote' : 'Local'}</span></td>
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-icon btn-danger-ghost"
-                        onClick={() =>
-                          setConfirmDel({
-                            label: d.db_name,
-                            run: async () => {
-                              await api(`/api/v1/databases/${d.id}`, { method: 'DELETE' });
-                              onToast(t('common.deletedOk'));
-                              await loadAll();
-                            },
-                          })
-                        }
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {databases.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                      Henüz veritabanı oluşturulmamış.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* ================================================================= */}
-      {/* TAB: DEPLOY (TUNNELS + WORDPRESS TOOLKIT + GIT AUTO-DEPLOY)        */}
-      {/* ================================================================= */}
-      {tab === 'deploy' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Tunnels */}
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Zap size={15} color="#f59e0b" />
-                <span>Cloudflare Tunnel — {domain.name}</span>
-              </h3>
-              {cfStatus?.connected ? (
-                <button type="button" className="btn btn-primary" onClick={() => { setTunTarget('http://127.0.0.1:80'); setTunModal(true); }}>
-                  <Zap size={12} /> {t('cf.oneClickTunnel')}
-                </button>
-              ) : (
-                <span className="badge">{t('cf.disconnected')}</span>
-              )}
-            </div>
+            </>
+          ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
+                    <th>Type</th>
                     <th>Name</th>
-                    <th>Public HTTPS</th>
-                    <th>Local Target</th>
-                    <th>Status</th>
+                    <th>Value</th>
+                    <th>TTL</th>
                     <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {tunnels.map((tu) => (
-                    <tr key={tu.id}>
-                      <td><strong>{tu.name}</strong></td>
-                      <td className="mono">
-                        <a href={`https://${tu.public_hostname}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-primary)', textDecoration: 'none' }}>
-                          https://{tu.public_hostname} <ExternalLink size={10} />
-                        </a>
-                      </td>
-                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{tu.local_target}</td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                          <span className={`badge ${tu.status === 'running' ? 'badge-ok' : ''}`}>{tu.status}</span>
-                          {tu.connector_status && tu.connector_status !== 'idle' && (
-                            <span className="badge mono" style={{ fontSize: 10 }}>{tu.connector_status}</span>
-                          )}
-                        </div>
-                      </td>
+                  {dnsRecords.map((r) => (
+                    <tr key={r.id}>
+                      <td><span className="badge badge-accent mono">{r.record_type}</span></td>
+                      <td className="mono">{r.name}</td>
+                      <td className="mono" style={{ maxWidth: 340, wordBreak: 'break-all' }}>{r.value}</td>
+                      <td className="mono tabular" style={{ color: 'var(--text-muted)' }}>{r.ttl}s</td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={async () => {
-                              const res = await api<{ logs: string[] }>(`/api/v1/tunnels/${tu.id}/logs`);
-                              setGitLogModal({
-                                title: `cloudflared Log — ${tu.public_hostname}`,
-                                text: (res.logs || []).join('\n'),
-                              });
-                            }}
-                          >
-                            {t('cf.tunnelLogsBtn')}
-                          </button>
-                          <button type="button" className="btn" onClick={() => void runAction(`tog-${tu.id}`, async () => { await api(`/api/v1/tunnels/${tu.id}/toggle`, { method: 'POST' }); await loadAll(); })}>
-                            <Power size={12} />
+                          <button type="button" className="btn" onClick={() => setEditDns(r)} title={t('common.edit')}>
+                            <Pencil size={12} />
                           </button>
                           <button
                             type="button"
                             className="btn btn-icon btn-danger-ghost"
                             onClick={() =>
                               setConfirmDel({
-                                label: tu.name,
+                                label: `${r.record_type} ${r.name}`,
                                 run: async () => {
-                                  await api(`/api/v1/tunnels/${tu.id}`, { method: 'DELETE' });
+                                  await api(`/api/v1/dns/${r.id}`, { method: 'DELETE' });
                                   onToast(t('common.deletedOk'));
                                   await loadAll();
                                 },
@@ -1168,38 +1048,46 @@ export function DomainHubTabs({
                       </td>
                     </tr>
                   ))}
-                  {tunnels.length === 0 && (
+                  {dnsRecords.length === 0 && (
                     <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
-                        Bu domain için henüz aktif tünel yok.
+                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                        {t('hub.emptyDns')}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
-          </section>
+          )}
+        </section>
+      )}
 
-          {/* WordPress Toolkit */}
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Globe size={15} color="var(--accent-primary)" />
-                <span>WordPress Toolkit</span>
-                <InfoTip text={t('tips.wpToolkit')} />
-              </h3>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setWpTitle(domain.name);
-                  setWpEmail(`admin@${domain.name}`);
-                  setWpModal(true);
-                }}
-              >
-                <Plus size={12} /> {t('eco.installWp')}
+      {/* ================================================================= */}
+      {/* 4. APPS TAB (Sub-pills: WordPress Toolkit | Git Auto-Deploy)      */}
+      {/* ================================================================= */}
+      {tab === 'apps' && (
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <div className="tabs">
+              <button type="button" className={`tab-btn ${appsSub === 'wp' ? 'active' : ''}`} onClick={() => setAppsSub('wp')}>
+                WordPress ({wpSites.length})
+              </button>
+              <button type="button" className={`tab-btn ${appsSub === 'git' ? 'active' : ''}`} onClick={() => setAppsSub('git')}>
+                Git Auto-Deploy ({gitDeploys.length})
               </button>
             </div>
+            {appsSub === 'wp' ? (
+              <button type="button" className="btn btn-primary" onClick={() => { setWpTitle(domain.name); setWpEmail(`admin@${domain.name}`); setWpModal(true); }}>
+                <Plus size={12} /> {t('eco.installWp')}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={() => { setGitRepo(''); setGitBranch('main'); setGitBuild(''); setGitModal(true); }}>
+                <Plus size={12} /> {t('eco.newGit')}
+              </button>
+            )}
+          </div>
+
+          {appsSub === 'wp' ? (
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -1251,28 +1139,15 @@ export function DomainHubTabs({
                   ))}
                   {wpSites.length === 0 && (
                     <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
-                        Bu domainde WordPress kurulu değil. Tek tıkla kurup Staging klonlayabilirsin.
+                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                        Bu domainde WordPress kurulu değil — tek tıkla kurup Staging klonlayabilirsin.
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
-          </section>
-
-          {/* Git Auto-Deploy */}
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <GitBranch size={15} color="var(--accent-primary)" />
-                <span>Git Auto-Deploy</span>
-                <InfoTip text={t('tips.gitDeploy')} />
-              </h3>
-              <button type="button" className="btn btn-primary" onClick={() => { setGitRepo(''); setGitBranch('main'); setGitBuild(''); setGitModal(true); }}>
-                <Plus size={12} /> {t('eco.newGit')}
-              </button>
-            </div>
+          ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -1295,7 +1170,7 @@ export function DomainHubTabs({
                             <Play size={11} /> {t('eco.deployNow')}
                           </button>
                           {g.last_log && (
-                            <button type="button" className="btn" onClick={() => setGitLogModal({ title: g.repo_url, text: g.last_log })}>
+                            <button type="button" className="btn" onClick={() => setLogModal({ title: g.repo_url, text: g.last_log })}>
                               Log
                             </button>
                           )}
@@ -1321,7 +1196,7 @@ export function DomainHubTabs({
                   ))}
                   {gitDeploys.length === 0 && (
                     <tr>
-                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
                         Henüz bağlı Git deposu yok.
                       </td>
                     </tr>
@@ -1329,22 +1204,196 @@ export function DomainHubTabs({
                 </tbody>
               </table>
             </div>
-          </section>
-        </div>
+          )}
+        </section>
       )}
 
       {/* ================================================================= */}
-      {/* TAB: BACKUPS & SFTP                                               */}
+      {/* 5. SERVICES TAB (Sub-pills: Email | Databases)                    */}
       {/* ================================================================= */}
-      {tab === 'backups' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Archive size={15} color="var(--accent-primary)" />
-                <span>Restic Yedekleme — {domain.name}</span>
-                <InfoTip text={t('tips.resticBackup')} />
-              </h3>
+      {tab === 'services' && (
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <div className="tabs">
+              <button type="button" className={`tab-btn ${svcSub === 'mail' ? 'active' : ''}`} onClick={() => setSvcSub('mail')}>
+                {t('hub.tabMail')} ({mailboxes.length})
+              </button>
+              <button type="button" className={`tab-btn ${svcSub === 'db' ? 'active' : ''}`} onClick={() => setSvcSub('db')}>
+                {t('hub.tabDb')} ({databases.length})
+              </button>
+            </div>
+            {svcSub === 'mail' ? (
+              <button type="button" className="btn btn-primary" onClick={() => { setMbLocal('info'); setMbPass(''); setMbQuota(1024); setMbForward(''); setMbModal(true); }}>
+                <Plus size={12} /> {t('modules.addMailbox')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setDbEngine('mariadb');
+                  setDbName(`${safeSlug}_db`);
+                  setDbUser(`${safeSlug}_usr`);
+                  setDbPass('');
+                  setDbRemote(false);
+                  setDbModal(true);
+                }}
+              >
+                <Plus size={12} /> {t('modules.addDb')}
+              </button>
+            )}
+          </div>
+
+          {svcSub === 'mail' ? (
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-canvas)',
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button type="button" className="copy-chip mono" onClick={() => copy('mailhost', `mail.${domain.name}`)}>
+                    <span>mail.{domain.name}</span>
+                    <Copy size={10} />
+                  </button>
+                  <span className="mono" style={{ color: 'var(--text-muted)' }}>IMAP 993 · SMTP 587/465</span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className={`badge mono ${hasSPF ? 'badge-ok' : 'badge-spark'}`}>SPF</span>
+                  <span className={`badge mono ${hasDKIM ? 'badge-ok' : 'badge-spark'}`}>DKIM</span>
+                  <span className={`badge mono ${hasDMARC ? 'badge-ok' : 'badge-spark'}`}>DMARC</span>
+                </div>
+              </div>
+
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>E-Posta</th>
+                      <th>Kota</th>
+                      <th>Yönlendirme</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mailboxes.map((mb) => (
+                      <tr key={mb.id}>
+                        <td className="mono"><strong>{mb.address}</strong></td>
+                        <td className="mono tabular">{mb.used_mb} / {mb.quota_mb} MB</td>
+                        <td className="mono" style={{ color: 'var(--text-muted)' }}>{mb.forward_to || '—'}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
+                            onClick={() =>
+                              setConfirmDel({
+                                label: mb.address,
+                                run: async () => {
+                                  await api(`/api/v1/mailboxes/${mb.id}`, { method: 'DELETE' });
+                                  onToast(t('common.deletedOk'));
+                                  await loadAll();
+                                },
+                              })
+                            }
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {mailboxes.length === 0 && (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                          Henüz e-posta kutusu yok (örn. info@{domain.name}).
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Engine</th>
+                    <th>Database</th>
+                    <th>User</th>
+                    <th>Host : Port</th>
+                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {databases.map((d) => (
+                    <tr key={d.id}>
+                      <td><span className="badge badge-accent mono">{d.engine}</span></td>
+                      <td className="mono"><strong>{d.db_name}</strong></td>
+                      <td className="mono">{d.db_user}</td>
+                      <td className="mono">{d.host}:{d.port}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn btn-icon btn-danger-ghost"
+                          onClick={() =>
+                            setConfirmDel({
+                              label: d.db_name,
+                              run: async () => {
+                                await api(`/api/v1/databases/${d.id}`, { method: 'DELETE' });
+                                onToast(t('common.deletedOk'));
+                                await loadAll();
+                              },
+                            })
+                          }
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {databases.length === 0 && (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                        Henüz veritabanı oluşturulmamış.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ================================================================= */}
+      {/* 6. SETTINGS & BACKUPS TAB (Sub-pills: Web/SSL | Backups | Plugins)*/}
+      {/* ================================================================= */}
+      {tab === 'settings' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div className="tabs">
+              <button type="button" className={`tab-btn ${setSub === 'web' ? 'active' : ''}`} onClick={() => setSetSub('web')}>
+                {t('hub.subWebSsl')}
+              </button>
+              <button type="button" className={`tab-btn ${setSub === 'backups' ? 'active' : ''}`} onClick={() => setSetSub('backups')}>
+                {t('hub.subBackups')} ({backups.length})
+              </button>
+              {pluginSlotsCount > 0 && (
+                <button type="button" className={`tab-btn ${setSub === 'plugins' ? 'active' : ''}`} onClick={() => setSetSub('plugins')}>
+                  {t('nav.plugins')} ({pluginSlotsCount})
+                </button>
+              )}
+            </div>
+            {setSub === 'backups' && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1363,137 +1412,69 @@ export function DomainHubTabs({
                 {actionBusy === 'bk-create' ? <Loader2 size={12} className="t-spin" /> : <Plus size={12} />}
                 {t('modules.createBackup')}
               </button>
-            </div>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Snapshot</th>
-                    <th>Scope / Target</th>
-                    <th>Size</th>
-                    <th>Date</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {backups.map((b) => (
-                    <tr key={b.id}>
-                      <td className="mono"><strong>{b.snapshot_id}</strong></td>
-                      <td className="mono">{b.scope} · {b.target}</td>
-                      <td className="mono tabular">{b.size_mb.toFixed(1)} MB</td>
-                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{b.created_at}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          onClick={() =>
-                            setConfirmDel({
-                              label: b.snapshot_id,
-                              run: async () => {
-                                await api(`/api/v1/backups/${b.id}`, { method: 'DELETE' });
-                                onToast(t('common.deletedOk'));
-                                await loadAll();
-                              },
-                            })
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {backups.length === 0 && (
-                    <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
-                        Henüz yedek/snapshot alınmamış.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+            )}
+          </div>
 
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <HardDrive size={15} color="var(--accent-primary)" />
-                <span>Chroot SFTP Hesapları — {domain.name}</span>
-                <InfoTip text={t('tips.sftpChroot')} />
-              </h3>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setSftpUser(`${safeSlug}_sftp`);
-                  setSftpPass('');
-                  setSftpReadOnly(false);
-                  setSftpModal(true);
-                }}
-              >
-                <Plus size={12} /> SFTP Hesabı Aç
-              </button>
-            </div>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Username</th>
-                    <th>Chroot Directory</th>
-                    <th>Mode</th>
-                    <th>Command</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sftpUsers.map((s) => (
-                    <tr key={s.id}>
-                      <td className="mono"><strong>{s.username}</strong></td>
-                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{s.home_dir}</td>
-                      <td><span className="badge">{s.read_only ? 'Read-Only' : 'Read/Write'}</span></td>
-                      <td>
-                        <button type="button" className="copy-chip mono" onClick={() => copy(`sftp-${s.id}`, `sftp ${s.username}@${serverIP}`)}>
-                          <span>sftp {s.username}@{serverIP}</span>
-                          <Copy size={10} />
-                        </button>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          onClick={() =>
-                            setConfirmDel({
-                              label: s.username,
-                              run: async () => {
-                                await api(`/api/v1/sftp/${s.id}`, { method: 'DELETE' });
-                                onToast(t('common.deletedOk'));
-                                await loadAll();
-                              },
-                            })
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {sftpUsers.length === 0 && (
+          {setSub === 'web' && renderWebSlot()}
+          {setSub === 'plugins' && renderPluginsSlot?.()}
+          {setSub === 'backups' && (
+            <section className="card">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
                     <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
-                        Henüz Chroot SFTP hesabı yok.
-                      </td>
+                      <th>Snapshot</th>
+                      <th>Scope / Target</th>
+                      <th>Size</th>
+                      <th>Date</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody>
+                    {backups.map((b) => (
+                      <tr key={b.id}>
+                        <td className="mono"><strong>{b.snapshot_id}</strong></td>
+                        <td className="mono">{b.scope} · {b.target}</td>
+                        <td className="mono tabular">{b.size_mb.toFixed(1)} MB</td>
+                        <td className="mono" style={{ color: 'var(--text-muted)' }}>{b.created_at}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
+                            onClick={() =>
+                              setConfirmDel({
+                                label: b.snapshot_id,
+                                run: async () => {
+                                  await api(`/api/v1/backups/${b.id}`, { method: 'DELETE' });
+                                  onToast(t('common.deletedOk'));
+                                  await loadAll();
+                                },
+                              })
+                            }
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {backups.length === 0 && (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                          Henüz yedek/snapshot alınmamış.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
 
       {/* ==================== MODALS ==================== */}
 
-      {/* Add DNS Record Modal */}
+      {/* Add DNS Record */}
       <Modal
         open={dnsModal}
         onClose={() => setDnsModal(false)}
@@ -1525,15 +1506,10 @@ export function DomainHubTabs({
           <div className="form-grid-2">
             <div className="field">
               <FieldLabel label="Type" />
-              <Select
-                mono
-                value={dnsType}
-                onChange={setDnsType}
-                options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'].map((v) => ({ value: v, label: v }))}
-              />
+              <Select mono value={dnsType} onChange={setDnsType} options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'].map((v) => ({ value: v, label: v }))} />
             </div>
             <label className="field">
-              <FieldLabel label="Name (Host)" />
+              <FieldLabel label="Name" />
               <input className="input mono" placeholder="@ veya www" value={dnsName} onChange={(e) => setDnsName(e.target.value)} required />
             </label>
           </div>
@@ -1543,18 +1519,18 @@ export function DomainHubTabs({
           </label>
           <div className="form-grid-2">
             <label className="field">
-              <FieldLabel label="TTL (sn)" />
+              <FieldLabel label="TTL" />
               <input className="input mono" type="number" value={dnsTTL} onChange={(e) => setDnsTTL(Number(e.target.value))} />
             </label>
             <label className="field">
-              <FieldLabel label="Priority (MX/SRV)" />
+              <FieldLabel label="Priority" />
               <input className="input mono" type="number" value={dnsPrio} onChange={(e) => setDnsPrio(Number(e.target.value))} />
             </label>
           </div>
         </form>
       </Modal>
 
-      {/* Edit DNS Modal */}
+      {/* Edit DNS */}
       <Modal
         open={Boolean(editDns)}
         onClose={() => setEditDns(null)}
@@ -1584,12 +1560,7 @@ export function DomainHubTabs({
             <div className="form-grid-2">
               <div className="field">
                 <FieldLabel label="Type" />
-                <Select
-                  mono
-                  value={editDns.record_type}
-                  onChange={(v) => setEditDns({ ...editDns, record_type: v })}
-                  options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'].map((v) => ({ value: v, label: v }))}
-                />
+                <Select mono value={editDns.record_type} onChange={(v) => setEditDns({ ...editDns, record_type: v })} options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'].map((v) => ({ value: v, label: v }))} />
               </div>
               <label className="field">
                 <FieldLabel label="Name" />
@@ -1600,15 +1571,53 @@ export function DomainHubTabs({
               <FieldLabel label="Value" />
               <input className="input mono" value={editDns.value} onChange={(e) => setEditDns({ ...editDns, value: e.target.value })} required />
             </label>
+          </form>
+        )}
+      </Modal>
+
+      {/* Edit Tunnel */}
+      <Modal
+        open={Boolean(editTun)}
+        onClose={() => setEditTun(null)}
+        title={t('common.edit')}
+        icon={<Pencil size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setEditTun(null)}>{t('common.cancel')}</button>
+            <button type="submit" form="hub-edit-tun" className="btn btn-primary">{t('common.save')}</button>
+          </>
+        }
+      >
+        {editTun && (
+          <form
+            id="hub-edit-tun"
+            className="form-stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runAction('edit-tun', async () => {
+                await api(`/api/v1/tunnels/${editTun.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ name: editTun.name, public_hostname: editTun.public_hostname, local_target: editTun.local_target }),
+                });
+                setEditTun(null);
+                onToast(t('common.updatedOk'));
+                await loadAll();
+              });
+            }}
+          >
             <label className="field">
-              <FieldLabel label="TTL" />
-              <input className="input mono" type="number" value={editDns.ttl} onChange={(e) => setEditDns({ ...editDns, ttl: Number(e.target.value) })} />
+              <FieldLabel label="Public Hostname" />
+              <input className="input mono" value={editTun.public_hostname} onChange={(e) => setEditTun({ ...editTun, public_hostname: e.target.value })} required />
+            </label>
+            <label className="field">
+              <FieldLabel label="Local Target" />
+              <input className="input mono" value={editTun.local_target} onChange={(e) => setEditTun({ ...editTun, local_target: e.target.value })} required />
             </label>
           </form>
         )}
       </Modal>
 
-      {/* BIND Export Modal */}
+      {/* BIND Export */}
       <Modal
         open={bindPreview !== null}
         onClose={() => setBindPreview(null)}
@@ -1627,7 +1636,7 @@ export function DomainHubTabs({
         <pre className="log-box mono" style={{ margin: 0, maxHeight: 360 }}>{bindPreview}</pre>
       </Modal>
 
-      {/* Add Mailbox Modal */}
+      {/* Add Mailbox */}
       <Modal
         open={mbModal}
         onClose={() => setMbModal(false)}
@@ -1677,7 +1686,7 @@ export function DomainHubTabs({
         </form>
       </Modal>
 
-      {/* Add Database Modal */}
+      {/* Add Database */}
       <Modal
         open={dbModal}
         onClose={() => setDbModal(false)}
@@ -1707,14 +1716,14 @@ export function DomainHubTabs({
           }}
         >
           <div className="field">
-            <FieldLabel label="Veritabanı Motoru" />
+            <FieldLabel label="Motor" />
             <Select
               value={dbEngine}
               onChange={(v) => setDbEngine(v as 'mariadb' | 'postgresql' | 'valkey')}
               options={[
                 { value: 'mariadb', label: 'MariaDB / MySQL', description: 'WordPress, Laravel, PHP' },
                 { value: 'postgresql', label: 'PostgreSQL', description: 'Modern SQL / JSONB' },
-                { value: 'valkey', label: 'Valkey (Redis)', description: 'In-memory Cache / Queue' },
+                { value: 'valkey', label: 'Valkey (Redis)', description: 'Cache / Queue' },
               ]}
             />
           </div>
@@ -1724,7 +1733,7 @@ export function DomainHubTabs({
               <input className="input mono" value={dbName} onChange={(e) => setDbName(e.target.value)} required />
             </label>
             <label className="field">
-              <FieldLabel label="Kullanıcı Adı" />
+              <FieldLabel label="Kullanıcı" />
               <input className="input mono" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required />
             </label>
           </div>
@@ -1739,7 +1748,7 @@ export function DomainHubTabs({
         </form>
       </Modal>
 
-      {/* 1-Click Tunnel Modal */}
+      {/* 1-Click Tunnel */}
       <Modal
         open={tunModal}
         onClose={() => setTunModal(false)}
@@ -1765,18 +1774,17 @@ export function DomainHubTabs({
           }}
         >
           <label className="field">
-            <FieldLabel label="Local Target (Hedef Yerel Adres)" />
+            <FieldLabel label="Local Target" />
             <input className="input mono" value={tunTarget} onChange={(e) => setTunTarget(e.target.value)} required />
           </label>
         </form>
       </Modal>
 
-      {/* Install WordPress Modal */}
+      {/* Install WordPress */}
       <Modal
         open={wpModal}
         onClose={() => setWpModal(false)}
         title={`${t('eco.installWp')} — ${domain.name}`}
-        subtitle={t('tips.wpToolkit')}
         icon={<Globe size={16} />}
         footer={
           <>
@@ -1818,7 +1826,7 @@ export function DomainHubTabs({
         </form>
       </Modal>
 
-      {/* Connect Git Modal */}
+      {/* Connect Git */}
       <Modal
         open={gitModal}
         onClose={() => setGitModal(false)}
@@ -1848,7 +1856,7 @@ export function DomainHubTabs({
           }}
         >
           <label className="field">
-            <FieldLabel label="Git Repository URL" />
+            <FieldLabel label="Repository URL" />
             <input className="input mono" placeholder="https://github.com/org/repo.git" value={gitRepo} onChange={(e) => setGitRepo(e.target.value)} required />
           </label>
           <div className="form-grid-2">
@@ -1857,19 +1865,14 @@ export function DomainHubTabs({
               <input className="input mono" value={gitBranch} onChange={(e) => setGitBranch(e.target.value)} />
             </label>
             <label className="field">
-              <FieldLabel label="Build Command (opsiyonel)" />
+              <FieldLabel label="Build Command" />
               <input className="input mono" placeholder="npm run build" value={gitBuild} onChange={(e) => setGitBuild(e.target.value)} />
             </label>
           </div>
         </form>
       </Modal>
 
-      {/* Git Log Modal */}
-      <Modal open={Boolean(gitLogModal)} onClose={() => setGitLogModal(null)} size="lg" title={gitLogModal?.title || 'Deploy Log'}>
-        <pre className="log-box mono" style={{ margin: 0, maxHeight: 360 }}>{gitLogModal?.text}</pre>
-      </Modal>
-
-      {/* Add SFTP Modal */}
+      {/* Add SFTP */}
       <Modal
         open={sftpModal}
         onClose={() => setSftpModal(false)}
@@ -1907,10 +1910,33 @@ export function DomainHubTabs({
             <PasswordInput value={sftpPass} onChange={(e) => setSftpPass(e.target.value)} required />
           </label>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <FieldLabel label="Sadece Okuma (Read-Only)" />
+            <FieldLabel label="Read-Only" />
             <ToggleSwitch checked={sftpReadOnly} onChange={setSftpReadOnly} />
           </div>
         </form>
+      </Modal>
+
+      {/* Live Log Viewer */}
+      <Modal
+        open={Boolean(logModal)}
+        onClose={() => setLogModal(null)}
+        size="lg"
+        title={logModal?.title || 'Log'}
+        icon={<Terminal size={16} />}
+        footer={
+          <>
+            {logModal?.reload && (
+              <button type="button" className="btn" onClick={() => void logModal.reload?.()}>
+                <RefreshCw size={12} /> {t('topbar.refresh')}
+              </button>
+            )}
+            <button type="button" className="btn btn-primary" onClick={() => setLogModal(null)}>
+              {t('drawer.close')}
+            </button>
+          </>
+        }
+      >
+        <pre className="log-box mono" style={{ margin: 0, maxHeight: 360 }}>{logModal?.text}</pre>
       </Modal>
 
       <ConfirmModal

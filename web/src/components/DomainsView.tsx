@@ -17,6 +17,7 @@ import {
   Lock,
   Plus,
   Save,
+  Search,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -51,13 +52,32 @@ export function DomainsView({
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeVersion[]>([]);
   const [selected, setSelected] = useState<DomainItem | null>(null);
-  const VALID_HUB_TABS: DomainHubTabId[] = ['overview', 'web', 'dns', 'mail', 'databases', 'files', 'deploy', 'backups', 'ssh', 'plugins'];
-  const [hubTab, setHubTab] = useState<DomainHubTabId>(() => {
-    if (routeTab && VALID_HUB_TABS.includes(routeTab as DomainHubTabId)) {
-      return routeTab as DomainHubTabId;
+  const normalizeHubTab = (raw?: string): DomainHubTabId => {
+    switch (raw) {
+      case 'overview':
+      case 'files':
+      case 'dns':
+      case 'apps':
+      case 'services':
+      case 'settings':
+        return raw;
+      case 'ssh':
+        return 'files';
+      case 'deploy':
+        return 'apps';
+      case 'mail':
+      case 'databases':
+        return 'services';
+      case 'web':
+      case 'backups':
+      case 'plugins':
+        return 'settings';
+      default:
+        return 'overview';
     }
-    return 'overview';
-  });
+  };
+  const [hubTab, setHubTab] = useState<DomainHubTabId>(() => normalizeHubTab(routeTab));
+  const [domainQuery, setDomainQuery] = useState('');
   const [hubCounts, setHubCounts] = useState<DomainHubCounts>({
     dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0,
   });
@@ -167,11 +187,7 @@ export function DomainsView({
       const match = domains.find((d) => d.name.toLowerCase() === routeSub.toLowerCase() || d.id === routeSub) || null;
       setSelected(match);
     }
-    if (routeTab && VALID_HUB_TABS.includes(routeTab as DomainHubTabId)) {
-      setHubTab(routeTab as DomainHubTabId);
-    } else if (!routeTab) {
-      setHubTab('overview');
-    }
+    setHubTab(normalizeHubTab(routeTab));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeSub, routeTab, domains]);
 
@@ -383,52 +399,308 @@ export function DomainsView({
 
   const domainPluginSlots = uiSlots.filter((s) => s.slot === 'domain.tabs');
 
-  // --- DOMAIN HUB VIEW (design-system.md §6.2) ---
+  // --- MODERN DOMAIN HUB VIEW ---
   if (selected) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <section className="hero-strip">
-          <div className="hero-top">
-            <div className="hero-identity">
-              <button type="button" className="btn" onClick={closeDomain}>
-                <ArrowLeft size={13} />
-                {t('nav.domains')}
-              </button>
-              <span className={`dot ${selected.maintenance_mode ? 'dot-warn' : 'dot-ok dot-pulse'}`} />
-              <h1 className="hero-host mono">{selected.name}</h1>
-              <span className="badge badge-accent mono">{selected.runtime_type} {selected.runtime_version}</span>
-              {selected.ssl_enabled && (
-                <span className="badge badge-ok">
-                  <Lock size={11} /> SSL
-                </span>
+    const renderWebSlot = () => (
+      <section className="grid-hero">
+        <div className="card form-stack">
+          <h3 className="section-title">{t('domains.runtimeConfig')}</h3>
+          <div className="form-grid-2">
+            <div className="field">
+              <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
+              <Select
+                value={selected.runtime_type}
+                options={runtimeEngineOptions}
+                onChange={(val) => {
+                  const nextEng = val as DomainItem['runtime_type'];
+                  const inst = installedForEngine(nextEng);
+                  const def = inst.find((r) => r.is_default) || inst[0];
+                  void patchDomain({
+                    runtime_type: nextEng,
+                    runtime_version: def ? def.channel : selected.runtime_version,
+                  });
+                }}
+              />
+            </div>
+            <div className="field">
+              <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
+              <Select
+                mono
+                value={selected.runtime_version}
+                disabled={selected.runtime_type === 'static' || selected.runtime_type === 'proxy'}
+                options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
+                placeholder={t('domains.noInstalledVersions')}
+                onChange={(val) => void patchDomain({ runtime_version: val })}
+              />
+              {onOpenRuntimes && (
+                <button type="button" className="link-btn" onClick={onOpenRuntimes}>
+                  {t('domains.manageVersionsLink')}
+                </button>
               )}
             </div>
+          </div>
 
-            <div className="hero-meta-row">
+          {(selected.runtime_type === 'proxy' || selected.runtime_type === 'node' || selected.runtime_type === 'python') && (
+            <label className="field">
+              <FieldLabel label={t('domains.proxyTargetLabel')} tip={t('tips.proxyTarget')} />
+              <input
+                className="input mono"
+                defaultValue={selected.proxy_target || 'http://127.0.0.1:3000'}
+                onBlur={(e) => {
+                  const val = e.target.value.trim();
+                  if (val && val !== selected.proxy_target) {
+                    void patchDomain({ proxy_target: val });
+                  }
+                }}
+              />
+            </label>
+          )}
+
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+            <label className="check-box">
+              <input
+                type="checkbox"
+                checked={selected.ssl_enabled}
+                onChange={(e) => void patchDomain({ ssl_enabled: e.target.checked })}
+              />
+              <span>{t('domains.autoSSL')}</span>
+              <InfoTip text={t('tips.autoSSL')} />
+            </label>
+            <label className="check-box">
+              <input
+                type="checkbox"
+                checked={selected.force_https}
+                onChange={(e) => void patchDomain({ force_https: e.target.checked })}
+              />
+              <span>{t('domains.forceHTTPS')}</span>
+              <InfoTip text={t('tips.forceHTTPS')} />
+            </label>
+          </div>
+
+          {selected.runtime_type === 'php' && (
+            <div>
+              <div className="field" style={{ marginBottom: 6 }}>
+                <span>PHP Extensions (1-click toggle)</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {ALL_PHP_EXTS.map((ext) => {
+                  const on = selected.php_extensions.includes(ext);
+                  return (
+                    <button
+                      key={ext}
+                      type="button"
+                      className={`btn mono ${on ? 'btn-primary' : ''}`}
+                      style={{ padding: '3px 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const next = on
+                          ? selected.php_extensions.filter((x) => x !== ext)
+                          : [...selected.php_extensions, ext];
+                        void patchDomain({ php_extensions: next });
+                      }}
+                    >
+                      {ext}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="section-head">
+            <h3 className="section-title">
+              <Code2 size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              Caddyfile
+            </h3>
+            <span className="badge badge-ok mono">CaddyDriver</span>
+          </div>
+          <pre className="log-box mono" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+            {caddyfile}
+          </pre>
+        </div>
+      </section>
+    );
+
+    const renderFilesSlot = () => (
+      <section className="card">
+        <div className="section-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>/{curPath}</span>
+            <button type="button" className="copy-chip mono" onClick={() => copyVal('root', selected.document_root)}>
+              <span>{selected.document_root}</span>
+              {copied === 'root' ? <Check size={11} color="var(--status-ok)" /> : <Copy size={11} />}
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {curPath && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const parent = curPath.includes('/') ? curPath.slice(0, curPath.lastIndexOf('/')) : '';
+                  void loadFiles(selected.id, parent);
+                }}
+              >
+                ..
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => void createNewFile()}>
+              <FilePlus size={13} /> {t('domains.newFile')}
+            </button>
+            <button type="button" className="btn" onClick={() => void createNewFolder()}>
+              <FolderPlus size={13} /> {t('domains.newFolder')}
+            </button>
+          </div>
+        </div>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Size</th>
+                <th>Modified</th>
+                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {files.map((f) => (
+                <tr key={f.path}>
+                  <td>
+                    <button
+                      type="button"
+                      className="nav-item"
+                      style={{ padding: '2px 4px', color: 'var(--text-primary)' }}
+                      onClick={() => void openEditor(f)}
+                    >
+                      <span className="nav-item-left">
+                        {f.is_dir ? <Folder size={14} color="#f59e0b" /> : <FileText size={14} color="#38bdf8" />}
+                        <span className="mono">{f.name}</span>
+                      </span>
+                    </button>
+                  </td>
+                  <td className="mono tabular">{f.is_dir ? '—' : `${f.size} B`}</td>
+                  <td className="mono tabular">{f.mod_time.replace('T', ' ').replace('Z', '')}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <div style={{ display: 'inline-flex', gap: 5 }}>
+                      <button type="button" className="btn" onClick={() => void zipEntry(f)} title="Zip">
+                        <Archive size={12} />
+                      </button>
+                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteEntry(f)} title="Delete">
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+
+    const renderSshSlot = () => (
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="section-head" style={{ marginBottom: 0 }}>
+          <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>SSH &amp; Git Deploy Keys (ed25519)</span>
+            <InfoTip text={t('tips.deployKey')} />
+          </h3>
+          <button type="button" className="btn btn-primary" onClick={() => void generateDeployKey()}>
+            <KeyRound size={13} />
+            {t('domains.genDeployKey')}
+          </button>
+        </div>
+
+        {newDeployPrivate && (
+          <div className="secret-banner mono" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+              <strong>Private Deploy Key (shown once)</strong>
+              <button type="button" className="btn" onClick={() => copyVal('pk', newDeployPrivate)}>
+                <Copy size={12} /> {t('topbar.copy')}
+              </button>
+            </div>
+            <pre style={{ margin: '6px 0 0', fontSize: 11, whiteSpace: 'pre-wrap' }}>{newDeployPrivate}</pre>
+          </div>
+        )}
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Fingerprint</th>
+                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sshKeys.map((k) => (
+                <tr key={k.id}>
+                  <td><strong>{k.name}</strong></td>
+                  <td><span className="badge mono">{k.key_type}</span></td>
+                  <td className="mono" style={{ fontSize: 11.5 }}>{k.fingerprint}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteSSHKey(k.id)} title={t('common.delete')}>
+                      <Trash2 size={12} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {/* Compact Modern Identity & 6-Tab Bar */}
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" className="btn" style={{ padding: '5px 9px' }} onClick={closeDomain} title={t('nav.domains')}>
+                <ArrowLeft size={13} />
+              </button>
+              <span className={`dot ${selected.maintenance_mode ? 'dot-warn' : 'dot-ok dot-pulse'}`} />
+              <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700 }} className="mono">{selected.name}</h1>
               <a
                 href={`https://${selected.name}`}
                 target="_blank"
                 rel="noreferrer"
-                className="btn"
-                style={{ textDecoration: 'none' }}
+                className="badge badge-accent mono"
+                style={{ textDecoration: 'none', padding: '3px 9px' }}
               >
-                <ExternalLink size={12} />
                 <span>https://{selected.name}</span>
+                <ExternalLink size={10} />
               </a>
-              <button type="button" className="copy-chip mono" onClick={() => copyVal('root', selected.document_root)}>
-                <span>{selected.document_root}</span>
-                {copied === 'root' ? <Check size={12} color="var(--status-ok)" /> : <Copy size={12} />}
-              </button>
+              <span className="badge mono" style={{ fontSize: 11 }}>
+                {selected.runtime_type.toUpperCase()} {selected.runtime_version}
+              </span>
+              {selected.ssl_enabled && (
+                <span className="badge badge-ok" style={{ fontSize: 11 }}>
+                  <Lock size={10} /> SSL
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className={`btn ${selected.maintenance_mode ? 'btn-primary' : ''}`}
                 onClick={() => void patchDomain({ maintenance_mode: !selected.maintenance_mode })}
+                title={t('tips.maintenanceMode')}
               >
                 <Wrench size={12} />
-                {t('domains.maintenance')}
+                {selected.maintenance_mode ? t('hub.maintStatus') : t('hub.liveStatus')}
               </button>
-              <InfoTip text={t('tips.maintenanceMode')} />
-              <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => setConfirmDelDom(selected)} title={t('common.delete')}>
+              <button
+                type="button"
+                className="btn btn-icon btn-danger-ghost"
+                onClick={() => setConfirmDelDom(selected)}
+                title={t('common.delete')}
+              >
                 <Trash2 size={12} />
               </button>
             </div>
@@ -438,300 +710,39 @@ export function DomainsView({
             <button type="button" className={`tab-btn ${hubTab === 'overview' ? 'active' : ''}`} onClick={() => changeHubTab('overview')}>
               {t('hub.tabOverview')}
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
-              {t('domains.tabWeb')}
+            <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
+              {t('hub.tabFilesSftp')} ({files.length})
             </button>
             <button type="button" className={`tab-btn ${hubTab === 'dns' ? 'active' : ''}`} onClick={() => changeHubTab('dns')}>
               {t('hub.tabDns')} ({hubCounts.dns})
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'mail' ? 'active' : ''}`} onClick={() => changeHubTab('mail')}>
-              {t('hub.tabMail')} ({hubCounts.mail})
+            <button type="button" className={`tab-btn ${hubTab === 'apps' ? 'active' : ''}`} onClick={() => changeHubTab('apps')}>
+              {t('hub.tabApps')} ({hubCounts.wp + hubCounts.git})
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'databases' ? 'active' : ''}`} onClick={() => changeHubTab('databases')}>
-              {t('hub.tabDb')} ({hubCounts.databases})
+            <button type="button" className={`tab-btn ${hubTab === 'services' ? 'active' : ''}`} onClick={() => changeHubTab('services')}>
+              {t('hub.tabServices')} ({hubCounts.mail + hubCounts.databases})
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
-              {t('domains.tabFiles')} ({files.length})
+            <button type="button" className={`tab-btn ${hubTab === 'settings' ? 'active' : ''}`} onClick={() => changeHubTab('settings')}>
+              {t('hub.tabSettings')}
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'deploy' ? 'active' : ''}`} onClick={() => changeHubTab('deploy')}>
-              {t('hub.tabDeploy')} ({hubCounts.tunnels + hubCounts.wp + hubCounts.git})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'backups' ? 'active' : ''}`} onClick={() => changeHubTab('backups')}>
-              {t('hub.tabBackups')} ({hubCounts.backups + hubCounts.sftp})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'ssh' ? 'active' : ''}`} onClick={() => changeHubTab('ssh')}>
-              {t('domains.tabSSH')} ({sshKeys.length})
-            </button>
-            {domainPluginSlots.length > 0 && (
-              <button type="button" className={`tab-btn ${hubTab === 'plugins' ? 'active' : ''}`} onClick={() => changeHubTab('plugins')}>
-                {t('nav.plugins')} ({domainPluginSlots.length})
-              </button>
-            )}
           </div>
         </section>
 
         <DomainHubTabs
           domain={selected}
           tab={hubTab}
+          filesCount={files.length}
+          sshCount={sshKeys.length}
+          pluginSlotsCount={domainPluginSlots.length}
+          renderFilesSlot={renderFilesSlot}
+          renderSshSlot={renderSshSlot}
+          renderWebSlot={renderWebSlot}
+          renderPluginsSlot={() => <PluginSlotList slots={uiSlots} slotName="domain.tabs" />}
           onChangeTab={changeHubTab}
           onPatchDomain={patchDomain}
           onToast={onToast}
           onCountsChange={setHubCounts}
         />
-
-        {hubTab === 'web' && (
-          <section className="grid-hero">
-            <div className="card form-stack">
-              <h3 className="section-title">{t('domains.runtimeConfig')}</h3>
-              <div className="form-grid-2">
-                <div className="field">
-                  <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
-                  <Select
-                    value={selected.runtime_type}
-                    options={runtimeEngineOptions}
-                    onChange={(val) => {
-                      const nextEng = val as DomainItem['runtime_type'];
-                      const inst = installedForEngine(nextEng);
-                      const def = inst.find((r) => r.is_default) || inst[0];
-                      void patchDomain({
-                        runtime_type: nextEng,
-                        runtime_version: def ? def.channel : selected.runtime_version,
-                      });
-                    }}
-                  />
-                </div>
-                <div className="field">
-                  <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
-                  <Select
-                    mono
-                    value={selected.runtime_version}
-                    disabled={selected.runtime_type === 'static' || selected.runtime_type === 'proxy'}
-                    options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
-                    placeholder={t('domains.noInstalledVersions')}
-                    onChange={(val) => void patchDomain({ runtime_version: val })}
-                  />
-                  {onOpenRuntimes && (
-                    <button type="button" className="link-btn" onClick={onOpenRuntimes}>
-                      {t('domains.manageVersionsLink')}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {(selected.runtime_type === 'proxy' || selected.runtime_type === 'node' || selected.runtime_type === 'python') && (
-                <label className="field">
-                  <FieldLabel label={t('domains.proxyTargetLabel')} tip={t('tips.proxyTarget')} />
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      className="input mono"
-                      defaultValue={selected.proxy_target || 'http://127.0.0.1:3000'}
-                      onBlur={(e) => {
-                        const val = e.target.value.trim();
-                        if (val && val !== selected.proxy_target) {
-                          void patchDomain({ proxy_target: val });
-                        }
-                      }}
-                    />
-                  </div>
-                </label>
-              )}
-
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                <label className="check-box">
-                  <input
-                    type="checkbox"
-                    checked={selected.ssl_enabled}
-                    onChange={(e) => void patchDomain({ ssl_enabled: e.target.checked })}
-                  />
-                  <span>{t('domains.autoSSL')}</span>
-                  <InfoTip text={t('tips.autoSSL')} />
-                </label>
-                <label className="check-box">
-                  <input
-                    type="checkbox"
-                    checked={selected.force_https}
-                    onChange={(e) => void patchDomain({ force_https: e.target.checked })}
-                  />
-                  <span>{t('domains.forceHTTPS')}</span>
-                  <InfoTip text={t('tips.forceHTTPS')} />
-                </label>
-              </div>
-
-              {selected.runtime_type === 'php' && (
-                <div>
-                  <div className="field" style={{ marginBottom: 6 }}>
-                    <span>PHP Extensions (1-click toggle)</span>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {ALL_PHP_EXTS.map((ext) => {
-                      const on = selected.php_extensions.includes(ext);
-                      return (
-                        <button
-                          key={ext}
-                          type="button"
-                          className={`btn mono ${on ? 'btn-primary' : ''}`}
-                          style={{ padding: '3px 9px', fontSize: 11.5 }}
-                          onClick={() => {
-                            const next = on
-                              ? selected.php_extensions.filter((x) => x !== ext)
-                              : [...selected.php_extensions, ext];
-                            void patchDomain({ php_extensions: next });
-                          }}
-                        >
-                          {ext}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="card">
-              <div className="section-head">
-                <h3 className="section-title">
-                  <Code2 size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                  Caddyfile (Hook-Filtered Live Preview)
-                </h3>
-                <span className="badge badge-ok mono">CaddyDriver</span>
-              </div>
-              <pre className="log-box mono" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-                {caddyfile}
-              </pre>
-            </div>
-          </section>
-        )}
-
-        {hubTab === 'files' && (
-          <section className="card">
-            <div className="section-head">
-              <div className="mono" style={{ fontSize: 12.5 }}>
-                /{curPath}
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {curPath && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      const parent = curPath.includes('/') ? curPath.slice(0, curPath.lastIndexOf('/')) : '';
-                      void loadFiles(selected.id, parent);
-                    }}
-                  >
-                    ..
-                  </button>
-                )}
-                <button type="button" className="btn" onClick={() => void createNewFile()}>
-                  <FilePlus size={13} /> {t('domains.newFile')}
-                </button>
-                <button type="button" className="btn" onClick={() => void createNewFolder()}>
-                  <FolderPlus size={13} /> {t('domains.newFolder')}
-                </button>
-              </div>
-            </div>
-
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Size</th>
-                    <th>Modified</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {files.map((f) => (
-                    <tr key={f.path}>
-                      <td>
-                        <button
-                          type="button"
-                          className="nav-item"
-                          style={{ padding: '2px 4px', color: 'var(--text-primary)' }}
-                          onClick={() => void openEditor(f)}
-                        >
-                          <span className="nav-item-left">
-                            {f.is_dir ? <Folder size={14} color="#f59e0b" /> : <FileText size={14} color="#38bdf8" />}
-                            <span className="mono">{f.name}</span>
-                          </span>
-                        </button>
-                      </td>
-                      <td className="mono tabular">{f.is_dir ? '—' : `${f.size} B`}</td>
-                      <td className="mono tabular">{f.mod_time.replace('T', ' ').replace('Z', '')}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 5 }}>
-                          <button type="button" className="btn" onClick={() => void zipEntry(f)} title="Zip">
-                            <Archive size={12} />
-                          </button>
-                          <button type="button" className="btn" onClick={() => void deleteEntry(f)} title="Delete">
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {hubTab === 'ssh' && (
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span>SSH & Git Deploy Keys (ed25519)</span>
-                <InfoTip text={t('tips.deployKey')} />
-              </h3>
-              <button type="button" className="btn btn-primary" onClick={() => void generateDeployKey()}>
-                <KeyRound size={13} />
-                {t('domains.genDeployKey')}
-              </button>
-            </div>
-
-            {newDeployPrivate && (
-              <div className="secret-banner mono" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-                  <strong>Private Deploy Key (shown once)</strong>
-                  <button type="button" className="btn" onClick={() => copyVal('priv', newDeployPrivate)}>
-                    <Copy size={12} /> {t('topbar.copy')}
-                  </button>
-                </div>
-                <pre style={{ margin: 0, fontSize: 11, maxHeight: 140, overflow: 'auto', width: '100%' }}>{newDeployPrivate}</pre>
-              </div>
-            )}
-
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Fingerprint</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sshKeys.map((k) => (
-                    <tr key={k.id}>
-                      <td><strong>{k.name}</strong></td>
-                      <td><span className="badge mono">{k.key_type}</span></td>
-                      <td className="mono" style={{ fontSize: 11.5 }}>{k.fingerprint}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteSSHKey(k.id)} title={t('common.delete')}>
-                          <Trash2 size={12} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {hubTab === 'plugins' && <PluginSlotList slots={uiSlots} slotName="domain.tabs" />}
-
         {/* Code Editor Modal */}
         <Modal
           open={Boolean(editingFile)}
@@ -773,75 +784,107 @@ export function DomainsView({
   }
 
   // --- DOMAINS LIST VIEW ---
+  const filteredDomains = domains.filter((d) =>
+    !domainQuery.trim() || d.name.toLowerCase().includes(domainQuery.trim().toLowerCase()),
+  );
+
   return (
-    <section className="card">
-      <div className="section-head">
-        <div>
-          <h2 className="section-title">{t('domains.title')}</h2>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('domains.subtitle')}</div>
-        </div>
-        <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
-          <Plus size={14} />
-          {t('domains.newDomain')}
-        </button>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <SiteRouterControl isAdmin={true} onToast={onToast} />
 
-      <div style={{ marginBottom: 14 }}>
-        <SiteRouterControl isAdmin={true} onToast={onToast} />
-      </div>
-
-      {domains.length === 0 ? (
-        <div className="card" style={{ background: 'var(--bg-elevated)', textAlign: 'center', padding: 28 }}>
-          <Globe size={22} color="var(--text-muted)" />
-          <div style={{ marginTop: 8, fontWeight: 500 }}>{t('domains.empty')}</div>
-          <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>
-            <Plus size={14} /> {t('domains.newDomain')}
-          </button>
+      <section className="card">
+        <div className="section-head">
+          <div>
+            <h2 className="section-title">{t('domains.title')}</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('domains.subtitle')}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {domains.length > 0 && (
+              <div className="t-input-wrap has-prefix" style={{ width: 200 }}>
+                <span className="t-input-prefix"><Search size={13} /></span>
+                <input
+                  className="input input-sm"
+                  placeholder={t('hub.searchDomains')}
+                  value={domainQuery}
+                  onChange={(e) => setDomainQuery(e.target.value)}
+                />
+              </div>
+            )}
+            <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+              <Plus size={14} />
+              {t('domains.newDomain')}
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Domain</th>
-                <th>Runtime</th>
-                <th>SSL</th>
-                <th>Document Root</th>
-                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {domains.map((d) => (
-                <tr key={d.id} style={{ cursor: 'pointer' }} onClick={() => openDomain(d)}>
-                  <td><strong className="mono">{d.name}</strong></td>
-                  <td><span className="badge badge-accent mono">{d.runtime_type} {d.runtime_version}</span></td>
-                  <td>
-                    <span className={`badge ${d.ssl_enabled ? 'badge-ok' : ''}`}>
-                      {d.ssl_enabled ? 'HTTPS' : 'HTTP'}
-                    </span>
-                  </td>
-                  <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{d.document_root}</td>
-                  <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
-                    <div style={{ display: 'inline-flex', gap: 5 }}>
-                      <button type="button" className="btn" onClick={() => openDomain(d)}>
-                        {t('domains.openHub')}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-icon btn-danger-ghost"
-                        title={t('common.delete')}
-                        onClick={() => setConfirmDelDom(d)}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </td>
+
+        {domains.length === 0 ? (
+          <div className="card" style={{ background: 'var(--bg-elevated)', textAlign: 'center', padding: 28 }}>
+            <Globe size={22} color="var(--text-muted)" />
+            <div style={{ marginTop: 8, fontWeight: 500 }}>{t('domains.empty')}</div>
+            <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>
+              <Plus size={14} /> {t('domains.newDomain')}
+            </button>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Domain</th>
+                  <th>Runtime</th>
+                  <th>SSL / Durum</th>
+                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {filteredDomains.map((d) => (
+                  <tr key={d.id} style={{ cursor: 'pointer' }} onClick={() => openDomain(d)}>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <strong className="mono">{d.name}</strong>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.document_root}</span>
+                      </div>
+                    </td>
+                    <td><span className="badge badge-accent mono">{d.runtime_type.toUpperCase()} {d.runtime_version}</span></td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`badge ${d.ssl_enabled ? 'badge-ok' : ''}`}>
+                          {d.ssl_enabled ? 'HTTPS' : 'HTTP'}
+                        </span>
+                        {d.maintenance_mode && <span className="badge badge-spark">{t('hub.maintStatus')}</span>}
+                      </div>
+                    </td>
+                    <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                      <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <a
+                          href={`https://${d.name}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn"
+                          style={{ textDecoration: 'none' }}
+                          title={`https://${d.name}`}
+                        >
+                          <ExternalLink size={12} />
+                        </a>
+                        <button type="button" className="btn btn-primary" onClick={() => openDomain(d)}>
+                          {t('domains.openHub')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon btn-danger-ghost"
+                          title={t('common.delete')}
+                          onClick={() => setConfirmDelDom(d)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
       <Modal
         open={createOpen}
@@ -974,6 +1017,7 @@ export function DomainsView({
         onCancel={() => setConfirmDelDom(null)}
         onConfirm={() => confirmDelDom && void deleteDomain(confirmDelDom)}
       />
-    </section>
+      </section>
+    </div>
   );
 }
