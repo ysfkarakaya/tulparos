@@ -1,0 +1,134 @@
+{
+  "brand": {
+    "subtitle": "Hosting Kontrol Katmanı"
+  },
+  "sandbox": {
+    "banner": "SANDBOX MODU AKTİF — Ana makine servislerine, portlarına veya firewall kurallarına dokunulmaz.",
+    "zeroTelemetry": "Sıfır Telemetri"
+  },
+  "nav": {
+    "general": "GENEL",
+    "overview": "Kontrol Merkezi",
+    "domains": "Domainler",
+    "resources": "KAYNAKLAR",
+    "files": "Dosya Yöneticisi",
+    "databases": "Veritabanları",
+    "mail": "E-Posta",
+    "dns": "DNS Bölgeleri",
+    "backups": "Yedekler",
+    "admin": "YÖNETİM",
+    "customers": "Bayi & Müşteriler",
+    "services": "Servisler",
+    "firewall": "Güvenlik Duvarı",
+    "plugins": "Eklentiler",
+    "soon": "Faz 2–4"
+  },
+  "topbar": {
+    "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
+    "refresh": "Yenile",
+    "quickCreate": "Hızlı Oluştur",
+    "terminal": "Konsol",
+    "createDomain": "Yeni Domain & SSL",
+    "createCustomer": "Yeni Müşteri / Bayi",
+    "createDb": "Yeni Veritabanı",
+    "createMail": "Yeni E-Posta Kutusu",
+    "copied": "Kopyalandı"
+  },
+  "hero": {
+    "uptime": "Çalışma Süresi",
+    "ipAddress": "Sunucu IP",
+    "platform": "Platform",
+    "servicesOnline": "Servis Aktif",
+    "liveStream": "Canlı 2sn Akış"
+  },
+  "kpi": {
+    "cpu": "İşlemci (CPU)",
+    "memory": "Sistem Belleği (RAM)",
+    "disk": "Disk Kapasitesi",
+    "network": "Ağ Trafiği (RX / TX)",
+    "panelRam": "Panel Bellek",
+    "cores": "çekirdek",
+    "goroutines": "goroutine",
+    "rx": "Gelen",
+    "tx": "Giden"
+  },
+  "chart": {
+    "title": "Canlı Sistem Telemetrisi",
+    "tabCompute": "CPU & Bellek",
+    "tabNetwork": "Ağ Trafiği",
+    "tabDisk": "Disk & Panel",
+    "cpuSeries": "CPU Kullanımı",
+    "memSeries": "RAM Kullanımı",
+    "rxSeries": "İndirme (RX)",
+    "txSeries": "Yükleme (TX)",
+    "diskSeries": "Disk Doluluk",
+    "panelSeries": "TulparOS RAM",
+    "current": "Anlık",
+    "average": "Ortalama",
+    "peak": "Zirve"
+  },
+  "security": {
+    "title": "Güvenlik & Hazırlık Skoru",
+    "scoreLabel": "/ 100 Puan",
+    "vault": "Secrets Vault (AES-256-GCM)",
+    "sqlite": "SQLite WAL + 1W/4R Havuz",
+    "firewall": "Güvenlik Duvarı Kuralları",
+    "telemetry": "Sıfır Telemetri Politikası",
+    "totp": "Admin 2FA (TOTP)"
+  },
+  "hosting": {
+    "title": "Barındırma Özeti",
+    "domains": "Domain",
+    "ssl": "Aktif SSL",
+    "accounts": "Müşteri / Bayi",
+    "mailboxes": "Mail Kutusu",
+    "databases": "Veritabanı",
+    "plugins": "Aktif Eklenti"
+  },
+  "services": {
+    "title": "Yönetilen Servisler (OSAdapter)",
+    "filterAll": "Tümü",
+    "filterRunning": "Çalışan",
+    "filterStopped": "Durdurulan",
+    "name": "Servis",
+    "category": "Katman",
+    "port": "Port",
+    "status": "Durum",
+    "actions": "Aksiyonlar",
+    "running": "Çalışıyor",
+    "stopped": "Durduruldu",
+    "start": "Başlat",
+    "stop": "Durdur",
+    "restart": "Yeniden Başlat",
+    "inspect": "İncele",
+    "actionOk": "{{service}} için '{{action}}' işlemi tamamlandı."
+  },
+  "audit": {
+    "title": "Canlı Denetim Akışı (Audit Log)",
+    "subtitle": "SQLite WAL anlık kayıt",
+    "empty": "Henüz denetim kaydı yok."
+  },
+  "drawer": {
+    "tabOverview": "Genel",
+    "tabLogs": "Canlı Log",
+    "mode": "Adaptör Modu",
+    "vault": "Secrets Vault",
+    "db": "SQLite WAL Havuzu",
+    "port": "Dinlenen Port",
+    "close": "Kapat"
+  },
+  "console": {
+    "title": "TulparOS Hızlı Konsol (Sandbox)",
+    "hint": "Komut yaz: status, doctor, services, clear",
+    "ready": "TulparOS Çekirdek Konsolu hazır. Salt okunur tanı komutları aktiftir."
+  },
+  "cmd": {
+    "placeholder": "Komut veya servis ara (örn. caddy, konsol, tema, dil)...",
+    "toggleTheme": "Temayı Değiştir (Karanlık / Aydınlık)",
+    "toggleLang": "Dili Değiştir (TR / EN)",
+    "toggleConsole": "Hızlı Konsolu Aç / Kapat (>_)",
+    "refreshMetrics": "Canlı Metrikleri Yenile",
+    "noResults": "Eşleşen komut bulunamadı."
+  },
+  "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
+}

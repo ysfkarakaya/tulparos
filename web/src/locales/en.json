@@ -1,0 +1,134 @@
+{
+  "brand": {
+    "subtitle": "Hosting Control Layer"
+  },
+  "sandbox": {
+    "banner": "SANDBOX MODE ACTIVE — Zero modifications to host OS services, ports, or firewall rules.",
+    "zeroTelemetry": "Zero Telemetry"
+  },
+  "nav": {
+    "general": "GENERAL",
+    "overview": "Control Center",
+    "domains": "Domains",
+    "resources": "RESOURCES",
+    "files": "File Manager",
+    "databases": "Databases",
+    "mail": "Mail Server",
+    "dns": "DNS Zones",
+    "backups": "Backups",
+    "admin": "ADMINISTRATION",
+    "customers": "Resellers & Users",
+    "services": "Services",
+    "firewall": "Firewall",
+    "plugins": "Plugins",
+    "soon": "Phase 2–4"
+  },
+  "topbar": {
+    "searchPlaceholder": "Search domains, services, or run command...",
+    "refresh": "Refresh",
+    "quickCreate": "Quick Create",
+    "terminal": "Console",
+    "createDomain": "New Domain & SSL",
+    "createCustomer": "New Customer / Reseller",
+    "createDb": "New Database",
+    "createMail": "New Mailbox",
+    "copied": "Copied"
+  },
+  "hero": {
+    "uptime": "Uptime",
+    "ipAddress": "Server IP",
+    "platform": "Platform",
+    "servicesOnline": "Services Online",
+    "liveStream": "Live 2s Stream"
+  },
+  "kpi": {
+    "cpu": "Processor (CPU)",
+    "memory": "System Memory (RAM)",
+    "disk": "Disk Capacity",
+    "network": "Network I/O (RX / TX)",
+    "panelRam": "Panel Footprint",
+    "cores": "cores",
+    "goroutines": "goroutines",
+    "rx": "Inbound",
+    "tx": "Outbound"
+  },
+  "chart": {
+    "title": "Live System Telemetry",
+    "tabCompute": "CPU & Memory",
+    "tabNetwork": "Network I/O",
+    "tabDisk": "Disk & Panel",
+    "cpuSeries": "CPU Usage",
+    "memSeries": "RAM Usage",
+    "rxSeries": "Inbound (RX)",
+    "txSeries": "Outbound (TX)",
+    "diskSeries": "Disk Used",
+    "panelSeries": "TulparOS RAM",
+    "current": "Current",
+    "average": "Average",
+    "peak": "Peak"
+  },
+  "security": {
+    "title": "Security & Readiness Score",
+    "scoreLabel": "/ 100 Score",
+    "vault": "Secrets Vault (AES-256-GCM)",
+    "sqlite": "SQLite WAL + 1W/4R Pool",
+    "firewall": "Firewall Rules Active",
+    "telemetry": "Zero Telemetry Policy",
+    "totp": "Admin 2FA (TOTP)"
+  },
+  "hosting": {
+    "title": "Hosting Overview",
+    "domains": "Domains",
+    "ssl": "Active SSL",
+    "accounts": "Users / Resellers",
+    "mailboxes": "Mailboxes",
+    "databases": "Databases",
+    "plugins": "Active Plugins"
+  },
+  "services": {
+    "title": "Managed Services (OSAdapter)",
+    "filterAll": "All",
+    "filterRunning": "Running",
+    "filterStopped": "Stopped",
+    "name": "Service",
+    "category": "Layer",
+    "port": "Port",
+    "status": "Status",
+    "actions": "Actions",
+    "running": "Running",
+    "stopped": "Stopped",
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart",
+    "inspect": "Inspect",
+    "actionOk": "Completed '{{action}}' for {{service}}."
+  },
+  "audit": {
+    "title": "Live Audit Stream",
+    "subtitle": "Backed by SQLite WAL",
+    "empty": "No audit entries yet."
+  },
+  "drawer": {
+    "tabOverview": "Overview",
+    "tabLogs": "Live Logs",
+    "mode": "Adapter Mode",
+    "vault": "Secrets Vault",
+    "db": "SQLite WAL Pool",
+    "port": "Listen Port",
+    "close": "Close"
+  },
+  "console": {
+    "title": "TulparOS Quick Console (Sandbox)",
+    "hint": "Type command: status, doctor, services, clear",
+    "ready": "TulparOS Core Console ready. Read-only diagnostics active."
+  },
+  "cmd": {
+    "placeholder": "Search commands or services (e.g. caddy, console, theme, lang)...",
+    "toggleTheme": "Toggle Theme (Dark / Light)",
+    "toggleLang": "Switch Language (TR / EN)",
+    "toggleConsole": "Toggle Quick Console (>_)",
+    "refreshMetrics": "Refresh Live Metrics",
+    "noResults": "No matching commands."
+  },
+  "phaseToast": "{{feature}} is scheduled for Phases 2–4 per plan.md."
+}
