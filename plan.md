@@ -533,10 +533,10 @@ Kodlama aşamasında üretim kalitesini korumak için aşağıdaki 8 platform tu
 - **DoD:** Hem `windows-latest` hem `ubuntu-latest` üzerinde tek komutla kurulur, servis olarak başlar, `tulpar doctor` temiz rapor verir ve tek komutla iz bırakmadan kalkar.
 
 ### Faz 2 — Çekirdek Yönetim: Auth, Bayi (Reseller), Kota, Modern UI & i18n
-- [ ] Auth sistemi (Argon2id, Session/JWT, 2FA TOTP, Brute-Force koruma) + İlk Kurulum Sihirbazı
-- [ ] 3 katmanlı RBAC (`admin` → `reseller` → `customer`), Impersonation (+ güvenlik şeridi), White-Label ayarları
-- [ ] Paket & Kota motoru (**Usage Collector**: Disk + Trafik + **Inode** + Soft/Hard limit), Askıya Alma (Suspend/Unsuspend), Bayi destekli **Bildirim & Hoş Geldin Şablonları**, Audit Log, `/api/v1` + **OpenAPI 3.1** + **HMAC Outbound Webhooks** + API Keys
-- [ ] [design-system.md](./design-system.md) uyumlu React arayüzü: Dark-First + Light tema, `tr` + `en` i18n, `Ctrl+K` Komut Paleti (`cmdk`), Slide-Over Drawer / Modal / Job Dock, canlı sparkline sistem metrikleri
+- [x] Auth sistemi (Argon2id, Session/JWT, 2FA TOTP, Brute-Force koruma) + İlk Kurulum Sihirbazı
+- [x] 3 katmanlı RBAC (`admin` → `reseller` → `customer`), Impersonation (+ güvenlik şeridi), White-Label ayarları
+- [x] Paket & Kota motoru (**Usage Collector**: Disk + Trafik + **Inode** + Soft/Hard limit), Askıya Alma (Suspend/Unsuspend), Bayi destekli **Bildirim & Hoş Geldin Şablonları**, Audit Log, `/api/v1` + **OpenAPI 3.1** + **HMAC Outbound Webhooks** + API Keys
+- [x] [design-system.md](./design-system.md) uyumlu React arayüzü: Dark-First + Light tema, `tr` + `en` i18n, `Ctrl+K` Komut Paleti, Slide-Over Drawer / Modal / Konsol, canlı sparkline & çok serili sistem metrikleri
 - **DoD:** Admin bayi açabilir, bayi paket ve müşteri açabilir, müşteri kotasıyla kısıtlanır, tek tıkla askıya alınıp geri açılabilir ve tüm ekranlar `design-system.md` standartlarını karşılar.
 
 ### Faz 3 — WordPress Tarzı Eklenti Motoru + Web/SSL (Caddy) + Dosya Yöneticisi

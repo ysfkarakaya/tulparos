@@ -17,7 +17,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/tulparos/tulparos/internal/auth"
 	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/db"
 	"github.com/tulparos/tulparos/internal/metrics"
 	"github.com/tulparos/tulparos/internal/osadapter"
@@ -25,13 +27,15 @@ import (
 	"github.com/tulparos/tulparos/internal/version"
 )
 
-// Server wires HTTP API routes, Vite dev proxy, and embedded SPA assets.
+// Server wires HTTP API routes, Auth/RBAC middleware, Vite dev proxy, and embedded SPA assets.
 type Server struct {
 	cfg       config.Config
 	store     *db.Store
 	vault     *secrets.Vault
 	adapter   osadapter.OSAdapter
 	collector *metrics.Collector
+	coreSvc   *core.Service
+	bfGuard   *auth.BruteForceGuard
 	uiFS      fs.FS
 	logger    *slog.Logger
 	startedAt time.Time
@@ -57,6 +61,8 @@ func NewServer(
 		vault:     vault,
 		adapter:   adapter,
 		collector: collector,
+		coreSvc:   core.NewService(store, vault),
+		bfGuard:   auth.NewBruteForceGuard(5, 5*time.Minute, 10*time.Minute),
 		uiFS:      uiFS,
 		logger:    logger,
 		startedAt: time.Now(),
@@ -76,7 +82,7 @@ func (s *Server) seedInitialAudit() {
 	}{
 		{"system", "core.boot", "TulparOS-Core"},
 		{"system", "vault.initialized", "AES-256-GCM"},
-		{"system", "db.migrated", "001_init.sql (WAL)"},
+		{"system", "db.migrated", "002_auth_rbac.sql (WAL)"},
 		{"watchdog", "services.verified", "OSAdapter (" + s.adapter.Mode() + ")"},
 	}
 	for _, e := range entries {
@@ -102,17 +108,55 @@ func (s *Server) buildRouter() chi.Router {
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
+		// Public endpoints
 		r.Get("/health", s.handleHealth)
-		r.Get("/system/metrics", s.handleMetrics)
-		r.Get("/system/timeseries", s.handleTimeSeries)
-		r.Get("/system/overview", s.handleOverview)
-		r.Get("/services", s.handleListServices)
-		r.Get("/services/{name}/logs", s.handleServiceLogs)
-		r.Post("/services/{name}/{action}", s.handleServiceAction)
-		r.Get("/audit", s.handleAuditLogs)
+		r.Get("/openapi.json", s.handleOpenAPI)
+		r.Get("/docs", s.handleDocsHTML)
+		r.Post("/auth/setup", s.handleSetup)
+		r.Post("/auth/login", s.handleLogin)
+
+		// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAuth)
+
+			r.Get("/auth/me", s.handleMe)
+			r.Post("/auth/logout", s.handleLogout)
+			r.Post("/auth/impersonate/{id}", s.handleImpersonate)
+			r.Post("/auth/stop-impersonate", s.handleStopImpersonate)
+			r.Post("/auth/2fa/setup", s.handle2FASetup)
+			r.Post("/auth/2fa/confirm", s.handle2FAConfirm)
+			r.Post("/auth/2fa/disable", s.handle2FADisable)
+
+			r.Get("/users", s.handleListUsers)
+			r.Post("/users", s.handleCreateUser)
+			r.Post("/users/{id}/suspend", s.handleSuspendUser("suspended"))
+			r.Post("/users/{id}/unsuspend", s.handleSuspendUser("active"))
+			r.Patch("/branding", s.handleUpdateBranding)
+
+			r.Get("/packages", s.handleListPackages)
+			r.Post("/packages", s.handleCreatePackage)
+
+			r.Get("/api-keys", s.handleListAPIKeys)
+			r.Post("/api-keys", s.handleCreateAPIKey)
+			r.Delete("/api-keys/{id}", s.handleDeleteAPIKey)
+
+			r.Get("/webhooks", s.handleListWebhooks)
+			r.Post("/webhooks", s.handleCreateWebhook)
+			r.Delete("/webhooks/{id}", s.handleDeleteWebhook)
+
+			r.Get("/templates", s.handleListTemplates)
+			r.Put("/templates", s.handleUpsertTemplate)
+
+			r.Get("/system/metrics", s.handleMetrics)
+			r.Get("/system/timeseries", s.handleTimeSeries)
+			r.Get("/system/overview", s.handleOverview)
+			r.Get("/services", s.handleListServices)
+			r.Get("/services/{name}/logs", s.handleServiceLogs)
+			r.Post("/services/{name}/{action}", s.handleServiceAction)
+			r.Get("/audit", s.handleAuditLogs)
+		})
 	})
 
-	// UI serving: Vite proxy in dev mode when ViteURL is specified, otherwise embedded dist/.
 	if s.cfg.Dev && s.cfg.ViteURL != "" {
 		if target, err := url.Parse(s.cfg.ViteURL); err == nil {
 			proxy := httputil.NewSingleHostReverseProxy(target)
@@ -140,7 +184,7 @@ func (s *Server) devCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -163,6 +207,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		vaultStatus = "disabled"
 	}
 
+	needsSetup, _ := s.coreSvc.NeedsSetup(ctx)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "ok",
 		"product":        "TulparOS",
@@ -170,6 +216,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"mode":           s.adapter.Mode(),
 		"dev":            s.cfg.Dev,
 		"sandbox":        s.cfg.Sandbox,
+		"needs_setup":    needsSetup,
 		"os":             runtime.GOOS,
 		"arch":           runtime.GOARCH,
 		"db_status":      dbStatus,
@@ -201,8 +248,10 @@ func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	services, _ := s.adapter.ListServices(r.Context())
 	rules, _ := s.adapter.ListFirewallRules(r.Context())
+	users, _ := s.coreSvc.ListUsers(r.Context(), &ac.User)
 
 	runningCount := 0
 	for _, svc := range services {
@@ -211,12 +260,22 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	resellers, customers := 0, 0
+	for _, u := range users {
+		if u.Role == core.RoleReseller {
+			resellers++
+		} else if u.Role == core.RoleCustomer {
+			customers++
+		}
+	}
+
+	totpOK := ac.User.TOTPEnabled
 	checks := []map[string]any{
 		{"id": "vault", "label_key": "security.vault", "ok": s.vault != nil, "detail": "AES-256-GCM"},
 		{"id": "sqlite", "label_key": "security.sqlite", "ok": s.store.Ping(r.Context()) == nil, "detail": "WAL + 1W/4R"},
 		{"id": "firewall", "label_key": "security.firewall", "ok": len(rules) > 0, "detail": fmt.Sprintf("%d rules", len(rules))},
 		{"id": "telemetry", "label_key": "security.telemetry", "ok": true, "detail": "0 outbound"},
-		{"id": "totp", "label_key": "security.totp", "ok": false, "detail": "Faz 2"},
+		{"id": "totp", "label_key": "security.totp", "ok": totpOK, "detail": map[bool]string{true: "Active", false: "Optional"}[totpOK]},
 	}
 
 	score := 0
@@ -224,10 +283,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if ok, _ := c["ok"].(bool); ok {
 			score += 20
 		}
-	}
-	// Award bonus when majority of services are healthy
-	if len(services) > 0 && runningCount*100/len(services) >= 80 && score < 92 {
-		score += 8
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -240,8 +295,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"simulated":      s.cfg.Sandbox,
 			"domains":        4,
 			"ssl_active":     4,
-			"resellers":      2,
-			"customers":      12,
+			"resellers":      resellers,
+			"customers":      customers,
 			"mailboxes":      28,
 			"databases":      9,
 			"plugins_active": 5,
@@ -277,6 +332,11 @@ func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required to control host services"})
+		return
+	}
 	name := chi.URLParam(r, "name")
 	action := chi.URLParam(r, "action")
 
@@ -298,11 +358,11 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, _ = s.store.Writer.ExecContext(
-		r.Context(),
-		`INSERT INTO audit_logs (actor, action, target, ip_address, details_json) VALUES (?, ?, ?, ?, ?)`,
-		"admin", "service."+action, name, r.RemoteAddr, `{"mode":"`+s.adapter.Mode()+`"}`,
-	)
+	impName := ""
+	if ac.Impersonator != nil {
+		impName = ac.Impersonator.Username
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "service."+action, name, r.RemoteAddr, `{"mode":"`+s.adapter.Mode()+`"}`)
 
 	services, _ := s.adapter.ListServices(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -316,7 +376,7 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.store.Reader.QueryContext(
 		r.Context(),
-		`SELECT id, actor, action, target, COALESCE(ip_address, ''), created_at FROM audit_logs ORDER BY id DESC LIMIT 12`,
+		`SELECT id, actor, COALESCE(impersonated_by, ''), action, target, COALESCE(ip_address, ''), created_at FROM audit_logs ORDER BY id DESC LIMIT 16`,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -325,18 +385,19 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = rows.Close() }()
 
 	type auditItem struct {
-		ID        int64  `json:"id"`
-		Actor     string `json:"actor"`
-		Action    string `json:"action"`
-		Target    string `json:"target"`
-		IPAddress string `json:"ip_address"`
-		CreatedAt string `json:"created_at"`
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
 	}
 
-	items := make([]auditItem, 0, 12)
+	items := make([]auditItem, 0, 16)
 	for rows.Next() {
 		var it auditItem
-		if err := rows.Scan(&it.ID, &it.Actor, &it.Action, &it.Target, &it.IPAddress, &it.CreatedAt); err == nil {
+		if err := rows.Scan(&it.ID, &it.Actor, &it.ImpersonatedBy, &it.Action, &it.Target, &it.IPAddress, &it.CreatedAt); err == nil {
 			items = append(items, it)
 		}
 	}

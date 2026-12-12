@@ -1,0 +1,354 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+
+interface AutomationViewProps {
+  currentUser: User;
+  onRefreshMe: () => void;
+  onToast: (msg: string) => void;
+}
+
+export function AutomationView({ currentUser, onRefreshMe, onToast }: AutomationViewProps) {
+  const { t } = useTranslation();
+  const [tab, setTab] = useState<'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding'>('apikeys');
+
+  const [keys, setKeys] = useState<APIKeyItem[]>([]);
+  const [keyName, setKeyName] = useState('');
+  const [newKeySecret, setNewKeySecret] = useState<string | null>(null);
+
+  const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
+  const [whName, setWhName] = useState('');
+  const [whURL, setWhURL] = useState('');
+  const [newWhSecret, setNewWhSecret] = useState<string | null>(null);
+
+  const [totpSecret, setTotpSecret] = useState<string | null>(null);
+  const [totpURL, setTotpURL] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+
+  const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [branding, setBranding] = useState<Branding>(currentUser.branding || {});
+
+  const loadData = useCallback(async () => {
+    const [kRes, wRes, tRes] = await Promise.all([
+      fetch('/api/v1/api-keys'),
+      fetch('/api/v1/webhooks'),
+      fetch('/api/v1/templates'),
+    ]);
+    if (kRes.ok) setKeys(((await kRes.json()) as { api_keys: APIKeyItem[] }).api_keys || []);
+    if (wRes.ok) setWebhooks(((await wRes.json()) as { webhooks: WebhookItem[] }).webhooks || []);
+    if (tRes.ok) setTemplates(((await tRes.json()) as { templates: TemplateItem[] }).templates || []);
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const createKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: keyName, scopes: ['read', 'write'] }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { secret: string };
+      setNewKeySecret(data.secret);
+      setKeyName('');
+      void loadData();
+      onToast(t('automation.keyCreated'));
+    }
+  };
+
+  const deleteKey = async (id: string) => {
+    if ((await fetch(`/api/v1/api-keys/${id}`, { method: 'DELETE' })).ok) {
+      void loadData();
+    }
+  };
+
+  const createWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/webhooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: whName, url: whURL, events: ['user.*', 'service.*'] }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { secret: string };
+      setNewWhSecret(data.secret);
+      setWhName('');
+      setWhURL('');
+      void loadData();
+      onToast(t('automation.webhookCreated'));
+    }
+  };
+
+  const deleteWebhook = async (id: string) => {
+    if ((await fetch(`/api/v1/webhooks/${id}`, { method: 'DELETE' })).ok) {
+      void loadData();
+    }
+  };
+
+  const start2FA = async () => {
+    const res = await fetch('/api/v1/auth/2fa/setup', { method: 'POST' });
+    if (res.ok) {
+      const data = (await res.json()) as { secret: string; otpauth_url: string };
+      setTotpSecret(data.secret);
+      setTotpURL(data.otpauth_url);
+    }
+  };
+
+  const confirm2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/auth/2fa/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: totpCode }),
+    });
+    if (res.ok) {
+      setTotpSecret(null);
+      setTotpCode('');
+      onRefreshMe();
+      onToast(t('automation.totpEnabled'));
+    } else {
+      onToast(t('automation.totpInvalid'));
+    }
+  };
+
+  const disable2FA = async () => {
+    if ((await fetch('/api/v1/auth/2fa/disable', { method: 'POST' })).ok) {
+      onRefreshMe();
+      onToast(t('automation.totpDisabled'));
+    }
+  };
+
+  const saveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/branding', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(branding),
+    });
+    if (res.ok) {
+      onRefreshMe();
+      onToast(t('automation.brandingSaved'));
+    }
+  };
+
+  const copySecret = (val: string) => {
+    void navigator.clipboard?.writeText(val);
+    onToast(t('topbar.copied'));
+  };
+
+  return (
+    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="section-head" style={{ marginBottom: 0 }}>
+        <div>
+          <h2 className="section-title">{t('automation.title')}</h2>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('automation.subtitle')}</div>
+        </div>
+        <a className="btn" href="/api/v1/docs" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
+          <ExternalLink size={13} />
+          OpenAPI 3.1
+        </a>
+      </div>
+
+      <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+        {(['apikeys', 'webhooks', '2fa', 'templates', 'branding'] as const).map((k) => (
+          <button key={k} type="button" className={`tab-btn ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
+            {t(`automation.tab_${k}`)}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'apikeys' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createKey}>
+            <input
+              className="input"
+              style={{ maxWidth: 300 }}
+              placeholder="WHMCS / WISECP / FOSSBilling"
+              value={keyName}
+              onChange={(e) => setKeyName(e.target.value)}
+              required
+            />
+            <button type="submit" className="btn btn-primary">
+              <Plus size={14} />
+              {t('automation.createKey')}
+            </button>
+          </form>
+
+          {newKeySecret && (
+            <div className="secret-banner mono">
+              <span>{newKeySecret}</span>
+              <button type="button" className="btn" onClick={() => copySecret(newKeySecret)}>
+                <Copy size={12} /> {t('topbar.copied')}
+              </button>
+            </div>
+          )}
+
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Prefix</th>
+                  <th>Scopes</th>
+                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {keys.map((k) => (
+                  <tr key={k.id}>
+                    <td><strong>{k.name}</strong></td>
+                    <td className="mono">{k.key_prefix}••••••••</td>
+                    <td className="mono">{k.scopes.join(', ')}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="btn" onClick={() => void deleteKey(k.id)}>
+                        <Trash2 size={12} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'webhooks' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createWebhook}>
+            <input className="input" style={{ maxWidth: 200 }} placeholder="Name" value={whName} onChange={(e) => setWhName(e.target.value)} required />
+            <input className="input" style={{ maxWidth: 320 }} placeholder="https://hooks.example.com/tulpar" value={whURL} onChange={(e) => setWhURL(e.target.value)} required />
+            <button type="submit" className="btn btn-primary">
+              <WebhookIcon size={14} />
+              {t('automation.createWebhook')}
+            </button>
+          </form>
+
+          {newWhSecret && (
+            <div className="secret-banner mono">
+              <span>HMAC Secret: {newWhSecret}</span>
+              <button type="button" className="btn" onClick={() => copySecret(newWhSecret)}>
+                <Copy size={12} />
+              </button>
+            </div>
+          )}
+
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Endpoint</th>
+                  <th>Events</th>
+                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {webhooks.map((w) => (
+                  <tr key={w.id}>
+                    <td><strong>{w.name}</strong></td>
+                    <td className="mono">{w.url}</td>
+                    <td className="mono">{w.events.join(', ')}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="btn" onClick={() => void deleteWebhook(w.id)}>
+                        <Trash2 size={12} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === '2fa' && (
+        <div style={{ maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ShieldCheck size={18} color={currentUser.totp_enabled ? 'var(--status-ok)' : 'var(--text-muted)'} />
+            <strong>
+              {currentUser.totp_enabled ? t('automation.totpActive') : t('automation.totpInactive')}
+            </strong>
+          </div>
+
+          {currentUser.totp_enabled ? (
+            <button type="button" className="btn" onClick={() => void disable2FA()} style={{ alignSelf: 'flex-start' }}>
+              {t('automation.disable2fa')}
+            </button>
+          ) : !totpSecret ? (
+            <button type="button" className="btn btn-primary" onClick={() => void start2FA()} style={{ alignSelf: 'flex-start' }}>
+              <KeyRound size={14} />
+              {t('automation.setup2fa')}
+            </button>
+          ) : (
+            <form className="form-stack" onSubmit={confirm2FA}>
+              <div className="secret-banner mono" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+                <div>Secret: <strong>{totpSecret}</strong></div>
+                <div style={{ fontSize: 11, wordBreak: 'break-all', color: 'var(--text-muted)' }}>{totpURL}</div>
+              </div>
+              <label className="field">
+                <span>{t('auth.totpCode')}</span>
+                <input className="input mono" maxLength={6} placeholder="123456" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} required />
+              </label>
+              <button type="submit" className="btn btn-primary">{t('automation.confirm2fa')}</button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {tab === 'templates' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {templates.map((tpl) => (
+            <div key={tpl.id} className="card" style={{ background: 'var(--bg-elevated)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                <span className="badge badge-accent mono">{tpl.event_key}</span>
+                <span className="badge mono">{tpl.locale.toUpperCase()}</span>
+              </div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{tpl.subject}</div>
+              <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tpl.body}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'branding' && (
+        <form className="form-stack" style={{ maxWidth: 460 }} onSubmit={saveBranding}>
+          <label className="field">
+            <span>Brand Name (White-Label)</span>
+            <input
+              className="input"
+              placeholder="TulparOS / AnadoluCloud"
+              value={branding.brand_name || ''}
+              onChange={(e) => setBranding({ ...branding, brand_name: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>Accent Color</span>
+            <input
+              className="input mono"
+              placeholder="#0ea5e9"
+              value={branding.accent_color || ''}
+              onChange={(e) => setBranding({ ...branding, accent_color: e.target.value })}
+            />
+          </label>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <label className="field">
+              <span>NS1</span>
+              <input className="input mono" placeholder="ns1.domain.com" value={branding.ns1 || ''} onChange={(e) => setBranding({ ...branding, ns1: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>NS2</span>
+              <input className="input mono" placeholder="ns2.domain.com" value={branding.ns2 || ''} onChange={(e) => setBranding({ ...branding, ns2: e.target.value })} />
+            </label>
+          </div>
+          <button type="submit" className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>
+            {t('packages.save')}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}

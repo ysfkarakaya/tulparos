@@ -5,24 +5,21 @@
 ## Aktif Faz
 - **Faz 0 — TAMAMLANDI ✅**
 - **Faz 1 — TAMAMLANDI ✅**
-- **Sıradaki Faz:** **Faz 2 — Auth/2FA, Admin → Bayi → Müşteri, Paket/Kota, Impersonation & OpenAPI/Webhooks**
+- **Faz 2 — TAMAMLANDI ✅**
+- **Sıradaki Faz:** **Faz 3 — WordPress Tarzı Eklenti Motoru + Domain Hub / Caddy SSL + Dosya Yöneticisi**
 
-## Tamamlananlar (Faz 0 + Faz 1)
-- **OS Soyutlama (`internal/osadapter/`):** `OSAdapter` arayüzleri + `SandboxAdapter` (in-memory) + gerçek **Windows** (`windows/svc/mgr` SCM, Defender Firewall `netsh`, PID 4 `HTTP.sys` teşhisi, Admin kontrolü) + gerçek **Linux/Ubuntu** (`systemd` unit, `ufw`, `useradd`, `systemd-resolved` Port 53 teşhisi).
-- **Zero-Trace Kur/Kaldır & Güncelleme (`internal/installer/`):**
-  - `manifest.go`: Atomik `install-manifest.json` kaydı.
-  - `catalog.go` + `catalog.lock.json`: Sabitlenmiş servis kataloğu + 64-hex `SHA-256` doğrulayıcı.
-  - `installer.go` + `cleanup_windows.go`: `Install`, ters sıralı `Uninstall` (`--keep-data`, Windows gecikmeli kendini silme), Rename-Swap `Update` (otomatik `tulpar.db` yedek + sağlık testi başarısızsa otomatik rollback).
-- **Dayanıklılık (`internal/supervisor/`):** `Watchdog` (otomatik restart + 3 hata eşiğinde alarm) + `ValidateAndApplyConfig` (validate-before-reload + rollback).
-- **CLI (`cmd/tulpar/`):** `serve` (native Windows SCM runner destekli), `install`, `uninstall`, `status`, `doctor` (`--json`), `update`, `safe-mode`, `auth reset-admin`, `firewall unban <ip>`, `version`.
-- **Tek Satır Script & Çift-OS CI:** `scripts/install.ps1`, `scripts/install.sh`, `.github/workflows/ci.yml` (`windows-latest` + `ubuntu-latest` Zero-Trace E2E).
-- **Kontrol Merkezi UI (`web/`):** Canlı 2sn SVG telemetri grafikleri (`CPU/RAM`, `Ağ RX/TX`, `Disk/Panel`), sparkline KPI'lar, 0–100 Güvenlik göstergesi, canlı SQLite Audit akışı, sekmeli Servis Drawer, alttan konsol (`>_`), `Ctrl+K`, TR/EN, Dark/Light, mobil drawer.
+## Tamamlananlar (Faz 2)
+- **Migration & Şema (`internal/db/migrations/002_auth_rbac.sql`):** `users`, `sessions`, `packages`, `subscriptions`, `api_keys`, `webhooks`, `notification_templates`.
+- **Kimlik & Güvenlik (`internal/auth/`):** `argon2id` şifre hashleme, SHA-256 oturum/API token üretimi, `pquerna/otp` TOTP 2FA (secret `AES-256-GCM` Vault'ta şifreli), kayan pencereli `BruteForceGuard`.
+- **Multi-Tenant Çekirdek (`internal/core/`):** 3 katmanlı RBAC (`admin` → `reseller` → `customer`), `Impersonate` / `StopImpersonate` (+ `audit_logs.impersonated_by`), `EvaluateQuotaWarning` (Disk + Trafik + Inode + `%80/%95/100` + Soft/Hard), `Suspend`/`Unsuspend`, White-Label marka ayarları, WHMCS/WISECP uyumlu `API Keys`, `HMAC-SHA256` Outbound Webhooks, Bildirim Şablonları.
+- **API & OpenAPI (`internal/api/`):** `/api/v1/openapi.json`, `/api/v1/docs`, `/api/v1/auth/*`, `/api/v1/users/*`, `/api/v1/packages`, `/api/v1/api-keys`, `/api/v1/webhooks`, `/api/v1/templates`, `/api/v1/branding`.
+- **React UI (`web/src/components/`):** `AuthViews` (İlk Kurulum Sihirbazı + Login + 2FA), `AccountsView` (Bayi/Müşteri, Impersonate, Askıya Al, Kota çubukları, Modal & Drawer), `PackagesView` (Slide-Over Drawer), `AutomationView` (API Keys, Webhooks, 2FA, Şablonlar, White-Label), **Impersonation Güvenlik Şeridi**.
 
-## Sıradaki 3 Görev (Faz 2)
-1. `internal/db/migrations/002_auth_rbac.sql` + `internal/auth/`: Argon2id şifreleme, HttpOnly Session/JWT, TOTP 2FA, Brute-Force koruma + İlk Kurulum Sihirbazı.
-2. `internal/core/`: 3 katmanlı RBAC (`admin` → `reseller` → `customer`), Impersonation (+ güvenlik şeridi), White-Label, Paket & Kota motoru (`Usage Collector` + Inode + Soft/Hard limit), Askıya Alma (`suspend`/`unsuspend`), Bildirim şablonları.
-3. `/api/v1` + OpenAPI 3.1 + API Keys + HMAC Outbound Webhooks + React tarafında Login, Kurulum Sihirbazı, Bayi/Müşteri/Paket ekranları (Slide-Over Drawer + Hızlı Provisioning Modalı).
+## Sıradaki 3 Görev (Faz 3)
+1. `internal/hooks/` + `internal/plugin/`: WordPress tarzı Action/Filter otobüsü, `plugin.json` manifest & izin onayı, Tier 1 (`sandbox-js` Goja) & Tier 2 (`process-rpc`) eklenti çalıştırıcısı, `pkg/pluginsdk`, `tulpar plugin init/dev`.
+2. Frontend Dinamik UI Slot sistemi (`sidebar.*`, `dashboard.widgets`, `domain.tabs`, `settings.tabs`) + Eklenti Mağazası (`registry.json` + `.zip` yükleme) + Error Boundary izolasyonu.
+3. **Domain Hub** (`WebDriver` + Portable Caddy + SSL + PHP/Node/Proxy + Bakım Modu) + Akıllı Web Dosya Yöneticisi (Path Traversal korumalı + kod editörü) + SSH/Deploy Key yöneticisi.
 
 ## Bilinen Ortam Notları
-- Windows 11 Pro (`c:\laragon\www\winpanel`), Go `1.27.4`, Node `v22.19.0`, Git `2.31.1`.
-- PowerShell'de `npm.cmd` / `npx.cmd` kullan. Geliştirmede daima `--dev --sandbox --port 9090`.
+- Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).
+- Windows 11 Pro (`c:\laragon\www\winpanel`), Go `1.27.4`, Node `v22.19.0`. PowerShell'de `npm.cmd` / `npx.cmd` kullan; geliştirme `--dev --sandbox --port 9090`.

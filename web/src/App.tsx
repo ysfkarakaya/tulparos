@@ -13,21 +13,22 @@ import {
   FolderOpen,
   Globe,
   HardDrive,
+  KeyRound,
   Layers,
+  LogOut,
   Mail,
   Menu,
   Moon,
   Network,
+  Package as PackageIcon,
   Play,
   Plus,
   Puzzle,
   RefreshCw,
   RotateCw,
   Search,
-  Server,
   Shield,
   ShieldAlert,
-  ShieldCheck,
   Square,
   Sun,
   Terminal,
@@ -35,95 +36,24 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { AccountsView } from './components/AccountsView';
+import { AuthViews } from './components/AuthViews';
+import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
+import { PackagesView } from './components/PackagesView';
+import type {
+  AuditItem,
+  HealthInfo,
+  HostingPackage,
+  LogLine,
+  OverviewData,
+  ServiceStatus,
+  SystemMetrics,
+  TelemetrySample,
+  User,
+} from './types';
 
-interface HealthInfo {
-  status: string;
-  product: string;
-  version: string;
-  mode: string;
-  dev: boolean;
-  sandbox: boolean;
-  os: string;
-  arch: string;
-  db_status: string;
-  vault_status: string;
-  uptime_seconds: number;
-  zero_telemetry: boolean;
-}
-
-interface SystemMetrics {
-  hostname: string;
-  local_ip: string;
-  os: string;
-  platform: string;
-  arch: string;
-  uptime_seconds: number;
-  cpu_percent: number;
-  cpu_cores: number;
-  mem_used_bytes: number;
-  mem_total_bytes: number;
-  mem_percent: number;
-  disk_used_bytes: number;
-  disk_total_bytes: number;
-  disk_percent: number;
-  net_bytes_recv: number;
-  net_bytes_sent: number;
-  panel_ram_mb: number;
-  goroutines: number;
-}
-
-interface TelemetrySample {
-  timestamp: string;
-  cpu_percent: number;
-  mem_percent: number;
-  disk_percent: number;
-  net_rx_kbps: number;
-  net_tx_kbps: number;
-  panel_ram_mb: number;
-}
-
-interface ServiceStatus {
-  name: string;
-  display_name: string;
-  category: string;
-  status: string;
-  port?: number;
-  managed: boolean;
-  simulated: boolean;
-}
-
-interface OverviewData {
-  security_score: number;
-  security_checks: Array<{ id: string; label_key: string; ok: boolean; detail: string }>;
-  services_running: number;
-  services_total: number;
-  hosting_summary: {
-    simulated: boolean;
-    domains: number;
-    ssl_active: number;
-    resellers: number;
-    customers: number;
-    mailboxes: number;
-    databases: number;
-    plugins_active: number;
-  };
-}
-
-interface AuditItem {
-  id: number;
-  actor: string;
-  action: string;
-  target: string;
-  ip_address: string;
-  created_at: string;
-}
-
-interface LogLine {
-  ts: string;
-  level: string;
-  msg: string;
-}
+type PageId = 'overview' | 'accounts' | 'packages' | 'automation';
 
 function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
@@ -159,11 +89,19 @@ export function App() {
   });
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [impersonator, setImpersonator] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  const [activePage, setActivePage] = useState<PageId>('overview');
+
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [samples, setSamples] = useState<TelemetrySample[]>([]);
   const [services, setServices] = useState<ServiceStatus[]>([]);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [audit, setAudit] = useState<AuditItem[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [packages, setPackages] = useState<HostingPackage[]>([]);
 
   const [chartTab, setChartTab] = useState<'compute' | 'network' | 'disk'>('compute');
   const [svcFilter, setSvcFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -189,19 +127,50 @@ export function App() {
     localStorage.setItem('tulpar_theme', theme);
   }, [theme]);
 
+  // Apply White-Label accent color if customized on user/reseller branding
+  useEffect(() => {
+    const customAccent = currentUser?.branding?.accent_color;
+    if (customAccent && /^#[0-9a-fA-F]{6}$/.test(customAccent)) {
+      document.documentElement.style.setProperty('--accent-primary', customAccent);
+    } else {
+      document.documentElement.style.removeProperty('--accent-primary');
+    }
+  }, [currentUser]);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 2600);
   }, []);
 
-  const fetchAll = useCallback(async () => {
+  const checkSession = useCallback(async () => {
     try {
-      const [hRes, tsRes, sRes, oRes, aRes] = await Promise.all([
+      const hRes = await fetch('/api/v1/health');
+      if (hRes.ok) setHealth((await hRes.json()) as HealthInfo);
+      const meRes = await fetch('/api/v1/auth/me');
+      if (meRes.ok) {
+        const data = (await meRes.json()) as { user: User; impersonator?: User | null };
+        setCurrentUser(data.user);
+        setImpersonator(data.impersonator || null);
+      } else {
+        setCurrentUser(null);
+        setImpersonator(null);
+      }
+    } finally {
+      setAuthChecked(true);
+    }
+  }, []);
+
+  const fetchDashboard = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes] = await Promise.all([
         fetch('/api/v1/health'),
         fetch('/api/v1/system/timeseries'),
         fetch('/api/v1/services'),
         fetch('/api/v1/system/overview'),
         fetch('/api/v1/audit'),
+        fetch('/api/v1/users'),
+        fetch('/api/v1/packages'),
       ]);
       if (hRes.ok) setHealth((await hRes.json()) as HealthInfo);
       if (tsRes.ok) {
@@ -209,25 +178,26 @@ export function App() {
         setSamples(tsData.samples || []);
         if (tsData.latest) setMetrics(tsData.latest);
       }
-      if (sRes.ok) {
-        const sData = (await sRes.json()) as { services: ServiceStatus[] };
-        setServices(sData.services || []);
-      }
+      if (sRes.ok) setServices(((await sRes.json()) as { services: ServiceStatus[] }).services || []);
       if (oRes.ok) setOverview((await oRes.json()) as OverviewData);
-      if (aRes.ok) {
-        const aData = (await aRes.json()) as { items: AuditItem[] };
-        setAudit(aData.items || []);
-      }
+      if (aRes.ok) setAudit(((await aRes.json()) as { items: AuditItem[] }).items || []);
+      if (uRes.ok) setUsers(((await uRes.json()) as { users: User[] }).users || []);
+      if (pRes.ok) setPackages(((await pRes.json()) as { packages: HostingPackage[] }).packages || []);
     } catch {
       // Transient restart resilience
     }
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
-    void fetchAll();
-    const timer = window.setInterval(() => void fetchAll(), 2500);
+    void checkSession();
+  }, [checkSession]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void fetchDashboard();
+    const timer = window.setInterval(() => void fetchDashboard(), 2500);
     return () => window.clearInterval(timer);
-  }, [fetchAll]);
+  }, [currentUser, fetchDashboard]);
 
   useEffect(() => {
     if (!selectedSvc) return;
@@ -258,9 +228,7 @@ export function App() {
   const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') => {
     setBusySvc(name);
     try {
-      const res = await fetch(`/api/v1/services/${encodeURIComponent(name)}/${action}`, {
-        method: 'POST',
-      });
+      const res = await fetch(`/api/v1/services/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
       const body = (await res.json()) as { services?: ServiceStatus[]; error?: string };
       if (!res.ok) {
         showToast(body.error || 'Operation failed');
@@ -273,10 +241,34 @@ export function App() {
         }
       }
       showToast(t('services.actionOk', { service: name, action }));
-      void fetchAll();
+      void fetchDashboard();
     } finally {
       setBusySvc(null);
     }
+  };
+
+  const handleImpersonate = async (targetId: string) => {
+    const res = await fetch(`/api/v1/auth/impersonate/${targetId}`, { method: 'POST' });
+    if (res.ok) {
+      await checkSession();
+      setActivePage('overview');
+    } else {
+      const d = (await res.json()) as { error?: string };
+      showToast(d.error || 'Forbidden');
+    }
+  };
+
+  const handleStopImpersonate = async () => {
+    if ((await fetch('/api/v1/auth/stop-impersonate', { method: 'POST' })).ok) {
+      await checkSession();
+      setActivePage('accounts');
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+    setCurrentUser(null);
+    setImpersonator(null);
   };
 
   const copyText = (key: string, val: string) => {
@@ -306,15 +298,15 @@ export function App() {
     const next: string[] = [`$ tulpar ${cmd}`];
     if (cmd === 'status') {
       next.push(
-        `TulparOS ${health?.version ?? '0.1.0'} | mode=${health?.mode} | db=${health?.db_status} | vault=${health?.vault_status} | panel_ram=${metrics?.panel_ram_mb.toFixed(1) ?? '0'}MB`
+        `TulparOS ${health?.version ?? '0.1.0'} | user=${currentUser?.username} (${currentUser?.role}) | mode=${health?.mode} | panel_ram=${metrics?.panel_ram_mb.toFixed(1) ?? '0'}MB`
       );
     } else if (cmd === 'services') {
       services.forEach((s) => next.push(`  [${s.status.toUpperCase()}] ${s.name.padEnd(20)} :${s.port ?? '-'}`));
     } else if (cmd === 'doctor') {
       next.push(
-        `Host=${metrics?.hostname} (${metrics?.platform}) | CPU=${metrics?.cpu_cores} cores (${metrics?.cpu_percent.toFixed(1)}%) | RAM=${metrics?.mem_percent.toFixed(1)}% | Disk=${metrics?.disk_percent.toFixed(1)}%`
+        `Host=${metrics?.hostname} (${metrics?.platform}) | CPU=${metrics?.cpu_cores} cores (${metrics?.cpu_percent.toFixed(1)}%) | RAM=${metrics?.mem_percent.toFixed(1)}%`
       );
-      next.push(`Security Score: ${overview?.security_score ?? 88}/100 | Zero-Telemetry: ON`);
+      next.push(`Security Score: ${overview?.security_score ?? 80}/100 | Zero-Telemetry: ON`);
     } else {
       next.push(`Unknown sandbox command '${cmd}'. Try: status, doctor, services, clear`);
     }
@@ -374,11 +366,49 @@ export function App() {
     return services;
   }, [services, svcFilter]);
 
+  if (!authChecked || !health) {
+    return (
+      <div className="auth-shell">
+        <div className="mono" style={{ color: 'var(--text-muted)' }}>TulparOS loading...</div>
+      </div>
+    );
+  }
+
+  if (health.needs_setup || !currentUser) {
+    return (
+      <AuthViews
+        health={health}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onToggleLang={toggleLang}
+        onAuthenticated={(u) => {
+          setCurrentUser(u);
+          void checkSession();
+        }}
+      />
+    );
+  }
+
+  const goPage = (p: PageId) => {
+    setActivePage(p);
+    setMobileMenuOpen(false);
+  };
+
+  const pageTitleMap: Record<PageId, string> = {
+    overview: t('nav.overview'),
+    accounts: t('nav.customers'),
+    packages: t('nav.packages'),
+    automation: t('nav.automation'),
+  };
+
   const cmdItems = [
+    { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
+    { id: 'pg-accounts', label: t('nav.customers'), run: () => goPage('accounts') },
+    { id: 'pg-packages', label: t('nav.packages'), run: () => goPage('packages') },
+    { id: 'pg-automation', label: t('nav.automation'), run: () => goPage('automation') },
     { id: 'theme', label: t('cmd.toggleTheme'), run: toggleTheme },
     { id: 'lang', label: t('cmd.toggleLang'), run: toggleLang },
     { id: 'console', label: t('cmd.toggleConsole'), run: () => setConsoleOpen((v) => !v) },
-    { id: 'refresh', label: t('cmd.refreshMetrics'), run: () => void fetchAll() },
     ...services.map((s) => ({
       id: `svc-${s.name}`,
       label: `${s.display_name} (${s.name}) — ${t('services.inspect')}`,
@@ -388,9 +418,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {mobileMenuOpen && (
-        <div className="sidebar-backdrop" onClick={() => setMobileMenuOpen(false)} />
-      )}
+      {mobileMenuOpen && <div className="sidebar-backdrop" onClick={() => setMobileMenuOpen(false)} />}
 
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
         <div className="brand-row">
@@ -398,7 +426,7 @@ export function App() {
             <img src="/tulpar-logo.png" alt="TulparOS" className="brand-logo-img" />
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span className="mono" style={{ fontSize: 10.5, color: '#94a3b8' }}>
-                v{health?.version?.replace('-dev', '') ?? '0.1.0'}
+                v{health.version.replace('-dev', '')}
               </span>
               <button
                 type="button"
@@ -410,6 +438,11 @@ export function App() {
               </button>
             </div>
           </div>
+          {currentUser.branding?.brand_name && (
+            <div className="badge badge-accent" style={{ justifyContent: 'center' }}>
+              {currentUser.branding.brand_name}
+            </div>
+          )}
         </div>
 
         <div className="node-pill">
@@ -418,23 +451,19 @@ export function App() {
             <span className="mono">{metrics?.hostname || 'local-node'}</span>
           </span>
           <span className="mono" style={{ color: 'var(--text-muted)' }}>
-            {health?.os || 'os'}
+            {health.os}
           </span>
         </div>
 
         <nav className="nav-section">
           <div className="nav-label">{t('nav.general')}</div>
-          <button type="button" className="nav-item active" onClick={() => setMobileMenuOpen(false)}>
+          <button type="button" className={`nav-item ${activePage === 'overview' ? 'active' : ''}`} onClick={() => goPage('overview')}>
             <span className="nav-item-left">
               <Activity size={15} strokeWidth={1.6} />
               {t('nav.overview')}
             </span>
           </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.domains') }))}
-          >
+          <button type="button" className="nav-item" onClick={() => showToast(t('phaseToast', { feature: t('nav.domains') }))}>
             <span className="nav-item-left">
               <Globe size={15} strokeWidth={1.6} />
               {t('nav.domains')}
@@ -442,107 +471,61 @@ export function App() {
             <span className="kbd tabular">{overview?.hosting_summary.domains ?? 4}</span>
           </button>
 
-          <div className="nav-label">{t('nav.resources')}</div>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.files') }))}
-          >
+          <div className="nav-label">{t('nav.admin')}</div>
+          {currentUser.role !== 'customer' && (
+            <>
+              <button type="button" className={`nav-item ${activePage === 'accounts' ? 'active' : ''}`} onClick={() => goPage('accounts')}>
+                <span className="nav-item-left">
+                  <Users size={15} strokeWidth={1.6} />
+                  {t('nav.customers')}
+                </span>
+                <span className="kbd tabular">{users.length}</span>
+              </button>
+              <button type="button" className={`nav-item ${activePage === 'packages' ? 'active' : ''}`} onClick={() => goPage('packages')}>
+                <span className="nav-item-left">
+                  <PackageIcon size={15} strokeWidth={1.6} />
+                  {t('nav.packages')}
+                </span>
+                <span className="kbd tabular">{packages.length}</span>
+              </button>
+            </>
+          )}
+          <button type="button" className={`nav-item ${activePage === 'automation' ? 'active' : ''}`} onClick={() => goPage('automation')}>
             <span className="nav-item-left">
-              <FolderOpen size={15} strokeWidth={1.6} />
-              {t('nav.files')}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.databases') }))}
-          >
-            <span className="nav-item-left">
-              <Database size={15} strokeWidth={1.6} />
-              {t('nav.databases')}
-            </span>
-            <span className="kbd tabular">{overview?.hosting_summary.databases ?? 9}</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.mail') }))}
-          >
-            <span className="nav-item-left">
-              <Mail size={15} strokeWidth={1.6} />
-              {t('nav.mail')}
-            </span>
-            <span className="kbd tabular">{overview?.hosting_summary.mailboxes ?? 28}</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.dns') }))}
-          >
-            <span className="nav-item-left">
-              <Network size={15} strokeWidth={1.6} />
-              {t('nav.dns')}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.backups') }))}
-          >
-            <span className="nav-item-left">
-              <Archive size={15} strokeWidth={1.6} />
-              {t('nav.backups')}
+              <KeyRound size={15} strokeWidth={1.6} />
+              {t('nav.automation')}
             </span>
           </button>
 
-          <div className="nav-label">{t('nav.admin')}</div>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.customers') }))}
-          >
-            <span className="nav-item-left">
-              <Users size={15} strokeWidth={1.6} />
-              {t('nav.customers')}
-            </span>
-            <span className="kbd tabular">{overview?.hosting_summary.customers ?? 12}</span>
-          </button>
-          <button type="button" className="nav-item" onClick={() => setMobileMenuOpen(false)}>
-            <span className="nav-item-left">
-              <Server size={15} strokeWidth={1.6} />
-              {t('nav.services')}
-            </span>
-            <span className="kbd tabular">{services.length}</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.firewall') }))}
-          >
-            <span className="nav-item-left">
-              <Shield size={15} strokeWidth={1.6} />
-              {t('nav.firewall')}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => showToast(t('phaseToast', { feature: t('nav.plugins') }))}
-          >
-            <span className="nav-item-left">
-              <Puzzle size={15} strokeWidth={1.6} />
-              {t('nav.plugins')}
-            </span>
-            <span className="kbd tabular">{overview?.hosting_summary.plugins_active ?? 5}</span>
-          </button>
+          <div className="nav-label">{t('nav.resources')}</div>
+          {[
+            { icon: FolderOpen, label: t('nav.files') },
+            { icon: Database, label: t('nav.databases') },
+            { icon: Mail, label: t('nav.mail') },
+            { icon: Network, label: t('nav.dns') },
+            { icon: Archive, label: t('nav.backups') },
+            { icon: Shield, label: t('nav.firewall') },
+            { icon: Puzzle, label: t('nav.plugins') },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="nav-item"
+              onClick={() => showToast(t('phaseToast', { feature: item.label }))}
+            >
+              <span className="nav-item-left">
+                <item.icon size={15} strokeWidth={1.6} />
+                {item.label}
+              </span>
+              <span className="kbd">{t('nav.soon')}</span>
+            </button>
+          ))}
         </nav>
 
         <div className="sidebar-footer">
           <div className="sidebar-mini-meter mono tabular">
-            <span>RAM {metrics ? `${metrics.mem_percent.toFixed(0)}%` : '—'}</span>
-            <span>DSK {metrics ? `${metrics.disk_percent.toFixed(0)}%` : '—'}</span>
-            <span>APP {metrics ? `${metrics.panel_ram_mb.toFixed(1)}M` : '—'}</span>
+            <span>{currentUser.username}</span>
+            <span className="badge mono" style={{ padding: '0 6px' }}>{currentUser.role}</span>
           </div>
           <div className="sidebar-controls">
             <button type="button" className="btn" onClick={toggleLang}>
@@ -551,16 +534,30 @@ export function App() {
             <button type="button" className="btn btn-icon" onClick={toggleTheme} aria-label="Toggle theme">
               {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
             </button>
-            <span className="badge" title={t('sandbox.zeroTelemetry')}>
-              <ShieldCheck size={12} />
-              WAL
-            </span>
+            <button type="button" className="btn" onClick={() => void handleLogout()} title={t('nav.logout')}>
+              <LogOut size={13} />
+            </button>
           </div>
         </div>
       </aside>
 
       <div className="main-col">
-        {health?.sandbox && (
+        {/* Impersonation Security Banner (design-system.md §4) */}
+        {impersonator && (
+          <div className="impersonate-banner">
+            <span>{t('auth.impersonating', { user: currentUser.username, role: currentUser.role })}</span>
+            <button
+              type="button"
+              className="btn"
+              style={{ background: '#0b0d11', color: '#f8fafc', borderColor: '#0b0d11' }}
+              onClick={() => void handleStopImpersonate()}
+            >
+              {t('auth.returnToAdmin')} ({impersonator.username})
+            </button>
+          </div>
+        )}
+
+        {health.sandbox && (
           <div className="sandbox-banner">
             <span>{t('sandbox.banner')}</span>
             <span className="mono">{t('sandbox.zeroTelemetry')}</span>
@@ -580,7 +577,7 @@ export function App() {
             <div className="breadcrumb">
               <span className="breadcrumb-root">TulparOS</span>
               <span className="breadcrumb-root">/</span>
-              <strong>{t('nav.overview')}</strong>
+              <strong>{pageTitleMap[activePage]}</strong>
             </div>
           </div>
 
@@ -593,456 +590,402 @@ export function App() {
           </button>
 
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setQuickCreateOpen((v) => !v)}
-            >
+            <button type="button" className="btn btn-primary" onClick={() => setQuickCreateOpen((v) => !v)}>
               <Plus size={14} />
               <span className="hide-mobile">{t('topbar.quickCreate')}</span>
               <ChevronDown size={13} className="hide-mobile" />
             </button>
 
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setConsoleOpen((v) => !v)}
-              aria-label={t('topbar.terminal')}
-              title={t('topbar.terminal')}
-            >
+            <button type="button" className="btn" onClick={() => setConsoleOpen((v) => !v)} title={t('topbar.terminal')}>
               <Terminal size={13} />
               <span className="hide-mobile">{t('topbar.terminal')}</span>
             </button>
 
-            <button type="button" className="btn btn-icon" onClick={() => void fetchAll()} aria-label={t('topbar.refresh')}>
+            <button type="button" className="btn btn-icon" onClick={() => void fetchDashboard()} aria-label={t('topbar.refresh')}>
               <RefreshCw size={13} />
             </button>
 
             {quickCreateOpen && (
               <div className="dropdown-menu">
-                {[
-                  { icon: Globe, label: t('topbar.createDomain') },
-                  { icon: Users, label: t('topbar.createCustomer') },
-                  { icon: Database, label: t('topbar.createDb') },
-                  { icon: Mail, label: t('topbar.createMail') },
-                ].map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    className="nav-item"
-                    onClick={() => {
-                      setQuickCreateOpen(false);
-                      showToast(t('phaseToast', { feature: item.label }));
-                    }}
-                  >
-                    <span className="nav-item-left">
-                      <item.icon size={14} />
-                      {item.label}
-                    </span>
-                  </button>
-                ))}
+                {currentUser.role !== 'customer' && (
+                  <>
+                    <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('accounts'); }}>
+                      <span className="nav-item-left"><Users size={14} />{t('topbar.createCustomer')}</span>
+                    </button>
+                    <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('packages'); }}>
+                      <span className="nav-item-left"><PackageIcon size={14} />{t('packages.newPackage')}</span>
+                    </button>
+                  </>
+                )}
+                <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('automation'); }}>
+                  <span className="nav-item-left"><KeyRound size={14} />{t('automation.createKey')}</span>
+                </button>
               </div>
             )}
           </div>
         </header>
 
         <main className="content-scroll">
-          {/* 1. Server Identity + Service Health Strip */}
-          <section className="hero-strip">
-            <div className="hero-top">
-              <div className="hero-identity">
-                <span className="dot dot-ok dot-pulse" />
-                <h1 className="hero-host mono">{metrics?.hostname || 'tulpar-node'}</h1>
-                <span className="badge mono">{metrics?.platform || `${health?.os}/${health?.arch}`}</span>
-                <span className="badge badge-accent mono">{t('hero.liveStream')}</span>
-              </div>
+          {activePage === 'accounts' && (
+            <AccountsView
+              currentUser={currentUser}
+              users={users}
+              packages={packages}
+              onRefresh={() => void fetchDashboard()}
+              onImpersonate={(id) => void handleImpersonate(id)}
+              onToast={showToast}
+            />
+          )}
 
-              <div className="hero-meta-row">
-                <button
-                  type="button"
-                  className="copy-chip mono tabular"
-                  onClick={() => copyText('ip', metrics?.local_ip || '127.0.0.1')}
-                  title={t('hero.ipAddress')}
-                >
-                  <span>{metrics?.local_ip || '127.0.0.1'}</span>
-                  {copiedKey === 'ip' ? <Check size={12} color="var(--status-ok)" /> : <Copy size={12} />}
-                </button>
-                <span className="badge mono tabular">
-                  <Clock size={11} />
-                  {metrics ? fmtUptime(metrics.uptime_seconds, i18n.language) : '—'}
-                </span>
-                <span className="badge badge-ok tabular">
-                  {overview ? `${overview.services_running}/${overview.services_total}` : `${services.length}`} {t('hero.servicesOnline')}
-                </span>
-              </div>
-            </div>
+          {activePage === 'packages' && (
+            <PackagesView
+              currentUser={currentUser}
+              packages={packages}
+              onRefresh={() => void fetchDashboard()}
+              onToast={showToast}
+            />
+          )}
 
-            <div className="health-strip">
-              {services.map((svc) => {
-                const running = svc.status === 'running';
-                return (
-                  <button
-                    key={svc.name}
-                    type="button"
-                    className="svc-pill"
-                    onClick={() => setSelectedSvc(svc)}
-                  >
-                    <span className={`dot ${running ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
-                    <span>{svc.display_name}</span>
-                    {svc.port && (
-                      <span className="mono tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        :{svc.port}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+          {activePage === 'automation' && (
+            <AutomationView
+              currentUser={currentUser}
+              onRefreshMe={() => void checkSession()}
+              onToast={showToast}
+            />
+          )}
 
-          {/* 2. 4 Precision Telemetry KPI Cards with Live Sparklines */}
-          <section className="kpi-grid">
-            <div className="card kpi-card">
-              <div className="kpi-header">
-                <span>{t('kpi.cpu')}</span>
-                <Cpu size={14} color="#0ea5e9" />
-              </div>
-              <div className="kpi-value-row">
-                <div className="kpi-value tabular">{metrics ? `${metrics.cpu_percent.toFixed(1)}%` : '—'}</div>
-                <span className="kpi-sub mono tabular">
-                  {metrics ? `${metrics.cpu_cores} ${t('kpi.cores')}` : '—'}
-                </span>
-              </div>
-              <Sparkline values={cpuSeries} color="#0ea5e9" max={100} />
-            </div>
+          {activePage === 'overview' && (
+            <>
+              <section className="hero-strip">
+                <div className="hero-top">
+                  <div className="hero-identity">
+                    <span className="dot dot-ok dot-pulse" />
+                    <h1 className="hero-host mono">{metrics?.hostname || 'tulpar-node'}</h1>
+                    <span className="badge mono">{metrics?.platform || `${health.os}/${health.arch}`}</span>
+                    <span className="badge badge-accent mono">{t('hero.liveStream')}</span>
+                  </div>
 
-            <div className="card kpi-card">
-              <div className="kpi-header">
-                <span>{t('kpi.memory')}</span>
-                <Layers size={14} color="#10b981" />
-              </div>
-              <div className="kpi-value-row">
-                <div className="kpi-value tabular">{metrics ? `${metrics.mem_percent.toFixed(1)}%` : '—'}</div>
-                <span className="kpi-sub mono tabular">
-                  {metrics ? `${fmtGB(metrics.mem_used_bytes)} / ${fmtGB(metrics.mem_total_bytes)}` : '—'}
-                </span>
-              </div>
-              <Sparkline values={memSeries} color="#10b981" max={100} />
-            </div>
-
-            <div className="card kpi-card">
-              <div className="kpi-header">
-                <span>{t('kpi.disk')}</span>
-                <HardDrive size={14} color="#f59e0b" />
-              </div>
-              <div className="kpi-value-row">
-                <div className="kpi-value tabular">{metrics ? `${metrics.disk_percent.toFixed(1)}%` : '—'}</div>
-                <span className="kpi-sub mono tabular">
-                  {metrics ? `${fmtGB(metrics.disk_used_bytes)} / ${fmtGB(metrics.disk_total_bytes)}` : '—'}
-                </span>
-              </div>
-              <Sparkline values={diskSeries} color="#f59e0b" max={100} />
-            </div>
-
-            <div className="card kpi-card">
-              <div className="kpi-header">
-                <span>{t('kpi.network')}</span>
-                <Zap size={14} color="#38bdf8" />
-              </div>
-              <div className="kpi-value-row">
-                <div className="kpi-value tabular" style={{ fontSize: 19 }}>
-                  {latestSample ? fmtRate(latestSample.net_rx_kbps) : '—'}
-                </div>
-                <span className="badge badge-ok mono tabular">
-                  {metrics ? `${metrics.panel_ram_mb.toFixed(1)} MB` : '—'}
-                </span>
-              </div>
-              <div className="kpi-sub mono tabular">
-                {t('kpi.tx')}: {latestSample ? fmtRate(latestSample.net_tx_kbps) : '—'} · {metrics?.goroutines ?? 0} {t('kpi.goroutines')}
-              </div>
-              <Sparkline values={rxSeries} color="#38bdf8" />
-            </div>
-          </section>
-
-          {/* 3. Hero Telemetry Area Chart + Security Advisor & Hosting Overview */}
-          <section className="grid-hero">
-            <div className="card">
-              <div className="section-head">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <h2 className="section-title">{t('chart.title')}</h2>
-                  <span className="badge badge-ok mono">LIVE</span>
-                </div>
-                <div className="tabs">
-                  <button
-                    type="button"
-                    className={`tab-btn ${chartTab === 'compute' ? 'active' : ''}`}
-                    onClick={() => setChartTab('compute')}
-                  >
-                    {t('chart.tabCompute')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${chartTab === 'network' ? 'active' : ''}`}
-                    onClick={() => setChartTab('network')}
-                  >
-                    {t('chart.tabNetwork')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${chartTab === 'disk' ? 'active' : ''}`}
-                    onClick={() => setChartTab('disk')}
-                  >
-                    {t('chart.tabDisk')}
-                  </button>
-                </div>
-              </div>
-
-              <LiveTelemetryChart
-                timestamps={timestamps}
-                series={activeChartConfig.series}
-                yMax={activeChartConfig.yMax}
-                yUnit={activeChartConfig.yUnit}
-              />
-
-              <div className="chart-stats-bar">
-                <div className="legend-row">
-                  {activeChartConfig.series.map((s) => (
-                    <span key={s.id} className="legend-item">
-                      <span className="dot" style={{ background: s.color }} />
-                      <span>{s.label}</span>
+                  <div className="hero-meta-row">
+                    <button
+                      type="button"
+                      className="copy-chip mono tabular"
+                      onClick={() => copyText('ip', metrics?.local_ip || '127.0.0.1')}
+                    >
+                      <span>{metrics?.local_ip || '127.0.0.1'}</span>
+                      {copiedKey === 'ip' ? <Check size={12} color="var(--status-ok)" /> : <Copy size={12} />}
+                    </button>
+                    <span className="badge mono tabular">
+                      <Clock size={11} />
+                      {metrics ? fmtUptime(metrics.uptime_seconds, i18n.language) : '—'}
                     </span>
-                  ))}
-                </div>
-                <div className="legend-row mono tabular" style={{ color: 'var(--text-secondary)' }}>
-                  <span>
-                    {t('chart.current')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.cur.toFixed(1)}{activeChartConfig.primaryUnit}</strong>
-                  </span>
-                  <span>
-                    {t('chart.average')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.avg.toFixed(1)}{activeChartConfig.primaryUnit}</strong>
-                  </span>
-                  <span>
-                    {t('chart.peak')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.peak.toFixed(1)}{activeChartConfig.primaryUnit}</strong>
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
-                <div className="section-head">
-                  <h2 className="section-title">{t('security.title')}</h2>
-                  <span className="badge badge-spark mono">{health?.mode ?? 'sandbox'}</span>
+                    <span className="badge badge-ok tabular">
+                      {overview ? `${overview.services_running}/${overview.services_total}` : services.length} {t('hero.servicesOnline')}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="security-top">
-                  <RadialGauge score={overview?.security_score ?? 88} label={t('security.scoreLabel')} />
-                  <div className="check-list">
-                    {(overview?.security_checks || []).map((chk) => (
-                      <div key={chk.id} className="check-row">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                          {chk.ok ? (
-                            <CheckCircle2 size={13} color="var(--status-ok)" style={{ flexShrink: 0 }} />
-                          ) : (
-                            <ShieldAlert size={13} color="var(--status-warn)" style={{ flexShrink: 0 }} />
-                          )}
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {t(chk.label_key)}
+                <div className="health-strip">
+                  {services.map((svc) => {
+                    const running = svc.status === 'running';
+                    return (
+                      <button key={svc.name} type="button" className="svc-pill" onClick={() => setSelectedSvc(svc)}>
+                        <span className={`dot ${running ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
+                        <span>{svc.display_name}</span>
+                        {svc.port && (
+                          <span className="mono tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            :{svc.port}
                           </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="kpi-grid">
+                <div className="card kpi-card">
+                  <div className="kpi-header">
+                    <span>{t('kpi.cpu')}</span>
+                    <Cpu size={14} color="#0ea5e9" />
+                  </div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value tabular">{metrics ? `${metrics.cpu_percent.toFixed(1)}%` : '—'}</div>
+                    <span className="kpi-sub mono tabular">{metrics ? `${metrics.cpu_cores} ${t('kpi.cores')}` : '—'}</span>
+                  </div>
+                  <Sparkline values={cpuSeries} color="#0ea5e9" max={100} />
+                </div>
+
+                <div className="card kpi-card">
+                  <div className="kpi-header">
+                    <span>{t('kpi.memory')}</span>
+                    <Layers size={14} color="#10b981" />
+                  </div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value tabular">{metrics ? `${metrics.mem_percent.toFixed(1)}%` : '—'}</div>
+                    <span className="kpi-sub mono tabular">
+                      {metrics ? `${fmtGB(metrics.mem_used_bytes)} / ${fmtGB(metrics.mem_total_bytes)}` : '—'}
+                    </span>
+                  </div>
+                  <Sparkline values={memSeries} color="#10b981" max={100} />
+                </div>
+
+                <div className="card kpi-card">
+                  <div className="kpi-header">
+                    <span>{t('kpi.disk')}</span>
+                    <HardDrive size={14} color="#f59e0b" />
+                  </div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value tabular">{metrics ? `${metrics.disk_percent.toFixed(1)}%` : '—'}</div>
+                    <span className="kpi-sub mono tabular">
+                      {metrics ? `${fmtGB(metrics.disk_used_bytes)} / ${fmtGB(metrics.disk_total_bytes)}` : '—'}
+                    </span>
+                  </div>
+                  <Sparkline values={diskSeries} color="#f59e0b" max={100} />
+                </div>
+
+                <div className="card kpi-card">
+                  <div className="kpi-header">
+                    <span>{t('kpi.network')}</span>
+                    <Zap size={14} color="#38bdf8" />
+                  </div>
+                  <div className="kpi-value-row">
+                    <div className="kpi-value tabular" style={{ fontSize: 19 }}>
+                      {latestSample ? fmtRate(latestSample.net_rx_kbps) : '—'}
+                    </div>
+                    <span className="badge badge-ok mono tabular">
+                      {metrics ? `${metrics.panel_ram_mb.toFixed(1)} MB` : '—'}
+                    </span>
+                  </div>
+                  <div className="kpi-sub mono tabular">
+                    {t('kpi.tx')}: {latestSample ? fmtRate(latestSample.net_tx_kbps) : '—'} · {metrics?.goroutines ?? 0} {t('kpi.goroutines')}
+                  </div>
+                  <Sparkline values={rxSeries} color="#38bdf8" />
+                </div>
+              </section>
+
+              <section className="grid-hero">
+                <div className="card">
+                  <div className="section-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <h2 className="section-title">{t('chart.title')}</h2>
+                      <span className="badge badge-ok mono">LIVE</span>
+                    </div>
+                    <div className="tabs">
+                      <button type="button" className={`tab-btn ${chartTab === 'compute' ? 'active' : ''}`} onClick={() => setChartTab('compute')}>
+                        {t('chart.tabCompute')}
+                      </button>
+                      <button type="button" className={`tab-btn ${chartTab === 'network' ? 'active' : ''}`} onClick={() => setChartTab('network')}>
+                        {t('chart.tabNetwork')}
+                      </button>
+                      <button type="button" className={`tab-btn ${chartTab === 'disk' ? 'active' : ''}`} onClick={() => setChartTab('disk')}>
+                        {t('chart.tabDisk')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <LiveTelemetryChart
+                    timestamps={timestamps}
+                    series={activeChartConfig.series}
+                    yMax={activeChartConfig.yMax}
+                    yUnit={activeChartConfig.yUnit}
+                  />
+
+                  <div className="chart-stats-bar">
+                    <div className="legend-row">
+                      {activeChartConfig.series.map((s) => (
+                        <span key={s.id} className="legend-item">
+                          <span className="dot" style={{ background: s.color }} />
+                          <span>{s.label}</span>
                         </span>
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
-                          {chk.detail}
+                      ))}
+                    </div>
+                    <div className="legend-row mono tabular" style={{ color: 'var(--text-secondary)' }}>
+                      <span>{t('chart.current')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.cur.toFixed(1)}{activeChartConfig.primaryUnit}</strong></span>
+                      <span>{t('chart.average')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.avg.toFixed(1)}{activeChartConfig.primaryUnit}</strong></span>
+                      <span>{t('chart.peak')}: <strong style={{ color: 'var(--text-primary)' }}>{activeChartConfig.primaryStats.peak.toFixed(1)}{activeChartConfig.primaryUnit}</strong></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div className="section-head">
+                      <h2 className="section-title">{t('security.title')}</h2>
+                      <span className="badge badge-spark mono">{health.mode}</span>
+                    </div>
+
+                    <div className="security-top">
+                      <RadialGauge score={overview?.security_score ?? 80} label={t('security.scoreLabel')} />
+                      <div className="check-list">
+                        {(overview?.security_checks || []).map((chk) => (
+                          <div key={chk.id} className="check-row">
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              {chk.ok ? (
+                                <CheckCircle2 size={13} color="var(--status-ok)" style={{ flexShrink: 0 }} />
+                              ) : (
+                                <ShieldAlert size={13} color="var(--status-warn)" style={{ flexShrink: 0 }} />
+                              )}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {t(chk.label_key)}
+                              </span>
+                            </span>
+                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
+                              {chk.detail}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="hosting-grid">
+                    <div className="hosting-stat">
+                      <div className="hosting-stat-val tabular">{overview?.hosting_summary.domains ?? 4}</div>
+                      <div className="hosting-stat-lbl">{t('hosting.domains')}</div>
+                    </div>
+                    <div className="hosting-stat">
+                      <div className="hosting-stat-val tabular" style={{ color: 'var(--status-ok)' }}>
+                        {overview?.hosting_summary.ssl_active ?? 4}
+                      </div>
+                      <div className="hosting-stat-lbl">{t('hosting.ssl')}</div>
+                    </div>
+                    <div className="hosting-stat" style={{ cursor: 'pointer' }} onClick={() => currentUser.role !== 'customer' && goPage('accounts')}>
+                      <div className="hosting-stat-val tabular">
+                        {overview ? `${overview.hosting_summary.customers}/${overview.hosting_summary.resellers}` : '0/0'}
+                      </div>
+                      <div className="hosting-stat-lbl">{t('hosting.accounts')}</div>
+                    </div>
+                    <div className="hosting-stat">
+                      <div className="hosting-stat-val tabular">{overview?.hosting_summary.mailboxes ?? 28}</div>
+                      <div className="hosting-stat-lbl">{t('hosting.mailboxes')}</div>
+                    </div>
+                    <div className="hosting-stat">
+                      <div className="hosting-stat-val tabular">{overview?.hosting_summary.databases ?? 9}</div>
+                      <div className="hosting-stat-lbl">{t('hosting.databases')}</div>
+                    </div>
+                    <div className="hosting-stat">
+                      <div className="hosting-stat-val tabular" style={{ color: 'var(--accent-primary)' }}>
+                        {overview?.hosting_summary.plugins_active ?? 5}
+                      </div>
+                      <div className="hosting-stat-lbl">{t('hosting.plugins')}</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="grid-ops">
+                <div className="card">
+                  <div className="section-head">
+                    <h2 className="section-title">{t('services.title')}</h2>
+                    <div className="tabs">
+                      <button type="button" className={`tab-btn ${svcFilter === 'all' ? 'active' : ''}`} onClick={() => setSvcFilter('all')}>
+                        {t('services.filterAll')} ({services.length})
+                      </button>
+                      <button type="button" className={`tab-btn ${svcFilter === 'running' ? 'active' : ''}`} onClick={() => setSvcFilter('running')}>
+                        {t('services.filterRunning')}
+                      </button>
+                      <button type="button" className={`tab-btn ${svcFilter === 'stopped' ? 'active' : ''}`} onClick={() => setSvcFilter('stopped')}>
+                        {t('services.filterStopped')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>{t('services.name')}</th>
+                          <th>{t('services.category')}</th>
+                          <th>{t('services.port')}</th>
+                          <th>{t('services.status')}</th>
+                          <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredServices.map((svc) => {
+                          const isRunning = svc.status === 'running';
+                          const isBusy = busySvc === svc.name;
+                          return (
+                            <tr key={svc.name}>
+                              <td>
+                                <div style={{ fontWeight: 500 }}>{svc.display_name}</div>
+                                <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{svc.name}</div>
+                              </td>
+                              <td><span className="badge mono">{svc.category}</span></td>
+                              <td className="mono tabular">{svc.port ? `:${svc.port}` : '—'}</td>
+                              <td>
+                                <span className={`badge ${isRunning ? 'badge-ok' : ''}`}>
+                                  <span className={`dot ${isRunning ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
+                                  {isRunning ? t('services.running') : t('services.stopped')}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                <div style={{ display: 'inline-flex', gap: 5 }}>
+                                  {currentUser.role === 'admin' && (
+                                    !isRunning ? (
+                                      <button type="button" className="btn" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'start')}>
+                                        <Play size={12} />{t('services.start')}
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button type="button" className="btn" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'restart')}>
+                                          <RotateCw size={12} />{t('services.restart')}
+                                        </button>
+                                        {svc.name !== 'TulparOS-Core' && (
+                                          <button type="button" className="btn" disabled={isBusy} onClick={() => void runServiceAction(svc.name, 'stop')}>
+                                            <Square size={12} />{t('services.stop')}
+                                          </button>
+                                        )}
+                                      </>
+                                    )
+                                  )}
+                                  <button type="button" className="btn" onClick={() => setSelectedSvc(svc)}>
+                                    {t('services.inspect')}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="section-head">
+                    <div>
+                      <h2 className="section-title">{t('audit.title')}</h2>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{t('audit.subtitle')}</div>
+                    </div>
+                    <span className="badge mono tabular">{audit.length}</span>
+                  </div>
+
+                  <div className="audit-list">
+                    {audit.map((ev) => (
+                      <div key={ev.id} className="audit-row">
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span className="badge badge-accent mono">{ev.action}</span>
+                            <strong className="mono" style={{ fontSize: 12 }}>{ev.target}</strong>
+                          </div>
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                            actor={ev.actor}
+                            {ev.impersonated_by ? ` (by ${ev.impersonated_by})` : ''} · ip={ev.ip_address || '127.0.0.1'}
+                          </div>
+                        </div>
+                        <span className="mono tabular" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
+                          {ev.created_at.slice(11, 19)}
                         </span>
                       </div>
                     ))}
                   </div>
                 </div>
-              </div>
-
-              <div className="hosting-grid">
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular">{overview?.hosting_summary.domains ?? 4}</div>
-                  <div className="hosting-stat-lbl">{t('hosting.domains')}</div>
-                </div>
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular" style={{ color: 'var(--status-ok)' }}>
-                    {overview?.hosting_summary.ssl_active ?? 4}
-                  </div>
-                  <div className="hosting-stat-lbl">{t('hosting.ssl')}</div>
-                </div>
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular">
-                    {overview ? `${overview.hosting_summary.customers}/${overview.hosting_summary.resellers}` : '12/2'}
-                  </div>
-                  <div className="hosting-stat-lbl">{t('hosting.accounts')}</div>
-                </div>
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular">{overview?.hosting_summary.mailboxes ?? 28}</div>
-                  <div className="hosting-stat-lbl">{t('hosting.mailboxes')}</div>
-                </div>
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular">{overview?.hosting_summary.databases ?? 9}</div>
-                  <div className="hosting-stat-lbl">{t('hosting.databases')}</div>
-                </div>
-                <div className="hosting-stat">
-                  <div className="hosting-stat-val tabular" style={{ color: 'var(--accent-primary)' }}>
-                    {overview?.hosting_summary.plugins_active ?? 5}
-                  </div>
-                  <div className="hosting-stat-lbl">{t('hosting.plugins')}</div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 4. Bottom Operations Grid: Services Table + Live SQLite Audit Feed */}
-          <section className="grid-ops">
-            <div className="card">
-              <div className="section-head">
-                <h2 className="section-title">{t('services.title')}</h2>
-                <div className="tabs">
-                  <button
-                    type="button"
-                    className={`tab-btn ${svcFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setSvcFilter('all')}
-                  >
-                    {t('services.filterAll')} ({services.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${svcFilter === 'running' ? 'active' : ''}`}
-                    onClick={() => setSvcFilter('running')}
-                  >
-                    {t('services.filterRunning')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${svcFilter === 'stopped' ? 'active' : ''}`}
-                    onClick={() => setSvcFilter('stopped')}
-                  >
-                    {t('services.filterStopped')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>{t('services.name')}</th>
-                      <th>{t('services.category')}</th>
-                      <th>{t('services.port')}</th>
-                      <th>{t('services.status')}</th>
-                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredServices.map((svc) => {
-                      const isRunning = svc.status === 'running';
-                      const isBusy = busySvc === svc.name;
-                      return (
-                        <tr key={svc.name}>
-                          <td>
-                            <div style={{ fontWeight: 500 }}>{svc.display_name}</div>
-                            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                              {svc.name}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="badge mono">{svc.category}</span>
-                          </td>
-                          <td className="mono tabular">{svc.port ? `:${svc.port}` : '—'}</td>
-                          <td>
-                            <span className={`badge ${isRunning ? 'badge-ok' : ''}`}>
-                              <span className={`dot ${isRunning ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
-                              {isRunning ? t('services.running') : t('services.stopped')}
-                            </span>
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div style={{ display: 'inline-flex', gap: 5 }}>
-                              {!isRunning ? (
-                                <button
-                                  type="button"
-                                  className="btn"
-                                  disabled={isBusy}
-                                  onClick={() => void runServiceAction(svc.name, 'start')}
-                                >
-                                  <Play size={12} />
-                                  {t('services.start')}
-                                </button>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn"
-                                    disabled={isBusy}
-                                    onClick={() => void runServiceAction(svc.name, 'restart')}
-                                  >
-                                    <RotateCw size={12} />
-                                    {t('services.restart')}
-                                  </button>
-                                  {svc.name !== 'TulparOS-Core' && (
-                                    <button
-                                      type="button"
-                                      className="btn"
-                                      disabled={isBusy}
-                                      onClick={() => void runServiceAction(svc.name, 'stop')}
-                                    >
-                                      <Square size={12} />
-                                      {t('services.stop')}
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                              <button type="button" className="btn" onClick={() => setSelectedSvc(svc)}>
-                                {t('services.inspect')}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="section-head">
-                <div>
-                  <h2 className="section-title">{t('audit.title')}</h2>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{t('audit.subtitle')}</div>
-                </div>
-                <span className="badge mono tabular">{audit.length}</span>
-              </div>
-
-              <div className="audit-list">
-                {audit.length === 0 ? (
-                  <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12.5 }}>{t('audit.empty')}</div>
-                ) : (
-                  audit.map((ev) => (
-                    <div key={ev.id} className="audit-row">
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span className="badge badge-accent mono">{ev.action}</span>
-                          <strong className="mono" style={{ fontSize: 12 }}>
-                            {ev.target}
-                          </strong>
-                        </div>
-                        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
-                          actor={ev.actor} · ip={ev.ip_address || '127.0.0.1'}
-                        </div>
-                      </div>
-                      <span className="mono tabular" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
-                        {ev.created_at.slice(11, 19)}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </section>
+              </section>
+            </>
+          )}
         </main>
 
-        {/* Docked Bottom Quick Console */}
         {consoleOpen && (
           <section className="console-dock">
             <div className="console-head">
@@ -1050,7 +993,7 @@ export function App() {
                 <Terminal size={13} color="#38bdf8" />
                 {t('console.title')}
               </span>
-              <button type="button" className="btn btn-icon" onClick={() => setConsoleOpen(false)} aria-label="Close console">
+              <button type="button" className="btn btn-icon" onClick={() => setConsoleOpen(false)}>
                 <X size={13} />
               </button>
             </div>
@@ -1063,9 +1006,7 @@ export function App() {
               ))}
             </div>
             <form className="console-input-row" onSubmit={handleConsoleSubmit}>
-              <span className="mono" style={{ color: '#10b981' }}>
-                tulpar&gt;
-              </span>
+              <span className="mono" style={{ color: '#10b981' }}>tulpar&gt;</span>
               <input
                 className="console-input mono"
                 placeholder={t('console.hint')}
@@ -1078,92 +1019,35 @@ export function App() {
         )}
       </div>
 
-      {/* Tabbed Service Inspector Slide-Over Drawer */}
       {selectedSvc && (
         <div className="backdrop" onClick={() => setSelectedSvc(null)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="section-head" style={{ marginBottom: 0 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 16 }}>{selectedSvc.display_name}</h3>
-                <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {selectedSvc.name}
-                </div>
+                <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{selectedSvc.name}</div>
               </div>
-              <button
-                type="button"
-                className="btn btn-icon"
-                onClick={() => setSelectedSvc(null)}
-                aria-label={t('drawer.close')}
-              >
+              <button type="button" className="btn btn-icon" onClick={() => setSelectedSvc(null)}>
                 <X size={14} />
               </button>
             </div>
 
             <div className="tabs" style={{ alignSelf: 'flex-start' }}>
-              <button
-                type="button"
-                className={`tab-btn ${drawerTab === 'overview' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('overview')}
-              >
+              <button type="button" className={`tab-btn ${drawerTab === 'overview' ? 'active' : ''}`} onClick={() => setDrawerTab('overview')}>
                 {t('drawer.tabOverview')}
               </button>
-              <button
-                type="button"
-                className={`tab-btn ${drawerTab === 'logs' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('logs')}
-              >
+              <button type="button" className={`tab-btn ${drawerTab === 'logs' ? 'active' : ''}`} onClick={() => setDrawerTab('logs')}>
                 {t('drawer.tabLogs')} ({svcLogs.length})
               </button>
             </div>
 
             {drawerTab === 'overview' ? (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('services.status')}</span>
-                  <span className={`badge ${selectedSvc.status === 'running' ? 'badge-ok' : ''}`}>
-                    {selectedSvc.status}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('drawer.port')}</span>
-                  <span className="mono tabular">{selectedSvc.port ? `:${selectedSvc.port}` : '—'}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('drawer.mode')}</span>
-                  <span className="mono">{health?.mode}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('drawer.db')}</span>
-                  <span className="mono">{health?.db_status}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('drawer.vault')}</span>
-                  <span className="mono">{health?.vault_status}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => void runServiceAction(selectedSvc.name, 'restart')}
-                  >
-                    <RotateCw size={13} />
-                    {t('services.restart')}
-                  </button>
-                  {selectedSvc.name !== 'TulparOS-Core' && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() =>
-                        void runServiceAction(
-                          selectedSvc.name,
-                          selectedSvc.status === 'running' ? 'stop' : 'start'
-                        )
-                      }
-                    >
-                      {selectedSvc.status === 'running' ? t('services.stop') : t('services.start')}
-                    </button>
-                  )}
-                </div>
+                <div className="kv-row"><span>{t('services.status')}</span><span className="mono">{selectedSvc.status}</span></div>
+                <div className="kv-row"><span>{t('drawer.port')}</span><span className="mono tabular">{selectedSvc.port ? `:${selectedSvc.port}` : '—'}</span></div>
+                <div className="kv-row"><span>{t('drawer.mode')}</span><span className="mono">{health.mode}</span></div>
+                <div className="kv-row"><span>{t('drawer.db')}</span><span className="mono">{health.db_status}</span></div>
+                <div className="kv-row"><span>{t('drawer.vault')}</span><span className="mono">{health.vault_status}</span></div>
               </div>
             ) : (
               <div className="log-box mono">
@@ -1180,7 +1064,6 @@ export function App() {
         </div>
       )}
 
-      {/* Ctrl+K Command Palette Modal */}
       {cmdOpen && (
         <div className="modal-backdrop" onClick={() => setCmdOpen(false)}>
           <div className="cmd-modal" onClick={(e) => e.stopPropagation()}>
@@ -1192,25 +1075,11 @@ export function App() {
               onChange={(e) => setCmdQuery(e.target.value)}
             />
             <div className="cmd-list">
-              {cmdItems.length === 0 ? (
-                <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 13 }}>
-                  {t('cmd.noResults')}
-                </div>
-              ) : (
-                cmdItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="nav-item"
-                    onClick={() => {
-                      item.run();
-                      setCmdOpen(false);
-                    }}
-                  >
-                    <span>{item.label}</span>
-                  </button>
-                ))
-              )}
+              {cmdItems.map((item) => (
+                <button key={item.id} type="button" className="nav-item" onClick={() => { item.run(); setCmdOpen(false); }}>
+                  <span>{item.label}</span>
+                </button>
+              ))}
             </div>
           </div>
         </div>
