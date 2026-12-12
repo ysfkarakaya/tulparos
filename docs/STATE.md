@@ -23,7 +23,8 @@
   - **CodeMirror 6** sözdizimi renklendirmeli kod editörü (`web/src/components/CodeEditor.tsx`).
   - **xterm.js + Go WebSocket (`/api/v1/terminal/ws`)** gerçek etkileşimli alt konsol (`web/src/components/WebTerminal.tsx`).
   - **Mail Queue** yönetimi (`007_queue_ddns.sql` + `HostingModulesView.tsx`) ve **DDNS** arayüzü.
-  - **`React.lazy` + `manualChunks` Code-Splitting** (ana bundle `537 kB → 91 kB`, gzip `28 kB`).
+  - **Birleşik Cloudflare Entegrasyonu (`008_cloudflare.sql`, `cloudflare.go`, `CloudflarePanel.tsx`):** Gerçek Cloudflare API v4 doğrulaması (AES-256-GCM şifreli token), Zone ekleme + NS1/NS2, DNS Push/Pull, yeni domainde otomatik Cloudflare senkronu ve **Tek Tıkla Cloudflare Tunnel + Proxied CNAME**.
+  - **`React.lazy` + `manualChunks` Code-Splitting** (ana bundle `537 kB → 94 kB`, gzip `29 kB`).
   - **GitHub Release Pipeline** (`.github/workflows/release.yml`: Windows `amd64`, Linux `amd64` & `arm64`, `SHA256SUMS.txt`).
 
 ## Bilinen Ortam Notları

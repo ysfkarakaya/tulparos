@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, User } from '../types';
+import { CloudflarePanel } from './CloudflarePanel';
 import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
@@ -319,6 +320,13 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <CloudflarePanel
+          currentUser={currentUser}
+          domains={domains}
+          onToast={onToast}
+          onTunnelCreated={() => void loadData()}
+        />
+
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <div>

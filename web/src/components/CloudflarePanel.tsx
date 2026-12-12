@@ -1,0 +1,466 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  CheckCircle2,
+  Cloud,
+  Copy,
+  ExternalLink,
+  Globe,
+  Plus,
+  RefreshCw,
+  Unlink,
+  Zap,
+} from 'lucide-react';
+import { api } from '../api';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+
+export interface CloudflareStatus {
+  connected: boolean;
+  demo_mode: boolean;
+  account_id: string;
+  account_name: string;
+  auto_dns_sync: boolean;
+  default_proxied: boolean;
+  verified_at: string;
+}
+
+interface CloudflareZone {
+  id: string;
+  name: string;
+  status: string;
+  name_servers: string[];
+  plan: string;
+}
+
+interface Props {
+  currentUser: User;
+  domains: DomainItem[];
+  onToast: (msg: string) => void;
+  onTunnelCreated: () => void;
+}
+
+export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated }: Props) {
+  const { t } = useTranslation();
+  const isAdmin = currentUser.role === 'admin';
+
+  const [status, setStatus] = useState<CloudflareStatus | null>(null);
+  const [zones, setZones] = useState<CloudflareZone[]>([]);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // Add Zone Modal
+  const [zoneModal, setZoneModal] = useState(false);
+  const [zoneDomain, setZoneDomain] = useState('');
+  const [addedZoneNS, setAddedZoneNS] = useState<CloudflareZone | null>(null);
+
+  // 1-Click Tunnel Modal
+  const [oneClickOpen, setOneClickOpen] = useState(false);
+  const [ocDomainId, setOcDomainId] = useState('');
+  const [ocHostname, setOcHostname] = useState('');
+  const [ocTarget, setOcTarget] = useState('http://127.0.0.1:80');
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/status');
+      setStatus(res.cloudflare);
+      if (res.cloudflare.connected) {
+        const z = await api<{ zones: CloudflareZone[] }>('/api/v1/cloudflare/zones');
+        setZones(z.zones || []);
+      } else {
+        setZones([]);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const connect = async (rawToken: string) => {
+    setBusy(true);
+    try {
+      const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/connect', {
+        method: 'POST',
+        body: JSON.stringify({
+          api_token: rawToken,
+          auto_dns_sync: true,
+          default_proxied: true,
+        }),
+      });
+      setStatus(res.cloudflare);
+      setToken('');
+      onToast(t('cf.connectedOk'));
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Cloudflare connect failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    setBusy(true);
+    try {
+      await api('/api/v1/cloudflare/disconnect', { method: 'DELETE' });
+      onToast(t('cf.disconnectedOk'));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updatePrefs = async (autoDns: boolean, defaultProx: boolean) => {
+    try {
+      const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/prefs', {
+        method: 'PATCH',
+        body: JSON.stringify({ auto_dns_sync: autoDns, default_proxied: defaultProx }),
+      });
+      setStatus(res.cloudflare);
+      onToast(t('common.updatedOk'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    }
+  };
+
+  const handleAddZone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await api<{ zone: CloudflareZone }>('/api/v1/cloudflare/zones', {
+        method: 'POST',
+        body: JSON.stringify({ domain: zoneDomain }),
+      });
+      setZoneModal(false);
+      setZoneDomain('');
+      setAddedZoneNS(res.zone);
+      onToast(t('cf.zoneAddedOk'));
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOneClickTunnel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('/api/v1/cloudflare/tunnels/one-click', {
+        method: 'POST',
+        body: JSON.stringify({
+          domain_id: ocDomainId,
+          hostname: ocHostname,
+          local_target: ocTarget,
+        }),
+      });
+      setOneClickOpen(false);
+      setOcHostname('');
+      onToast(t('cf.tunnel1ClickOk'));
+      onTunnelCreated();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = (txt: string) => {
+    void navigator.clipboard?.writeText(txt);
+    onToast(t('topbar.copied'));
+  };
+
+  return (
+    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="section-head" style={{ marginBottom: 0 }}>
+        <div>
+          <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <Cloud size={16} color="#f59e0b" />
+            <span>{t('cf.title')}</span>
+            <InfoTip text={t('cf.tip')} />
+            {status?.connected ? (
+              <span className="badge badge-ok" style={{ fontSize: 11 }}>
+                <CheckCircle2 size={11} /> {t('cf.connected')}
+                {status.demo_mode ? ' (Demo)' : ''}
+              </span>
+            ) : (
+              <span className="badge" style={{ fontSize: 11 }}>{t('cf.disconnected')}</span>
+            )}
+          </h2>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('cf.subtitle')}</div>
+        </div>
+
+        {status?.connected && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (domains.length > 0 && !ocDomainId) {
+                  setOcDomainId(domains[0].id);
+                  setOcHostname(domains[0].name);
+                }
+                setOneClickOpen(true);
+              }}
+            >
+              <Zap size={13} /> {t('cf.oneClickTunnel')}
+            </button>
+            <button type="button" className="btn" onClick={() => setZoneModal(true)}>
+              <Plus size={13} /> {t('cf.addZone')}
+            </button>
+            <button type="button" className="btn" onClick={() => void load()} title={t('topbar.refresh')}>
+              <RefreshCw size={12} />
+            </button>
+            {isAdmin && (
+              <button type="button" className="btn btn-danger-ghost" onClick={() => void disconnect()} disabled={busy}>
+                <Unlink size={12} /> {t('cf.disconnectBtn')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!status?.connected ? (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            padding: 14,
+            borderRadius: 9,
+            border: '1px solid var(--border-subtle)',
+            background: 'var(--bg-canvas)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{t('cf.tokenHelp')}</span>
+            <a
+              href="https://dash.cloudflare.com/profile/api-tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="link-btn"
+              style={{ textDecoration: 'none' }}
+            >
+              <span>{t('cf.getTokenLink')}</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+
+          <form
+            style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void connect(token);
+            }}
+          >
+            <PasswordInput
+              style={{ flex: 1, minWidth: 260 }}
+              placeholder="Cloudflare API Token..."
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              disabled={!isAdmin || busy}
+              required
+            />
+            <button type="submit" className="btn btn-primary" disabled={!isAdmin || busy || !token.trim()}>
+              <Cloud size={13} /> {t('cf.connectBtn')}
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => void connect('cf_demo_sandbox_token')}
+              >
+                <Zap size={12} /> {t('cf.demoBtn')}
+              </button>
+            )}
+          </form>
+        </div>
+      ) : (
+        <>
+          <div className="form-grid-2">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-canvas)',
+              }}
+            >
+              <FieldLabel label={t('cf.autoDnsSync')} />
+              <ToggleSwitch
+                checked={status.auto_dns_sync}
+                disabled={!isAdmin}
+                onChange={(v) => void updatePrefs(v, status.default_proxied)}
+              />
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-canvas)',
+              }}
+            >
+              <FieldLabel label={t('cf.defaultProxied')} />
+              <ToggleSwitch
+                checked={status.default_proxied}
+                disabled={!isAdmin}
+                onChange={(v) => void updatePrefs(status.auto_dns_sync, v)}
+              />
+            </div>
+          </div>
+
+          {addedZoneNS && (
+            <div className="secret-banner mono" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+              <strong>{addedZoneNS.name} — Nameservers (NS1 / NS2):</strong>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {addedZoneNS.name_servers.map((ns) => (
+                  <button key={ns} type="button" className="copy-chip mono" onClick={() => copy(ns)}>
+                    <span>{ns}</span>
+                    <Copy size={11} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {zones.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t('cf.zonesTitle')}</th>
+                    <th>Status</th>
+                    <th>Nameservers (NS1 / NS2)</th>
+                    <th>Plan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {zones.map((z) => (
+                    <tr key={z.id}>
+                      <td className="mono"><strong>{z.name}</strong></td>
+                      <td>
+                        <span className={`badge mono ${z.status === 'active' ? 'badge-ok' : 'badge-spark'}`}>{z.status}</span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {(z.name_servers || []).map((ns) => (
+                            <button key={ns} type="button" className="copy-chip mono" onClick={() => copy(ns)}>
+                              <span>{ns}</span>
+                              <Copy size={10} />
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{z.plan || 'Free'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Add Zone Modal */}
+      <Modal
+        open={zoneModal}
+        onClose={() => setZoneModal(false)}
+        title={t('cf.addZone')}
+        subtitle={t('cf.subtitle')}
+        icon={<Globe size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setZoneModal(false)}>{t('common.cancel')}</button>
+            <button type="submit" form="cf-zone-form" className="btn btn-primary" disabled={busy}>{t('cf.addZone')}</button>
+          </>
+        }
+      >
+        <form id="cf-zone-form" className="form-stack" onSubmit={handleAddZone}>
+          <label className="field">
+            <FieldLabel label={t('domains.domainName')} />
+            <input
+              className="input mono"
+              placeholder="example.com"
+              value={zoneDomain}
+              onChange={(e) => setZoneDomain(e.target.value)}
+              autoFocus
+              required
+            />
+          </label>
+        </form>
+      </Modal>
+
+      {/* 1-Click Cloudflare Tunnel Modal */}
+      <Modal
+        open={oneClickOpen}
+        onClose={() => setOneClickOpen(false)}
+        title={t('cf.oneClickTunnel')}
+        subtitle={t('cf.oneClickSub')}
+        icon={<Zap size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setOneClickOpen(false)}>{t('common.cancel')}</button>
+            <button type="submit" form="cf-1click-form" className="btn btn-primary" disabled={busy}>
+              <Zap size={13} /> {t('cf.publishNow')}
+            </button>
+          </>
+        }
+      >
+        <form id="cf-1click-form" className="form-stack" onSubmit={handleOneClickTunnel}>
+          {domains.length > 0 && (
+            <div className="field">
+              <FieldLabel label="TulparOS Domain (optional)" />
+              <Select
+                mono
+                value={ocDomainId}
+                onChange={(val) => {
+                  setOcDomainId(val);
+                  const found = domains.find((d) => d.id === val);
+                  if (found) setOcHostname(found.name);
+                }}
+                options={[
+                  { value: '', label: 'Custom Hostname' },
+                  ...domains.map((d) => ({ value: d.id, label: d.name, badge: d.runtime_type })),
+                ]}
+              />
+            </div>
+          )}
+          <div className="form-grid-2">
+            <label className="field">
+              <FieldLabel label="Public HTTPS Hostname" />
+              <input
+                className="input mono"
+                placeholder="app.example.com"
+                value={ocHostname}
+                onChange={(e) => setOcHostname(e.target.value)}
+                required
+              />
+            </label>
+            <label className="field">
+              <FieldLabel label="Local Target" />
+              <input
+                className="input mono"
+                value={ocTarget}
+                onChange={(e) => setOcTarget(e.target.value)}
+                required
+              />
+            </label>
+          </div>
+        </form>
+      </Modal>
+    </section>
+  );
+}

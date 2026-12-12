@@ -1,0 +1,154 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/tulparos/tulparos/internal/core"
+)
+
+func (s *Server) handleCloudflareStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.hostingSvc.GetCloudflareStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cloudflare": st})
+}
+
+func (s *Server) handleCloudflareConnect(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var req struct {
+		APIToken       string `json:"api_token"`
+		AutoDNSSync    bool   `json:"auto_dns_sync"`
+		DefaultProxied bool   `json:"default_proxied"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	st, err := s.hostingSvc.ConnectCloudflare(r.Context(), req.APIToken, req.AutoDNSSync, req.DefaultProxied)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.connected", st.AccountName, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"cloudflare": st})
+}
+
+func (s *Server) handleCloudflarePrefs(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var req struct {
+		AutoDNSSync    bool `json:"auto_dns_sync"`
+		DefaultProxied bool `json:"default_proxied"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	st, err := s.hostingSvc.UpdateCloudflarePrefs(r.Context(), req.AutoDNSSync, req.DefaultProxied)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cloudflare": st})
+}
+
+func (s *Server) handleCloudflareDisconnect(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	if err := s.hostingSvc.DisconnectCloudflare(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.disconnected", "account", r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "disconnected"})
+}
+
+func (s *Server) handleCloudflareZones(w http.ResponseWriter, r *http.Request) {
+	zones, err := s.hostingSvc.ListCloudflareZones(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"zones": zones})
+}
+
+func (s *Server) handleCloudflareAddZone(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Domain string `json:"domain"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	zone, err := s.hostingSvc.AddZoneToCloudflare(r.Context(), req.Domain)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.zone_added", zone.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"zone": zone})
+}
+
+func (s *Server) handleCloudflareSyncDNS(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	domainID := chi.URLParam(r, "id")
+	var req struct {
+		Proxied *bool `json:"proxied"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	pushed, zoneID, err := s.hostingSvc.PushDNSToCloudflare(r.Context(), domainID, req.Proxied)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.dns_pushed", domainID, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"pushed": pushed, "zone_id": zoneID})
+}
+
+func (s *Server) handleCloudflarePullDNS(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	domainID := chi.URLParam(r, "id")
+	imported, err := s.hostingSvc.PullDNSFromCloudflare(r.Context(), domainID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.dns_pulled", domainID, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
+}
+
+func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		DomainID    string `json:"domain_id"`
+		Hostname    string `json:"hostname"`
+		LocalTarget string `json:"local_target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	item, cnameTarget, err := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, req.DomainID, req.Hostname, req.LocalTarget)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.tunnel_1click", item.PublicHostname, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"tunnel": item, "cname_target": cnameTarget})
+}

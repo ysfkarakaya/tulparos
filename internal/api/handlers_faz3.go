@@ -33,15 +33,38 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
-	var req core.Domain
+	var req struct {
+		core.Domain
+		AutoCloudflare *bool `json:"auto_cloudflare"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid domain payload"})
 		return
 	}
-	created, err := s.coreSvc.CreateDomain(r.Context(), &ac.User, s.sitesBaseDir(), req)
+	created, err := s.coreSvc.CreateDomain(r.Context(), &ac.User, s.sitesBaseDir(), req.Domain)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+
+	// Optional automatic Cloudflare Zone + DNS sync if connected
+	cfSynced := 0
+	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected {
+		wantSync := cfSt.AutoDNSSync
+		if req.AutoCloudflare != nil {
+			wantSync = *req.AutoCloudflare
+		}
+		if wantSync {
+			m, _ := s.adapter.CollectMetrics(r.Context())
+			ip := m.LocalIP
+			if ip == "" {
+				ip = "127.0.0.1"
+			}
+			_, _ = s.hostingSvc.ApplyDefaultDNSTemplate(r.Context(), created, ip)
+			if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), created.ID, nil); sErr == nil {
+				cfSynced = n
+			}
+		}
 	}
 
 	// Fire WordPress-style domain.created action hook across all active plugins!
@@ -57,7 +80,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		impName = ac.Impersonator.Username
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "domain.created", created.Name, r.RemoteAddr, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"domain": created})
+	writeJSON(w, http.StatusCreated, map[string]any{"domain": created, "cloudflare_synced": cfSynced})
 }
 
 func (s *Server) loadAuthorizedDomain(w http.ResponseWriter, r *http.Request) (*core.Domain, *core.AuthContext, bool) {

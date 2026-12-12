@@ -4,6 +4,7 @@ import {
   Archive,
   CheckCircle2,
   Clock,
+  Cloud,
   Code2,
   Database,
   Mail,
@@ -114,6 +115,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
+  const [cfConnected, setCfConnected] = useState(false);
   const [ddns, setDdns] = useState<{ enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
   const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
@@ -182,12 +184,14 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   const loadModuleData = useCallback(async () => {
     if (page === 'dns' && domainId) {
-      const [r, dRes] = await Promise.all([
+      const [r, dRes, cfRes] = await Promise.all([
         fetch(`/api/v1/domains/${domainId}/dns`),
         fetch('/api/v1/dns/ddns'),
+        fetch('/api/v1/cloudflare/status'),
       ]);
       if (r.ok) setDnsRecords(((await r.json()) as { records: DNSRecord[] }).records || []);
       if (dRes.ok) setDdns(((await dRes.json()) as { ddns: typeof ddns }).ddns || null);
+      if (cfRes.ok) setCfConnected(Boolean(((await cfRes.json()) as { cloudflare?: { connected?: boolean } }).cloudflare?.connected));
     } else if (page === 'mail' && domainId) {
       const [mRes, hRes, rRes, qRes] = await Promise.all([
         fetch(`/api/v1/domains/${domainId}/mailboxes`),
@@ -291,6 +295,33 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             <button type="button" className="btn btn-primary" onClick={() => void applyTemplate()}>
               <Wand2 size={13} /> {t('modules.applyTemplate')}
             </button>
+            {cfConnected && (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/sync-dns`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    const data = (await res.json()) as { pushed?: number; error?: string };
+                    onToast(res.ok ? `Cloudflare: ${data.pushed ?? 0} kayıt senkronlandı` : data.error || 'Error');
+                  }}
+                >
+                  <Cloud size={13} color="#f59e0b" /> {t('cf.pushDns')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/pull-dns`, { method: 'POST' });
+                    const data = (await res.json()) as { imported?: number; error?: string };
+                    onToast(res.ok ? `Cloudflare: ${data.imported ?? 0} kayıt içe aktarıldı` : data.error || 'Error');
+                    if (res.ok) void loadModuleData();
+                  }}
+                >
+                  <Cloud size={13} /> {t('cf.pullDns')}
+                </button>
+              </>
+            )}
             <button type="button" className="btn" onClick={() => void openBind()}>
               <Code2 size={13} /> BIND Export
             </button>

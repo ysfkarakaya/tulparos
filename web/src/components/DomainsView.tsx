@@ -61,6 +61,8 @@ export function DomainsView({
   const [newProxy, setNewProxy] = useState('http://127.0.0.1:3000');
   const [newAutoSSL, setNewAutoSSL] = useState(true);
   const [newForceHTTPS, setNewForceHTTPS] = useState(true);
+  const [cfConnected, setCfConnected] = useState(false);
+  const [newAutoCF, setNewAutoCF] = useState(true);
 
   // Hub state
   const [caddyfile, setCaddyfile] = useState('');
@@ -132,6 +134,15 @@ export function DomainsView({
   useEffect(() => {
     void loadDomains();
     void loadRuntimes();
+    void fetch('/api/v1/cloudflare/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { cloudflare?: { connected?: boolean; auto_dns_sync?: boolean } } | null) => {
+        if (d?.cloudflare?.connected) {
+          setCfConnected(true);
+          setNewAutoCF(Boolean(d.cloudflare.auto_dns_sync));
+        }
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -207,6 +218,7 @@ export function DomainsView({
         proxy_target: newProxy,
         ssl_enabled: newAutoSSL,
         force_https: newForceHTTPS,
+        auto_cloudflare: cfConnected ? newAutoCF : false,
       }),
     });
     const data = (await res.json()) as { domain?: DomainItem; error?: string };
@@ -858,6 +870,12 @@ export function DomainsView({
               <FieldLabel label={t('domains.forceHTTPS')} tip={t('tips.forceHTTPS')} />
               <ToggleSwitch checked={newForceHTTPS} onChange={setNewForceHTTPS} ariaLabel="Force HTTPS" />
             </div>
+            {cfConnected && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <FieldLabel label={t('cf.autoCloudflareDomain')} tip={t('cf.tip')} />
+                <ToggleSwitch checked={newAutoCF} onChange={setNewAutoCF} ariaLabel="Auto Cloudflare Sync" />
+              </div>
+            )}
           </div>
         </form>
       </Modal>

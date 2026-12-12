@@ -56,6 +56,7 @@ cmd/
     service_windows.go
 internal/
   api/
+    handlers_cloudflare.go
     handlers_crud.go
     handlers_faz2.go
     handlers_faz3.go
@@ -88,6 +89,7 @@ internal/
       005_runtimes.sql
       006_faz5_ecosystem.sql
       007_queue_ddns.sql
+      008_cloudflare.sql
     db_test.go
     db.go
   filemgr/
@@ -109,6 +111,8 @@ internal/
   metrics/
     collector.go
   modules/
+    cloudflare_test.go
+    cloudflare.go
     crud_updates.go
     ecosystem_test.go
     ecosystem.go
@@ -159,6 +163,7 @@ web/
       AuthViews.tsx
       AutomationView.tsx
       Charts.tsx
+      CloudflarePanel.tsx
       CodeEditor.tsx
       DomainsView.tsx
       EcosystemView.tsx
@@ -184,6 +189,358 @@ web/
 ```
 
 # Files
+
+## File: internal/api/handlers_cloudflare.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+)
+⋮----
+func (s *Server) handleCloudflareStatus(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCloudflareConnect(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		APIToken       string `json:"api_token"`
+		AutoDNSSync    bool   `json:"auto_dns_sync"`
+		DefaultProxied bool   `json:"default_proxied"`
+	}
+⋮----
+func (s *Server) handleCloudflarePrefs(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		AutoDNSSync    bool `json:"auto_dns_sync"`
+		DefaultProxied bool `json:"default_proxied"`
+	}
+⋮----
+func (s *Server) handleCloudflareDisconnect(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCloudflareZones(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCloudflareAddZone(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Domain string `json:"domain"`
+	}
+⋮----
+func (s *Server) handleCloudflareSyncDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Proxied *bool `json:"proxied"`
+	}
+⋮----
+func (s *Server) handleCloudflarePullDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID    string `json:"domain_id"`
+		Hostname    string `json:"hostname"`
+		LocalTarget string `json:"local_target"`
+	}
+```
+
+## File: internal/db/migrations/008_cloudflare.sql
+```sql
+-- 008_cloudflare.sql: Unified Cloudflare API integration (Zones, DNS Sync, 1-Click Tunnels)
+CREATE TABLE IF NOT EXISTS cloudflare_config (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    api_token_enc   TEXT NOT NULL DEFAULT '',
+    account_id      TEXT NOT NULL DEFAULT '',
+    account_name    TEXT NOT NULL DEFAULT '',
+    auto_dns_sync   INTEGER NOT NULL DEFAULT 1,
+    default_proxied INTEGER NOT NULL DEFAULT 1,
+    verified_at     TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+```
+
+## File: internal/modules/cloudflare_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestCloudflareIntegrationRealAPIAndOneClickTunnel(t *testing.T)
+⋮----
+// Mock Cloudflare v4 API server to test real HTTP calls end-to-end
+⋮----
+var body map[string]any
+⋮----
+// 1. Bad token rejected
+⋮----
+// 2. Valid token verified, encrypted & stored
+⋮----
+// 3. List zones & Add zone
+⋮----
+// 4. Push DNS to Cloudflare & Pull from Cloudflare
+⋮----
+// 5. One-Click Cloudflare Tunnel + Automatic Proxied CNAME
+⋮----
+// 6. Disconnect wipes token cleanly
+```
+
+## File: internal/modules/cloudflare.go
+```go
+package modules
+⋮----
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+⋮----
+const defaultCloudflareAPI = "https://api.cloudflare.com/client/v4"
+⋮----
+// CloudflareStatus represents the sanitized Cloudflare integration state returned to UI (never exposes raw token).
+type CloudflareStatus struct {
+	Connected      bool   `json:"connected"`
+	DemoMode       bool   `json:"demo_mode"`
+	AccountID      string `json:"account_id"`
+	AccountName    string `json:"account_name"`
+	AutoDNSSync    bool   `json:"auto_dns_sync"`
+	DefaultProxied bool   `json:"default_proxied"`
+	VerifiedAt     string `json:"verified_at"`
+}
+⋮----
+// CloudflareZone represents a domain zone in the connected Cloudflare account.
+type CloudflareZone struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Status      string   `json:"status"`
+	NameServers []string `json:"name_servers"`
+	Plan        string   `json:"plan"`
+}
+⋮----
+type cfAPIResponse struct {
+	Success bool            `json:"success"`
+	Errors  []struct{ Message string `json:"message"` } `json:"errors"`
+⋮----
+// CloudflareBaseURL overrides the API endpoint for unit testing; defaults to https://api.cloudflare.com/client/v4.
+var CloudflareBaseURL = defaultCloudflareAPI
+⋮----
+func cfHTTPClient() *http.Client
+⋮----
+func isDemoCFToken(tok string) bool
+⋮----
+func cfDo(ctx context.Context, method, path, token string, body any) (json.RawMessage, error)
+⋮----
+var reader io.Reader
+⋮----
+var env cfAPIResponse
+⋮----
+func (h *HostingService) loadCloudflareToken(ctx context.Context) (token, accountID string, status *CloudflareStatus, err error)
+⋮----
+var enc, accID, accName, verAt string
+var autoSync, defProx int
+⋮----
+// GetCloudflareStatus returns connection status without leaking the API token.
+func (h *HostingService) GetCloudflareStatus(ctx context.Context) (*CloudflareStatus, error)
+⋮----
+// ConnectCloudflare verifies a Cloudflare API Token against Cloudflare API v4 (or sandbox cf_demo_ token)
+// and persists it encrypted with AES-256-GCM.
+func (h *HostingService) ConnectCloudflare(ctx context.Context, rawToken string, autoDNSSync, defaultProxied bool) (*CloudflareStatus, error)
+⋮----
+var accID, accName string
+⋮----
+// 1. Verify token
+⋮----
+// 2. Fetch primary account ID & name
+⋮----
+var accounts []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			}
+⋮----
+var err error
+⋮----
+// UpdateCloudflarePrefs updates auto_dns_sync and default_proxied without requiring re-entering the token.
+func (h *HostingService) UpdateCloudflarePrefs(ctx context.Context, autoDNSSync, defaultProxied bool) (*CloudflareStatus, error)
+⋮----
+// DisconnectCloudflare wipes the stored Cloudflare token and configuration.
+func (h *HostingService) DisconnectCloudflare(ctx context.Context) error
+⋮----
+// ListCloudflareZones returns all zones in the connected Cloudflare account.
+func (h *HostingService) ListCloudflareZones(ctx context.Context) ([]CloudflareZone, error)
+⋮----
+// Reflect local TulparOS domains as active demo Cloudflare zones
+⋮----
+var id, name string
+⋮----
+var rawZones []struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Status      string   `json:"status"`
+		NameServers []string `json:"name_servers"`
+		Plan        struct {
+			Name string `json:"name"`
+		} `json:"plan"`
+	}
+⋮----
+// AddZoneToCloudflare adds a domain to Cloudflare and returns its assigned NS1/NS2 nameservers.
+func (h *HostingService) AddZoneToCloudflare(ctx context.Context, domainName string) (*CloudflareZone, error)
+⋮----
+var z struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Status      string   `json:"status"`
+		NameServers []string `json:"name_servers"`
+	}
+⋮----
+func (h *HostingService) findOrCreateZoneID(ctx context.Context, token, accID, domainName string) (string, error)
+⋮----
+var zones []struct {
+			ID string `json:"id"`
+		}
+⋮----
+// PushDNSToCloudflare synchronizes all TulparOS dns_records for domainID up to Cloudflare DNS.
+func (h *HostingService) PushDNSToCloudflare(ctx context.Context, domainID string, proxiedOverride *bool) (pushed int, zoneID string, err error)
+⋮----
+var domName string
+⋮----
+// Fetch existing CF records to update in place rather than duplicate
+existing := map[string]string{} // "TYPE|FQDN" -> record_id
+⋮----
+var list []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Name string `json:"name"`
+		}
+⋮----
+// PullDNSFromCloudflare imports DNS records from Cloudflare Zone into TulparOS dns_records.
+func (h *HostingService) PullDNSFromCloudflare(ctx context.Context, domainID string) (imported int, err error)
+⋮----
+var cfRecs []struct {
+		Type     string `json:"type"`
+		Name     string `json:"name"`
+		Content  string `json:"content"`
+		TTL      int    `json:"ttl"`
+		Priority int    `json:"priority"`
+		Proxied  bool   `json:"proxied"`
+	}
+⋮----
+// CreateOneClickCloudflareTunnel provisions a Cloudflare Tunnel via API, attaches the DNS CNAME
+// (<tunnel_id>.cfargotunnel.com, Proxied=true), and saves the encrypted tunnel token in TulparOS in 1 click!
+func (h *HostingService) CreateOneClickCloudflareTunnel(ctx context.Context, userID, domainID, hostname, localTarget string) (*TunnelItem, string, error)
+⋮----
+var cfTunnelID, cfTunnelToken string
+⋮----
+// 1. Create Tunnel on Cloudflare
+⋮----
+var created struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		}
+⋮----
+// Fetch token explicitly if not returned inline
+⋮----
+// 2. Configure remote ingress rule (hostname -> localTarget)
+⋮----
+// 3. Automatically create Proxied CNAME record in Cloudflare DNS
+⋮----
+// Mirror CNAME locally in TulparOS DNS if domainID was selected
+⋮----
+func rootDomainName(host string) string
+⋮----
+func minInt(a, b int) int
+```
+
+## File: web/src/components/CloudflarePanel.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  CheckCircle2,
+  Cloud,
+  Copy,
+  ExternalLink,
+  Globe,
+  Plus,
+  RefreshCw,
+  Unlink,
+  Zap,
+} from 'lucide-react';
+import { api } from '../api';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+⋮----
+export interface CloudflareStatus {
+  connected: boolean;
+  demo_mode: boolean;
+  account_id: string;
+  account_name: string;
+  auto_dns_sync: boolean;
+  default_proxied: boolean;
+  verified_at: string;
+}
+⋮----
+interface CloudflareZone {
+  id: string;
+  name: string;
+  status: string;
+  name_servers: string[];
+  plan: string;
+}
+⋮----
+interface Props {
+  currentUser: User;
+  domains: DomainItem[];
+  onToast: (msg: string) => void;
+  onTunnelCreated: () => void;
+}
+⋮----
+// Add Zone Modal
+⋮----
+// 1-Click Tunnel Modal
+⋮----
+// ignore
+⋮----
+const connect = async (rawToken: string) =>
+⋮----
+const disconnect = async () =>
+⋮----
+const updatePrefs = async (autoDns: boolean, defaultProx: boolean) =>
+⋮----
+const handleAddZone = async (e: React.FormEvent) =>
+⋮----
+const handleOneClickTunnel = async (e: React.FormEvent) =>
+⋮----
+const copy = (txt: string) =>
+⋮----
+{/* Add Zone Modal */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<FieldLabel label=
+⋮----
+{/* 1-Click Cloudflare Tunnel Modal */}
+⋮----
+setOcDomainId(val);
+```
 
 ## File: .github/workflows/release.yml
 ```yaml
@@ -235,650 +592,6 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
-```
-
-## File: internal/api/handlers_prod.go
-```go
-package api
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/gorilla/websocket"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
-)
-⋮----
-// --- 1. Public Multi-Server RemoteAgent Heartbeat (Bearer Token Authenticated) ---
-⋮----
-func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		CPUPct       float64 `json:"cpu_pct"`
-		MemPct       float64 `json:"mem_pct"`
-		DiskPct      float64 `json:"disk_pct"`
-		DomainsCount int     `json:"domains_count"`
-	}
-⋮----
-// --- 2. Real Usage Collector Manual Trigger ---
-⋮----
-func (s *Server) handleUsageScan(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 3. DDNS Watcher API ---
-⋮----
-func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Enabled     bool   `json:"enabled"`
-		Provider    string `json:"provider"`
-		IntervalSec int    `json:"interval_sec"`
-	}
-⋮----
-func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		IP string `json:"ip"`
-	}
-⋮----
-// --- 4. Mail Queue API (plan.md §11.1) ---
-⋮----
-func (s *Server) handleListMailQueue(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleEnqueueMail(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID  string `json:"domain_id"`
-		Sender    string `json:"sender"`
-		Recipient string `json:"recipient"`
-		Subject   string `json:"subject"`
-	}
-⋮----
-func (s *Server) handleRetryMailQueue(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleDeleteMailQueue(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 5. Interactive WebSocket Terminal (/api/v1/terminal/ws for xterm.js) ---
-⋮----
-var wsUpgrader = websocket.Upgrader{
-	ReadBufferSize:  2048,
-	WriteBufferSize: 2048,
-	CheckOrigin:     func(r *http.Request) bool { return true },
-}
-⋮----
-func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request)
-⋮----
-var cmdBuf strings.Builder
-⋮----
-case 0x7f, '\b': // Backspace
-⋮----
-case 0x03: // Ctrl+C
-⋮----
-func (s *Server) execTerminalLine(ctx context.Context, ac *core.AuthContext, line string) string
-⋮----
-var b strings.Builder
-```
-
-## File: internal/api/tls_test.go
-```go
-package api
-⋮----
-import (
-	"crypto/tls"
-	"path/filepath"
-	"testing"
-)
-⋮----
-func TestEnsureSelfSignedTLS(t *testing.T)
-⋮----
-// Second call reuses existing files cleanly
-```
-
-## File: internal/api/tls.go
-```go
-package api
-⋮----
-import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"fmt"
-	"math/big"
-	"net"
-	"os"
-	"path/filepath"
-	"time"
-)
-⋮----
-// EnsureSelfSignedTLS generates (or reuses) a valid ECDSA P-256 TLS certificate with SANs
-// so production TulparOS serves HTTPS by default (plan.md §11.2).
-func EnsureSelfSignedTLS(certsDir, hostname string) (certPath, keyPath string, err error)
-```
-
-## File: internal/db/migrations/007_queue_ddns.sql
-```sql
--- 007_queue_ddns.sql: Mail Queue & Dynamic DNS (DDNS) Watcher state
-CREATE TABLE IF NOT EXISTS mail_queue (
-    id          TEXT PRIMARY KEY,
-    domain_id   TEXT REFERENCES domains(id) ON DELETE CASCADE,
-    sender      TEXT NOT NULL,
-    recipient   TEXT NOT NULL,
-    subject     TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'deferred', 'sent', 'failed')),
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    last_error  TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS ddns_config (
-    id            INTEGER PRIMARY KEY CHECK (id = 1),
-    enabled       INTEGER NOT NULL DEFAULT 0,
-    provider      TEXT NOT NULL DEFAULT 'local',
-    last_ip       TEXT NOT NULL DEFAULT '',
-    interval_sec  INTEGER NOT NULL DEFAULT 300,
-    last_checked  TEXT NOT NULL DEFAULT '',
-    updated_count INTEGER NOT NULL DEFAULT 0
-);
-```
-
-## File: internal/installer/downloader_test.go
-```go
-package installer
-⋮----
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"testing"
-)
-⋮----
-func TestDownloadAndExtractSHA256Verification(t *testing.T)
-⋮----
-var zbuf bytes.Buffer
-⋮----
-// Bad SHA-256 must be rejected
-⋮----
-// Valid SHA-256 extracts cleanly
-```
-
-## File: internal/installer/downloader.go
-```go
-package installer
-⋮----
-import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
-)
-⋮----
-// DownloadAndExtract downloads a pinned third-party artifact, verifies its streaming SHA-256 digest
-// (refusing execution on mismatch per plan.md §11.2), and safely extracts .zip or .tar.gz/.tgz archives
-// with strict Zip-Slip path traversal protection.
-func DownloadAndExtract(ctx context.Context, client *http.Client, downloadURL, expectedSHA256, destDir string) (actualSHA string, extractedFiles int, err error)
-⋮----
-func extractZipSafe(archivePath, destDir string) (int, error)
-⋮----
-func extractTarGzSafe(archivePath, destDir string) (int, error)
-```
-
-## File: internal/modules/git_runner_test.go
-```go
-package modules
-⋮----
-import (
-	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"testing"
-)
-⋮----
-func TestRunRealGitDeploy(t *testing.T)
-⋮----
-// Second call fetches & resets cleanly
-```
-
-## File: internal/modules/git_runner.go
-```go
-package modules
-⋮----
-import (
-	"bytes"
-	"context"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-)
-⋮----
-// RunRealGitDeploy executes a real git clone/pull into workDir (with strict timeout) and optional build command.
-// Returns the checked-out short commit hash and combined build log.
-func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd string) (commitSHA string, logOutput string, err error)
-⋮----
-var logBuf bytes.Buffer
-⋮----
-var bcmd *exec.Cmd
-```
-
-## File: internal/modules/workers_test.go
-```go
-package modules
-⋮----
-import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"testing"
-	"time"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
-)
-⋮----
-func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T)
-⋮----
-// Write a test file inside domain root so Usage Collector counts real bytes & inodes
-⋮----
-// 1. Real Usage Collector
-⋮----
-// 2. Real 5-field Cron Matcher & Executor
-⋮----
-// 3. Real HTTP Alert Dispatcher (HMAC-SHA256 verified on httptest.Server)
-⋮----
-// 4. Real Multi-Server Agent Token Heartbeat
-⋮----
-// 5. DDNS Watcher Sync
-⋮----
-// 6. Mail Queue CRUD + Retry
-```
-
-## File: internal/modules/workers.go
-```go
-package modules
-⋮----
-import (
-	"bytes"
-	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"net/http"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
-	"time"
-)
-⋮----
-// --- 1. Real Periodic Usage Collector (Disk MB + Inodes, plan.md §11.1) ---
-⋮----
-type UsageScanResult struct {
-	UsersScanned int   `json:"users_scanned"`
-	TotalFiles   int64 `json:"total_files"`
-	TotalBytes   int64 `json:"total_bytes"`
-}
-⋮----
-// CollectDiskAndInodeUsage walks every tenant's domain roots and updates subscriptions disk/inode usage.
-func (h *HostingService) CollectDiskAndInodeUsage(ctx context.Context) (*UsageScanResult, error)
-⋮----
-type usageAcc struct {
-		bytes  int64
-		inodes int64
-	}
-⋮----
-var uid, root string
-⋮----
-// --- 2. Real 5-Field Cron Expression Matcher & Executor ---
-⋮----
-// CronMatches evaluates a standard 5-field cron expression ("min hour dom mon dow") against t.
-func CronMatches(expr string, t time.Time) bool
-⋮----
-func matchCronField(field string, val, minVal, maxVal int) bool
-⋮----
-// ExecuteCronCommand runs a cron command with a strict timeout and captures exit code, duration, and output.
-func ExecuteCronCommand(ctx context.Context, command string, sandbox bool) (exitCode int, durationMs int64, output string)
-⋮----
-// In sandbox mode only execute harmless echo/print commands directly; simulate others cleanly without touching host.
-⋮----
-var cmd *exec.Cmd
-⋮----
-// RunDueCrons checks all enabled cron jobs for the given timestamp and executes matching ones.
-func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox bool) int
-⋮----
-type job struct {
-		id, schedule, command string
-	}
-var due []job
-⋮----
-var j job
-⋮----
-// StartBackgroundWorkers launches periodic Usage Collector, Cron Scheduler, and DDNS Watcher goroutines.
-func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox bool)
-⋮----
-// Usage Collector every 5 minutes (plus initial pass after 10s)
-⋮----
-// Cron scheduler tick every 60s
-⋮----
-// --- 3. Real Outbound Alert & Webhook HTTP Dispatcher (Telegram / Discord / HMAC Webhook) ---
-⋮----
-// DispatchAlertHTTP delivers a real HTTP notification to Telegram, Discord, or a custom HMAC-SHA256 webhook.
-func DispatchAlertHTTP(ctx context.Context, client *http.Client, provider, target, secret, title, message string) (int, error)
-⋮----
-var endpoint string
-var bodyBytes []byte
-⋮----
-// Delivered via local/relay SMTP queue in production
-⋮----
-// --- 4. Real Multi-Server RemoteAgent Token-Authenticated Heartbeat ---
-⋮----
-func (h *HostingService) VerifyAndRecordAgentHeartbeat(ctx context.Context, rawToken string, cpuPct, memPct, diskPct float64, domainsCount int) (*RemoteNode, error)
-⋮----
-var id, enc string
-⋮----
-// --- 5. Dynamic DNS (DDNS) Watcher (plan.md §11.3) ---
-⋮----
-type DDNSConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Provider     string `json:"provider"`
-	LastIP       string `json:"last_ip"`
-	IntervalSec  int    `json:"interval_sec"`
-	LastChecked  string `json:"last_checked"`
-	UpdatedCount int    `json:"updated_count"`
-}
-⋮----
-func (h *HostingService) GetDDNSConfig(ctx context.Context) (*DDNSConfig, error)
-⋮----
-var cfg DDNSConfig
-var en int
-⋮----
-func (h *HostingService) SaveDDNSConfig(ctx context.Context, enabled bool, provider string, intervalSec int) (*DDNSConfig, error)
-⋮----
-func (h *HostingService) SyncDDNSIP(ctx context.Context, currentIP string) (int, *DDNSConfig, error)
-⋮----
-// --- 6. Mail Queue Management (plan.md §11.1) ---
-⋮----
-type MailQueueItem struct {
-	ID        string `json:"id"`
-	DomainID  string `json:"domain_id"`
-	Sender    string `json:"sender"`
-	Recipient string `json:"recipient"`
-	Subject   string `json:"subject"`
-	Status    string `json:"status"` // queued | deferred | sent | failed
-	Attempts  int    `json:"attempts"`
-	LastError string `json:"last_error"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
-}
-⋮----
-Status    string `json:"status"` // queued | deferred | sent | failed
-⋮----
-func (h *HostingService) ListMailQueue(ctx context.Context, domainID string) ([]MailQueueItem, error)
-⋮----
-var args []any
-⋮----
-var m MailQueueItem
-⋮----
-func (h *HostingService) EnqueueMail(ctx context.Context, domainID, sender, recipient, subject string) (*MailQueueItem, error)
-⋮----
-func (h *HostingService) RetryMailQueueItem(ctx context.Context, id string) error
-⋮----
-func (h *HostingService) DeleteMailQueueItem(ctx context.Context, id string) error
-```
-
-## File: internal/plugin/runtime_rpc_test.go
-```go
-package plugin
-⋮----
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"testing"
-)
-⋮----
-// TestHelperRPCProcess acts as a real child process speaking NDJSON when invoked by TestProcessRPCRuntime.
-func TestHelperRPCProcess(t *testing.T)
-⋮----
-var req RPCRequest
-⋮----
-func TestProcessRPCRuntime(t *testing.T)
-```
-
-## File: internal/plugin/runtime_rpc.go
-```go
-package plugin
-⋮----
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"os/exec"
-	"sync"
-	"time"
-)
-⋮----
-// RPCRequest mirrors pkg/pluginsdk.Request for Tier 2 isolated child process plugins (stdin/stdout NDJSON).
-type RPCRequest struct {
-	ID      string          `json:"id"`
-	Method  string          `json:"method"`
-	Payload json.RawMessage `json:"payload,omitempty"`
-}
-⋮----
-// RPCResponse mirrors pkg/pluginsdk.Response returned by Tier 2 process-rpc plugins.
-type RPCResponse struct {
-	ID     string `json:"id"`
-	Result any    `json:"result,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
-⋮----
-// ProcessRPCRuntime manages a single Tier 2 isolated external binary plugin over stdin/stdout NDJSON.
-type ProcessRPCRuntime struct {
-	pluginID string
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	scanner  *bufio.Scanner
-	mu       sync.Mutex
-	seq      int64
-}
-⋮----
-// StartProcessRPC spawns a Tier 2 process-rpc plugin executable and verifies health via "health" RPC.
-func StartProcessRPC(ctx context.Context, pluginID, execPath string, args ...string) (*ProcessRPCRuntime, error)
-⋮----
-// Call invokes a method on the Tier 2 child plugin process over NDJSON and awaits its reply.
-func (r *ProcessRPCRuntime) Call(ctx context.Context, method string, payload any) (*RPCResponse, error)
-⋮----
-var raw json.RawMessage
-⋮----
-var resp RPCResponse
-⋮----
-// Close shuts down the Tier 2 plugin process cleanly.
-func (r *ProcessRPCRuntime) Close() error
-```
-
-## File: internal/webstack/fastcgi_pool_test.go
-```go
-package webstack
-⋮----
-import (
-	"context"
-	"os"
-	"path/filepath"
-	"testing"
-)
-⋮----
-func TestFastCGIPoolAndCaddyValidateWrite(t *testing.T)
-```
-
-## File: internal/webstack/fastcgi_pool.go
-```go
-package webstack
-⋮----
-import (
-	"context"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"sync"
-	"time"
-)
-⋮----
-// FastCGIPoolConfig configures a Windows php-cgi.exe (or cross-platform FastCGI) worker pool
-// solving the single-request php-cgi limitation on Windows (plan.md §11.5 #1).
-type FastCGIPoolConfig struct {
-	Channel    string   // e.g. "8.3"
-	BinaryPath string   // e.g. "C:\\TulparOS\\runtimes\\php\\8.3\\php-cgi.exe"
-	BasePort   int      // e.g. 9100
-	Workers    int      // number of concurrent php-cgi workers
-	Env        []string // extra env such as PHP_FCGI_MAX_REQUESTS=500
-}
-⋮----
-Channel    string   // e.g. "8.3"
-BinaryPath string   // e.g. "C:\\TulparOS\\runtimes\\php\\8.3\\php-cgi.exe"
-BasePort   int      // e.g. 9100
-Workers    int      // number of concurrent php-cgi workers
-Env        []string // extra env such as PHP_FCGI_MAX_REQUESTS=500
-⋮----
-// FastCGIPool supervises N php-cgi worker processes with automatic restart backoff.
-type FastCGIPool struct {
-	cfg      FastCGIPoolConfig
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	running  bool
-	restarts int
-}
-⋮----
-// NewFastCGIPool creates a FastCGI worker pool supervisor.
-func NewFastCGIPool(cfg FastCGIPoolConfig) *FastCGIPool
-⋮----
-// Upstreams returns the 127.0.0.1:PORT list that Caddy php_fastcgi load-balances across.
-func (p *FastCGIPool) Upstreams() []string
-⋮----
-// Start launches all configured FastCGI workers in supervised goroutines.
-func (p *FastCGIPool) Start(parent context.Context) error
-⋮----
-// Stop gracefully terminates all supervised workers.
-func (p *FastCGIPool) Stop()
-⋮----
-// Stats returns pool running status and total restart count.
-func (p *FastCGIPool) Stats() (running bool, workers int, restarts int)
-⋮----
-func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string)
-⋮----
-// WriteValidateAndReload implements Validate-Before-Reload for Caddy site configs (plan.md §11.1):
-// writes candidate config to a temp file, runs `caddy validate` when caddyBin exists, and atomically swaps.
-func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName, content string) (validated bool, err error)
-⋮----
-// Fallback copy on cross-device rename
-```
-
-## File: web/src/components/CodeEditor.tsx
-```typescript
-import { useEffect, useRef } from 'react';
-import { EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
-import { basicSetup } from 'codemirror';
-import { php } from '@codemirror/lang-php';
-import { javascript } from '@codemirror/lang-javascript';
-import { html } from '@codemirror/lang-html';
-import { css } from '@codemirror/lang-css';
-import { json } from '@codemirror/lang-json';
-import { oneDark } from '@codemirror/theme-one-dark';
-⋮----
-interface CodeEditorProps {
-  path: string;
-  value: string;
-  onChange: (val: string) => void;
-  onSave?: () => void;
-}
-⋮----
-function langForPath(filePath: string): Extension[]
-⋮----
-export function CodeEditor({ path, value, onChange, onSave }: CodeEditorProps)
-⋮----
-// Re-create editor only when editing a different file path
-// eslint-disable-next-line react-hooks/exhaustive-deps
-```
-
-## File: web/src/components/WebTerminal.tsx
-```typescript
-import { useEffect, useRef } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-⋮----
-const onResize = () =>
-```
-
-## File: cmd/tulpar/agent.go
-```go
-package main
-⋮----
-import (
-	"bytes"
-	"context"
-	"crypto/tls"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/spf13/cobra"
-	"github.com/tulparos/tulparos/internal/osadapter"
-)
-⋮----
-func newAgentCmd() *cobra.Command
-⋮----
-var controller string
-var token string
-var interval int
-var insecure bool
-var once bool
-⋮----
-TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}, //nolint:gosec // optional for self-signed LAN controllers
 ```
 
 ## File: cmd/tulpar/plugin.go
@@ -1075,13 +788,20 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request)
 ⋮----
 func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request)
 ⋮----
-var req core.Domain
+var req struct {
+		core.Domain
+		AutoCloudflare *bool `json:"auto_cloudflare"`
+	}
+⋮----
+// Optional automatic Cloudflare Zone + DNS sync if connected
 ⋮----
 // Fire WordPress-style domain.created action hook across all active plugins!
 ⋮----
 func (s *Server) loadAuthorizedDomain(w http.ResponseWriter, r *http.Request) (*core.Domain, *core.AuthContext, bool)
 ⋮----
 func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request)
+⋮----
+var req core.Domain
 ⋮----
 func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request)
 ⋮----
@@ -1442,6 +1162,95 @@ var req struct {
 	}
 ```
 
+## File: internal/api/handlers_prod.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
+)
+⋮----
+// --- 1. Public Multi-Server RemoteAgent Heartbeat (Bearer Token Authenticated) ---
+⋮----
+func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		CPUPct       float64 `json:"cpu_pct"`
+		MemPct       float64 `json:"mem_pct"`
+		DiskPct      float64 `json:"disk_pct"`
+		DomainsCount int     `json:"domains_count"`
+	}
+⋮----
+// --- 2. Real Usage Collector Manual Trigger ---
+⋮----
+func (s *Server) handleUsageScan(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 3. DDNS Watcher API ---
+⋮----
+func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Enabled     bool   `json:"enabled"`
+		Provider    string `json:"provider"`
+		IntervalSec int    `json:"interval_sec"`
+	}
+⋮----
+func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		IP string `json:"ip"`
+	}
+⋮----
+// --- 4. Mail Queue API (plan.md §11.1) ---
+⋮----
+func (s *Server) handleListMailQueue(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleEnqueueMail(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID  string `json:"domain_id"`
+		Sender    string `json:"sender"`
+		Recipient string `json:"recipient"`
+		Subject   string `json:"subject"`
+	}
+⋮----
+func (s *Server) handleRetryMailQueue(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteMailQueue(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 5. Interactive WebSocket Terminal (/api/v1/terminal/ws for xterm.js) ---
+⋮----
+var wsUpgrader = websocket.Upgrader{
+	ReadBufferSize:  2048,
+	WriteBufferSize: 2048,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+⋮----
+func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request)
+⋮----
+var cmdBuf strings.Builder
+⋮----
+case 0x7f, '\b': // Backspace
+⋮----
+case 0x03: // Ctrl+C
+⋮----
+func (s *Server) execTerminalLine(ctx context.Context, ac *core.AuthContext, line string) string
+⋮----
+var b strings.Builder
+```
+
 ## File: internal/api/handlers_runtimes.go
 ```go
 package api
@@ -1488,6 +1297,45 @@ import (
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request)
 ⋮----
 func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request)
+```
+
+## File: internal/api/tls_test.go
+```go
+package api
+⋮----
+import (
+	"crypto/tls"
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestEnsureSelfSignedTLS(t *testing.T)
+⋮----
+// Second call reuses existing files cleanly
+```
+
+## File: internal/api/tls.go
+```go
+package api
+⋮----
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+)
+⋮----
+// EnsureSelfSignedTLS generates (or reuses) a valid ECDSA P-256 TLS certificate with SANs
+// so production TulparOS serves HTTPS by default (plan.md §11.2).
+func EnsureSelfSignedTLS(certsDir, hostname string) (certPath, keyPath string, err error)
 ```
 
 ## File: internal/auth/auth_test.go
@@ -1578,39 +1426,6 @@ func (g *BruteForceGuard) RecordFailure(key string) (lockedNow bool)
 ⋮----
 // Reset clears failure history after a successful login.
 func (g *BruteForceGuard) Reset(key string)
-```
-
-## File: internal/config/config.go
-```go
-package config
-⋮----
-import (
-	"fmt"
-	"path/filepath"
-)
-⋮----
-// Config holds runtime configuration for the TulparOS server.
-type Config struct {
-	Host       string
-	Port       int
-	Dev        bool
-	Sandbox    bool
-	TLSEnabled bool
-	DataDir    string
-	ViteURL    string
-}
-⋮----
-// DefaultConfig returns safe development-friendly defaults.
-func DefaultConfig() Config
-⋮----
-// Addr returns host:port listen address.
-func (c Config) Addr() string
-⋮----
-// DBPath returns the SQLite database path inside DataDir.
-func (c Config) DBPath() string
-⋮----
-// MasterKeyPath returns the Secrets Vault master key path inside DataDir.
-func (c Config) MasterKeyPath() string
 ```
 
 ## File: internal/core/domains_ssh.go
@@ -2168,6 +1983,32 @@ CREATE TABLE IF NOT EXISTS resource_limits (
 );
 ```
 
+## File: internal/db/migrations/007_queue_ddns.sql
+```sql
+-- 007_queue_ddns.sql: Mail Queue & Dynamic DNS (DDNS) Watcher state
+CREATE TABLE IF NOT EXISTS mail_queue (
+    id          TEXT PRIMARY KEY,
+    domain_id   TEXT REFERENCES domains(id) ON DELETE CASCADE,
+    sender      TEXT NOT NULL,
+    recipient   TEXT NOT NULL,
+    subject     TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'deferred', 'sent', 'failed')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS ddns_config (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled       INTEGER NOT NULL DEFAULT 0,
+    provider      TEXT NOT NULL DEFAULT 'local',
+    last_ip       TEXT NOT NULL DEFAULT '',
+    interval_sec  INTEGER NOT NULL DEFAULT 300,
+    last_checked  TEXT NOT NULL DEFAULT '',
+    updated_count INTEGER NOT NULL DEFAULT 0
+);
+```
+
 ## File: internal/db/db_test.go
 ```go
 package db
@@ -2452,132 +2293,6 @@ func ComputeSHA256(filePath string) (string, error)
 func VerifySHA256(filePath, expectedHex string) error
 ```
 
-## File: internal/installer/catalog.lock.json
-```json
-{
-  "schema_version": 1,
-  "description": "Pinned third-party portable service versions & SHA-256 supply-chain lock (plan.md §11.5 #6)",
-  "services": {
-    "caddy": {
-      "version": "2.9.1",
-      "license": "Apache-2.0",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_windows_amd64.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_amd64.tar.gz",
-          "sha256": "pending-release-pin"
-        },
-        "linux/arm64": {
-          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_arm64.tar.gz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "coredns": {
-      "version": "1.12.0",
-      "license": "Apache-2.0",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_windows_amd64.tgz",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_linux_amd64.tgz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "restic": {
-      "version": "0.17.3",
-      "license": "BSD-2-Clause",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_windows_amd64.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_linux_amd64.bz2",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "sftpgo": {
-      "version": "2.6.6",
-      "license": "AGPL-3.0-isolated-binary",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_windows_x86_64.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_linux_x86_64.tar.xz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "stalwart": {
-      "version": "0.11.6",
-      "license": "AGPL-3.0-isolated-binary",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/stalwartlabs/mail-server/releases/download/v0.11.6/stalwart-mail-x86_64-pc-windows-msvc.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/stalwartlabs/mail-server/releases/download/v0.11.6/stalwart-mail-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "cloudflared": {
-      "version": "2025.2.1",
-      "license": "Apache-2.0",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://github.com/cloudflare/cloudflared/releases/download/2025.2.1/cloudflared-windows-amd64.exe",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/cloudflare/cloudflared/releases/download/2025.2.1/cloudflared-linux-amd64",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "mariadb": {
-      "version": "11.4.5",
-      "license": "GPL-2.0-isolated-binary",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://archive.mariadb.org/mariadb-11.4.5/winx64-packages/mariadb-11.4.5-winx64.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://archive.mariadb.org/mariadb-11.4.5/bintar-linux-systemd-x86_64/mariadb-11.4.5-linux-systemd-x86_64.tar.gz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    },
-    "php": {
-      "version": "8.3.18",
-      "license": "PHP-3.01",
-      "artifacts": {
-        "windows/amd64": {
-          "url": "https://windows.php.net/downloads/releases/php-8.3.18-nts-Win32-vs16-x64.zip",
-          "sha256": "pending-release-pin"
-        },
-        "linux/amd64": {
-          "url": "https://github.com/static-php/static-php-cli/releases/latest/download/php-8.3-fpm-linux-x86_64.tar.gz",
-          "sha256": "pending-release-pin"
-        }
-      }
-    }
-  }
-}
-```
-
 ## File: internal/installer/cleanup_other.go
 ```go
 //go:build !windows
@@ -2606,6 +2321,62 @@ import (
 // scheduleWindowsSelfCleanup launches a detached short-lived PowerShell script from %TEMP%
 // to delete rootDir after the running tulpar.exe exits (plan.md §11.5 #2).
 func scheduleWindowsSelfCleanup(rootDir string) error
+```
+
+## File: internal/installer/downloader_test.go
+```go
+package installer
+⋮----
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestDownloadAndExtractSHA256Verification(t *testing.T)
+⋮----
+var zbuf bytes.Buffer
+⋮----
+// Bad SHA-256 must be rejected
+⋮----
+// Valid SHA-256 extracts cleanly
+```
+
+## File: internal/installer/downloader.go
+```go
+package installer
+⋮----
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+⋮----
+// DownloadAndExtract downloads a pinned third-party artifact, verifies its streaming SHA-256 digest
+// (refusing execution on mismatch per plan.md §11.2), and safely extracts .zip or .tar.gz/.tgz archives
+// with strict Zip-Slip path traversal protection.
+func DownloadAndExtract(ctx context.Context, client *http.Client, downloadURL, expectedSHA256, destDir string) (actualSHA string, extractedFiles int, err error)
+⋮----
+func extractZipSafe(archivePath, destDir string) (int, error)
+⋮----
+func extractTarGzSafe(archivePath, destDir string) (int, error)
 ```
 
 ## File: internal/installer/installer_test.go
@@ -2823,6 +2594,48 @@ var zbuf bytes.Buffer
 // 5. Security Advisor 0-100 + 1-Click Fix + Alert Channel
 ⋮----
 // 6. Multi-Server RemoteAgent & Resource Isolation
+```
+
+## File: internal/modules/git_runner_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestRunRealGitDeploy(t *testing.T)
+⋮----
+// Second call fetches & resets cleanly
+```
+
+## File: internal/modules/git_runner.go
+```go
+package modules
+⋮----
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+⋮----
+// RunRealGitDeploy executes a real git clone/pull into workDir (with strict timeout) and optional build command.
+// Returns the checked-out short commit hash and combined build log.
+func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd string) (commitSHA string, logOutput string, err error)
+⋮----
+var logBuf bytes.Buffer
+⋮----
+var bcmd *exec.Cmd
 ```
 
 ## File: internal/modules/hosting_test.go
@@ -3192,6 +3005,179 @@ func (h *HostingService) CheckRuntimeUpdates(ctx context.Context, runtimesRoot s
 func (h *HostingService) getRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
 ```
 
+## File: internal/modules/workers_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T)
+⋮----
+// Write a test file inside domain root so Usage Collector counts real bytes & inodes
+⋮----
+// 1. Real Usage Collector
+⋮----
+// 2. Real 5-field Cron Matcher & Executor
+⋮----
+// 3. Real HTTP Alert Dispatcher (HMAC-SHA256 verified on httptest.Server)
+⋮----
+// 4. Real Multi-Server Agent Token Heartbeat
+⋮----
+// 5. DDNS Watcher Sync
+⋮----
+// 6. Mail Queue CRUD + Retry
+```
+
+## File: internal/modules/workers.go
+```go
+package modules
+⋮----
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+⋮----
+// --- 1. Real Periodic Usage Collector (Disk MB + Inodes, plan.md §11.1) ---
+⋮----
+type UsageScanResult struct {
+	UsersScanned int   `json:"users_scanned"`
+	TotalFiles   int64 `json:"total_files"`
+	TotalBytes   int64 `json:"total_bytes"`
+}
+⋮----
+// CollectDiskAndInodeUsage walks every tenant's domain roots and updates subscriptions disk/inode usage.
+func (h *HostingService) CollectDiskAndInodeUsage(ctx context.Context) (*UsageScanResult, error)
+⋮----
+type usageAcc struct {
+		bytes  int64
+		inodes int64
+	}
+⋮----
+var uid, root string
+⋮----
+// --- 2. Real 5-Field Cron Expression Matcher & Executor ---
+⋮----
+// CronMatches evaluates a standard 5-field cron expression ("min hour dom mon dow") against t.
+func CronMatches(expr string, t time.Time) bool
+⋮----
+func matchCronField(field string, val, minVal, maxVal int) bool
+⋮----
+// ExecuteCronCommand runs a cron command with a strict timeout and captures exit code, duration, and output.
+func ExecuteCronCommand(ctx context.Context, command string, sandbox bool) (exitCode int, durationMs int64, output string)
+⋮----
+// In sandbox mode only execute harmless echo/print commands directly; simulate others cleanly without touching host.
+⋮----
+var cmd *exec.Cmd
+⋮----
+// RunDueCrons checks all enabled cron jobs for the given timestamp and executes matching ones.
+func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox bool) int
+⋮----
+type job struct {
+		id, schedule, command string
+	}
+var due []job
+⋮----
+var j job
+⋮----
+// StartBackgroundWorkers launches periodic Usage Collector, Cron Scheduler, and DDNS Watcher goroutines.
+func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox bool)
+⋮----
+// Usage Collector every 5 minutes (plus initial pass after 10s)
+⋮----
+// Cron scheduler tick every 60s
+⋮----
+// --- 3. Real Outbound Alert & Webhook HTTP Dispatcher (Telegram / Discord / HMAC Webhook) ---
+⋮----
+// DispatchAlertHTTP delivers a real HTTP notification to Telegram, Discord, or a custom HMAC-SHA256 webhook.
+func DispatchAlertHTTP(ctx context.Context, client *http.Client, provider, target, secret, title, message string) (int, error)
+⋮----
+var endpoint string
+var bodyBytes []byte
+⋮----
+// Delivered via local/relay SMTP queue in production
+⋮----
+// --- 4. Real Multi-Server RemoteAgent Token-Authenticated Heartbeat ---
+⋮----
+func (h *HostingService) VerifyAndRecordAgentHeartbeat(ctx context.Context, rawToken string, cpuPct, memPct, diskPct float64, domainsCount int) (*RemoteNode, error)
+⋮----
+var id, enc string
+⋮----
+// --- 5. Dynamic DNS (DDNS) Watcher (plan.md §11.3) ---
+⋮----
+type DDNSConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Provider     string `json:"provider"`
+	LastIP       string `json:"last_ip"`
+	IntervalSec  int    `json:"interval_sec"`
+	LastChecked  string `json:"last_checked"`
+	UpdatedCount int    `json:"updated_count"`
+}
+⋮----
+func (h *HostingService) GetDDNSConfig(ctx context.Context) (*DDNSConfig, error)
+⋮----
+var cfg DDNSConfig
+var en int
+⋮----
+func (h *HostingService) SaveDDNSConfig(ctx context.Context, enabled bool, provider string, intervalSec int) (*DDNSConfig, error)
+⋮----
+func (h *HostingService) SyncDDNSIP(ctx context.Context, currentIP string) (int, *DDNSConfig, error)
+⋮----
+// --- 6. Mail Queue Management (plan.md §11.1) ---
+⋮----
+type MailQueueItem struct {
+	ID        string `json:"id"`
+	DomainID  string `json:"domain_id"`
+	Sender    string `json:"sender"`
+	Recipient string `json:"recipient"`
+	Subject   string `json:"subject"`
+	Status    string `json:"status"` // queued | deferred | sent | failed
+	Attempts  int    `json:"attempts"`
+	LastError string `json:"last_error"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+⋮----
+Status    string `json:"status"` // queued | deferred | sent | failed
+⋮----
+func (h *HostingService) ListMailQueue(ctx context.Context, domainID string) ([]MailQueueItem, error)
+⋮----
+var args []any
+⋮----
+var m MailQueueItem
+⋮----
+func (h *HostingService) EnqueueMail(ctx context.Context, domainID, sender, recipient, subject string) (*MailQueueItem, error)
+⋮----
+func (h *HostingService) RetryMailQueueItem(ctx context.Context, id string) error
+⋮----
+func (h *HostingService) DeleteMailQueueItem(ctx context.Context, id string) error
+```
+
 ## File: internal/osadapter/adapter_test.go
 ```go
 package osadapter
@@ -3337,6 +3323,81 @@ func (r *SandboxJSRuntime) UpdateConfig(cfg map[string]any)
 func (r *SandboxJSRuntime) Logs() []string
 ⋮----
 func hasPerm(granted []string, perm string) bool
+```
+
+## File: internal/plugin/runtime_rpc_test.go
+```go
+package plugin
+⋮----
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+)
+⋮----
+// TestHelperRPCProcess acts as a real child process speaking NDJSON when invoked by TestProcessRPCRuntime.
+func TestHelperRPCProcess(t *testing.T)
+⋮----
+var req RPCRequest
+⋮----
+func TestProcessRPCRuntime(t *testing.T)
+```
+
+## File: internal/plugin/runtime_rpc.go
+```go
+package plugin
+⋮----
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"time"
+)
+⋮----
+// RPCRequest mirrors pkg/pluginsdk.Request for Tier 2 isolated child process plugins (stdin/stdout NDJSON).
+type RPCRequest struct {
+	ID      string          `json:"id"`
+	Method  string          `json:"method"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+⋮----
+// RPCResponse mirrors pkg/pluginsdk.Response returned by Tier 2 process-rpc plugins.
+type RPCResponse struct {
+	ID     string `json:"id"`
+	Result any    `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+⋮----
+// ProcessRPCRuntime manages a single Tier 2 isolated external binary plugin over stdin/stdout NDJSON.
+type ProcessRPCRuntime struct {
+	pluginID string
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	scanner  *bufio.Scanner
+	mu       sync.Mutex
+	seq      int64
+}
+⋮----
+// StartProcessRPC spawns a Tier 2 process-rpc plugin executable and verifies health via "health" RPC.
+func StartProcessRPC(ctx context.Context, pluginID, execPath string, args ...string) (*ProcessRPCRuntime, error)
+⋮----
+// Call invokes a method on the Tier 2 child plugin process over NDJSON and awaits its reply.
+func (r *ProcessRPCRuntime) Call(ctx context.Context, method string, payload any) (*RPCResponse, error)
+⋮----
+var raw json.RawMessage
+⋮----
+var resp RPCResponse
+⋮----
+// Close shuts down the Tier 2 plugin process cleanly.
+func (r *ProcessRPCRuntime) Close() error
 ```
 
 ## File: internal/secrets/vault_test.go
@@ -3536,6 +3597,83 @@ var b strings.Builder
 default: // static
 ```
 
+## File: internal/webstack/fastcgi_pool_test.go
+```go
+package webstack
+⋮----
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestFastCGIPoolAndCaddyValidateWrite(t *testing.T)
+```
+
+## File: internal/webstack/fastcgi_pool.go
+```go
+package webstack
+⋮----
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+)
+⋮----
+// FastCGIPoolConfig configures a Windows php-cgi.exe (or cross-platform FastCGI) worker pool
+// solving the single-request php-cgi limitation on Windows (plan.md §11.5 #1).
+type FastCGIPoolConfig struct {
+	Channel    string   // e.g. "8.3"
+	BinaryPath string   // e.g. "C:\\TulparOS\\runtimes\\php\\8.3\\php-cgi.exe"
+	BasePort   int      // e.g. 9100
+	Workers    int      // number of concurrent php-cgi workers
+	Env        []string // extra env such as PHP_FCGI_MAX_REQUESTS=500
+}
+⋮----
+Channel    string   // e.g. "8.3"
+BinaryPath string   // e.g. "C:\\TulparOS\\runtimes\\php\\8.3\\php-cgi.exe"
+BasePort   int      // e.g. 9100
+Workers    int      // number of concurrent php-cgi workers
+Env        []string // extra env such as PHP_FCGI_MAX_REQUESTS=500
+⋮----
+// FastCGIPool supervises N php-cgi worker processes with automatic restart backoff.
+type FastCGIPool struct {
+	cfg      FastCGIPoolConfig
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	running  bool
+	restarts int
+}
+⋮----
+// NewFastCGIPool creates a FastCGI worker pool supervisor.
+func NewFastCGIPool(cfg FastCGIPoolConfig) *FastCGIPool
+⋮----
+// Upstreams returns the 127.0.0.1:PORT list that Caddy php_fastcgi load-balances across.
+func (p *FastCGIPool) Upstreams() []string
+⋮----
+// Start launches all configured FastCGI workers in supervised goroutines.
+func (p *FastCGIPool) Start(parent context.Context) error
+⋮----
+// Stop gracefully terminates all supervised workers.
+func (p *FastCGIPool) Stop()
+⋮----
+// Stats returns pool running status and total restart count.
+func (p *FastCGIPool) Stats() (running bool, workers int, restarts int)
+⋮----
+func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string)
+⋮----
+// WriteValidateAndReload implements Validate-Before-Reload for Caddy site configs (plan.md §11.1):
+// writes candidate config to a temp file, runs `caddy validate` when caddyBin exists, and atomically swaps.
+func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName, content string) (validated bool, err error)
+⋮----
+// Fallback copy on cross-device rename
+```
+
 ## File: pkg/pluginsdk/sdk.go
 ```go
 // Package pluginsdk provides the public Apache-2.0 SDK for writing external TulparOS plugins
@@ -3725,6 +3863,34 @@ setHoverIdx(Math.max(0, Math.min(count - 1, idx)));
 ⋮----
 ```
 
+## File: web/src/components/CodeEditor.tsx
+```typescript
+import { useEffect, useRef } from 'react';
+import { EditorState, type Extension } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { basicSetup } from 'codemirror';
+import { php } from '@codemirror/lang-php';
+import { javascript } from '@codemirror/lang-javascript';
+import { html } from '@codemirror/lang-html';
+import { css } from '@codemirror/lang-css';
+import { json } from '@codemirror/lang-json';
+import { oneDark } from '@codemirror/theme-one-dark';
+⋮----
+interface CodeEditorProps {
+  path: string;
+  value: string;
+  onChange: (val: string) => void;
+  onSave?: () => void;
+}
+⋮----
+function langForPath(filePath: string): Extension[]
+⋮----
+export function CodeEditor({ path, value, onChange, onSave }: CodeEditorProps)
+⋮----
+// Re-create editor only when editing a different file path
+// eslint-disable-next-line react-hooks/exhaustive-deps
+```
+
 ## File: web/src/components/PluginSlot.tsx
 ```typescript
 import { Component, type ReactNode } from 'react';
@@ -3738,6 +3904,15 @@ interface BoundaryState {
 // React Error Boundary isolates buggy plugins so they can never crash TulparOS Core UI (plan.md §11.5 #7).
 ⋮----
 static getDerivedStateFromError(): BoundaryState
+```
+
+## File: web/src/components/WebTerminal.tsx
+```typescript
+import { useEffect, useRef } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+⋮----
+const onResize = () =>
 ```
 
 ## File: web/src/api.ts
@@ -3872,6 +4047,36 @@ jobs:
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
           exit 0
+```
+
+## File: cmd/tulpar/agent.go
+```go
+package main
+⋮----
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+func newAgentCmd() *cobra.Command
+⋮----
+var controller string
+var token string
+var interval int
+var insecure bool
+var once bool
+⋮----
+TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}, //nolint:gosec // optional for self-signed LAN controllers
 ```
 
 ## File: internal/api/handlers_faz2.go
@@ -4031,6 +4236,39 @@ var setupResp struct {
 // 4. Authenticated service start works with Bearer token
 ⋮----
 // 5. OpenAPI 3.1 endpoint returns valid schema
+```
+
+## File: internal/config/config.go
+```go
+package config
+⋮----
+import (
+	"fmt"
+	"path/filepath"
+)
+⋮----
+// Config holds runtime configuration for the TulparOS server.
+type Config struct {
+	Host       string
+	Port       int
+	Dev        bool
+	Sandbox    bool
+	TLSEnabled bool
+	DataDir    string
+	ViteURL    string
+}
+⋮----
+// DefaultConfig returns safe development-friendly defaults.
+func DefaultConfig() Config
+⋮----
+// Addr returns host:port listen address.
+func (c Config) Addr() string
+⋮----
+// DBPath returns the SQLite database path inside DataDir.
+func (c Config) DBPath() string
+⋮----
+// MasterKeyPath returns the Secrets Vault master key path inside DataDir.
+func (c Config) MasterKeyPath() string
 ```
 
 ## File: internal/core/service_test.go
@@ -4341,6 +4579,132 @@ var t NotificationTemplate
 ⋮----
 // RecordAudit writes a structured entry into SQLite audit_logs.
 func (s *Service) RecordAudit(ctx context.Context, actor, impersonatedBy, action, target, ip, details string)
+```
+
+## File: internal/installer/catalog.lock.json
+```json
+{
+  "schema_version": 1,
+  "description": "Pinned third-party portable service versions & SHA-256 supply-chain lock (plan.md §11.5 #6)",
+  "services": {
+    "caddy": {
+      "version": "2.9.1",
+      "license": "Apache-2.0",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_windows_amd64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_amd64.tar.gz",
+          "sha256": "pending-release-pin"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_arm64.tar.gz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "coredns": {
+      "version": "1.12.0",
+      "license": "Apache-2.0",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_windows_amd64.tgz",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/coredns/coredns/releases/download/v1.12.0/coredns_1.12.0_linux_amd64.tgz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "restic": {
+      "version": "0.17.3",
+      "license": "BSD-2-Clause",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_windows_amd64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_linux_amd64.bz2",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "sftpgo": {
+      "version": "2.6.6",
+      "license": "AGPL-3.0-isolated-binary",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_windows_x86_64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.6.6/sftpgo_v2.6.6_linux_x86_64.tar.xz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "stalwart": {
+      "version": "0.11.6",
+      "license": "AGPL-3.0-isolated-binary",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/stalwartlabs/mail-server/releases/download/v0.11.6/stalwart-mail-x86_64-pc-windows-msvc.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/stalwartlabs/mail-server/releases/download/v0.11.6/stalwart-mail-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "cloudflared": {
+      "version": "2025.2.1",
+      "license": "Apache-2.0",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://github.com/cloudflare/cloudflared/releases/download/2025.2.1/cloudflared-windows-amd64.exe",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/cloudflare/cloudflared/releases/download/2025.2.1/cloudflared-linux-amd64",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "mariadb": {
+      "version": "11.4.5",
+      "license": "GPL-2.0-isolated-binary",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://archive.mariadb.org/mariadb-11.4.5/winx64-packages/mariadb-11.4.5-winx64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://archive.mariadb.org/mariadb-11.4.5/bintar-linux-systemd-x86_64/mariadb-11.4.5-linux-systemd-x86_64.tar.gz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    },
+    "php": {
+      "version": "8.3.18",
+      "license": "PHP-3.01",
+      "artifacts": {
+        "windows/amd64": {
+          "url": "https://windows.php.net/downloads/releases/php-8.3.18-nts-Win32-vs16-x64.zip",
+          "sha256": "pending-release-pin"
+        },
+        "linux/amd64": {
+          "url": "https://github.com/static-php/static-php-cli/releases/latest/download/php-8.3-fpm-linux-x86_64.tar.gz",
+          "sha256": "pending-release-pin"
+        }
+      }
+    }
+  }
+}
 ```
 
 ## File: internal/installer/installer.go
@@ -5200,6 +5564,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, User } from '../types';
+import { CloudflarePanel } from './CloudflarePanel';
 import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 ⋮----
 export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
@@ -5513,92 +5878,6 @@ export function parseRoute(
 export function buildPath(page: AppPageId, sub?: string, tab?: string): string
 ⋮----
 export function pushRoute(page: AppPageId, sub?: string, tab?: string, replace = false): void
-```
-
-## File: cmd/tulpar/main.go
-```go
-package main
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"log/slog"
-	"net"
-	"net/http"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"runtime"
-	"syscall"
-	"time"
-	"github.com/spf13/cobra"
-	"github.com/tulparos/tulparos/internal/api"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/installer"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/web"
-)
-⋮----
-func main()
-⋮----
-func newVersionCmd() *cobra.Command
-⋮----
-func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
-⋮----
-var adapter osadapter.OSAdapter
-⋮----
-func newServeCmd() *cobra.Command
-⋮----
-func newSafeModeCmd() *cobra.Command
-⋮----
-func newInstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir     string
-		port        int
-		sandbox     bool
-		noService   bool
-		noFirewall  bool
-	)
-⋮----
-func newUninstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		yes       bool
-		keepData  bool
-		backupDir string
-		sandbox   bool
-	)
-⋮----
-func newStatusCmd() *cobra.Command
-⋮----
-var rootDir string
-⋮----
-func newUpdateCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		binary    string
-		sha256Hex string
-		healthURL string
-	)
-⋮----
-func newAuthCmd() *cobra.Command
-⋮----
-var dataDir string
-⋮----
-func newFirewallCmd() *cobra.Command
-⋮----
-func newDoctorCmd() *cobra.Command
-⋮----
-var asJSON bool
 ```
 
 ## File: internal/osadapter/windows.go
@@ -6084,6 +6363,92 @@ export interface RuntimeVersion {
 }
 ```
 
+## File: cmd/tulpar/main.go
+```go
+package main
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/api"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/installer"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/web"
+)
+⋮----
+func main()
+⋮----
+func newVersionCmd() *cobra.Command
+⋮----
+func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
+⋮----
+var adapter osadapter.OSAdapter
+⋮----
+func newServeCmd() *cobra.Command
+⋮----
+func newSafeModeCmd() *cobra.Command
+⋮----
+func newInstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir     string
+		port        int
+		sandbox     bool
+		noService   bool
+		noFirewall  bool
+	)
+⋮----
+func newUninstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		yes       bool
+		keepData  bool
+		backupDir string
+		sandbox   bool
+	)
+⋮----
+func newStatusCmd() *cobra.Command
+⋮----
+var rootDir string
+⋮----
+func newUpdateCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		binary    string
+		sha256Hex string
+		healthURL string
+	)
+⋮----
+func newAuthCmd() *cobra.Command
+⋮----
+var dataDir string
+⋮----
+func newFirewallCmd() *cobra.Command
+⋮----
+func newDoctorCmd() *cobra.Command
+⋮----
+var asJSON bool
+```
+
 ## File: web/src/components/AccountsView.tsx
 ```typescript
 import { useMemo, useState } from 'react';
@@ -6178,6 +6543,42 @@ const copySecret = (val: string) =>
 <button type="button" className="btn btn-icon btn-danger-ghost" onClick=
 ⋮----
 open=
+```
+
+## File: web/src/components/PackagesView.tsx
+```typescript
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Package, Pencil, Plus, Trash2 } from 'lucide-react';
+import type { HostingPackage, User } from '../types';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, Select } from './UI';
+⋮----
+interface PackagesViewProps {
+  currentUser: User;
+  packages: HostingPackage[];
+  onRefresh: () => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+const openCreate = () =>
+⋮----
+const openEdit = (p: HostingPackage) =>
+⋮----
+const handleSubmit = async (e: React.FormEvent) =>
+⋮----
+const handleDelete = async () =>
+⋮----
+const canManage = (p: HostingPackage) =>
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+{/* Unified Modal for Creating & Editing Package */}
+⋮----
+<FieldLabel label=
+⋮----
+open=
+⋮----
+onCancel=
 ```
 
 ## File: web/src/components/DomainsView.tsx
@@ -6301,6 +6702,7 @@ import {
   Archive,
   CheckCircle2,
   Clock,
+  Cloud,
   Code2,
   Database,
   Mail,
@@ -6418,6 +6820,8 @@ interface Props {
 ⋮----
 options=
 ⋮----
+onClick=
+⋮----
 {/* DDNS Watcher Bar (plan.md §11.3) */}
 ⋮----
 checked=
@@ -6451,7 +6855,6 @@ const createMb = async (e: React.FormEvent) =>
 ⋮----
 <button type="button" className=
 ⋮----
-onClick=
 await fetch('/api/v1/mail/queue', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
@@ -6481,167 +6884,6 @@ onTabChange?.(undefined);
 setFwTab('firewall');
 ⋮----
 onClick={() =>
-```
-
-## File: web/src/components/PackagesView.tsx
-```typescript
-import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Package, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { HostingPackage, User } from '../types';
-import { ConfirmModal, FieldLabel, InfoTip, Modal, Select } from './UI';
-⋮----
-interface PackagesViewProps {
-  currentUser: User;
-  packages: HostingPackage[];
-  onRefresh: () => void;
-  onToast: (msg: string) => void;
-}
-⋮----
-const openCreate = () =>
-⋮----
-const openEdit = (p: HostingPackage) =>
-⋮----
-const handleSubmit = async (e: React.FormEvent) =>
-⋮----
-const handleDelete = async () =>
-⋮----
-const canManage = (p: HostingPackage) =>
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-{/* Unified Modal for Creating & Editing Package */}
-⋮----
-<FieldLabel label=
-⋮----
-open=
-⋮----
-onCancel=
-```
-
-## File: internal/api/server.go
-```go
-package api
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"log/slog"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/plugin"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/internal/webstack"
-)
-⋮----
-// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
-type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
-	coreSvc    *core.Service
-	hostingSvc *modules.HostingService
-	hookBus    *hooks.Bus
-	pluginMgr *plugin.Manager
-	webDriver webstack.WebDriver
-	bfGuard   *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
-}
-⋮----
-// NewServer builds the TulparOS HTTP server router.
-func NewServer(
-	cfg config.Config,
-	store *db.Store,
-	vault *secrets.Vault,
-	adapter osadapter.OSAdapter,
-	collector *metrics.Collector,
-	uiFS fs.FS,
-	logger *slog.Logger,
-) *Server
-⋮----
-func (s *Server) seedInitialAudit()
-⋮----
-var count int
-⋮----
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) buildRouter() chi.Router
-⋮----
-// Public endpoints
-⋮----
-// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
-⋮----
-// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
-⋮----
-// Faz 3: WordPress-style Plugins & Marketplace
-⋮----
-// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
-⋮----
-// Runtime & PHP Version Manager
-⋮----
-// Faz 5: Ecosystem (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migration, Security Advisor, Alerts, Multi-Server Nodes, Resource Isolation)
-⋮----
-func (s *Server) securityHeaders(next http.Handler) http.Handler
-⋮----
-func (s *Server) devCORS(next http.Handler) http.Handler
-⋮----
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
-⋮----
-var err error
-⋮----
-func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-type auditItem struct {
-		ID             int64  `json:"id"`
-		Actor          string `json:"actor"`
-		ImpersonatedBy string `json:"impersonated_by,omitempty"`
-		Action         string `json:"action"`
-		Target         string `json:"target"`
-		IPAddress      string `json:"ip_address"`
-		CreatedAt      string `json:"created_at"`
-	}
-⋮----
-var it auditItem
-⋮----
-func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
-⋮----
-func writeJSON(w http.ResponseWriter, status int, payload any)
 ```
 
 ## File: web/src/styles/tokens.css
@@ -7214,132 +7456,131 @@ textarea.input {
 .btn-danger-ghost:hover:not(:disabled) {
 ```
 
-## File: web/src/App.tsx
-```typescript
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Activity,
-  Archive,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Clock,
-  Cloud,
-  Copy,
-  Cpu,
-  Database,
-  FolderOpen,
-  Globe,
-  HardDrive,
-  KeyRound,
-  Layers,
-  LogOut,
-  Mail,
-  Menu,
-  Moon,
-  Network,
-  Package as PackageIcon,
-  Play,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  RotateCw,
-  Search,
-  Server,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  Square,
-  Sun,
-  Terminal,
-  Users,
-  X,
-  Zap,
-} from 'lucide-react';
-import { AuthViews } from './components/AuthViews';
-import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
-import { PluginSlotList } from './components/PluginSlot';
+## File: internal/api/server.go
+```go
+package api
 ⋮----
-import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
-import type {
-  ActiveSlotItem,
-  AuditItem,
-  HealthInfo,
-  HostingPackage,
-  LogLine,
-  OverviewData,
-  ServiceStatus,
-  SystemMetrics,
-  TelemetrySample,
-  User,
-} from './types';
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
 ⋮----
-type PageId = AppPageId;
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
+type Server struct {
+	cfg       config.Config
+	store     *db.Store
+	vault     *secrets.Vault
+	adapter   osadapter.OSAdapter
+	collector *metrics.Collector
+	coreSvc    *core.Service
+	hostingSvc *modules.HostingService
+	hookBus    *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
+	bfGuard   *auth.BruteForceGuard
+	uiFS      fs.FS
+	logger    *slog.Logger
+	startedAt time.Time
+	router    chi.Router
+}
 ⋮----
-function fmtGB(bytes: number): string
+// NewServer builds the TulparOS HTTP server router.
+func NewServer(
+	cfg config.Config,
+	store *db.Store,
+	vault *secrets.Vault,
+	adapter osadapter.OSAdapter,
+	collector *metrics.Collector,
+	uiFS fs.FS,
+	logger *slog.Logger,
+) *Server
 ⋮----
-function fmtRate(kbps: number): string
+func (s *Server) seedInitialAudit()
 ⋮----
-function fmtUptime(sec: number, lang: string): string
+var count int
 ⋮----
-function calcStats(vals: number[])
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
 ⋮----
-// Apply White-Label accent color if customized on user/reseller branding
+func (s *Server) buildRouter() chi.Router
 ⋮----
-// Transient restart resilience
+// Public endpoints
 ⋮----
-const onPopState = () =>
+// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
 ⋮----
-const onKeyDown = (e: KeyboardEvent) =>
+// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
 ⋮----
-const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') =>
+// Faz 3: WordPress-style Plugins & Marketplace
 ⋮----
-const handleImpersonate = async (targetId: string) =>
+// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
 ⋮----
-const handleStopImpersonate = async () =>
+// Runtime & PHP Version Manager
 ⋮----
-const handleLogout = async () =>
+// Faz 5: Ecosystem (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migration, Security Advisor, Alerts, Multi-Server Nodes, Resource Isolation)
 ⋮----
-const copyText = (key: string, val: string) =>
+// Unified Cloudflare Integration (Zones, DNS Push/Pull, 1-Click Tunnels)
 ⋮----
-const toggleLang = () =>
+func (s *Server) securityHeaders(next http.Handler) http.Handler
 ⋮----
-const toggleTheme = () =>
+func (s *Server) devCORS(next http.Handler) http.Handler
 ⋮----
-const goPage = (p: PageId, sub?: string, tab?: string, replace = false) =>
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
 ⋮----
-v
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
 ⋮----
-<button type="button" className=
+func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
 ⋮----
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
 ⋮----
-onClick={() =>
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
 ⋮----
-{/* Impersonation Security Banner (design-system.md §4) */}
+func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
 ⋮----
-setProfileMenuOpen(false);
-setQuickCreateOpen((v)
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
 ⋮----
-title=
-aria-label=
+var err error
 ⋮----
-setQuickCreateOpen(false);
-setProfileMenuOpen((v)
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
 ⋮----
-<button type="button" className="nav-item" onClick=
+type auditItem struct {
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
+	}
 ⋮----
-void handleLogout();
+var it auditItem
 ⋮----
-onRouteChange={(sub, tab) =>
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
 ⋮----
-onTabChange=
-⋮----
-onImpersonate={(id) =>
-⋮----
-onTabChange={(tab) =>
-⋮----
-<button type="button" className="btn" onClick=
+func writeJSON(w http.ResponseWriter, status int, payload any)
 ```
 
 ## File: web/src/locales/en.json
@@ -7612,6 +7853,33 @@ onTabChange={(tab) =>
     "alertTested": "Test alert dispatched.",
     "nodeAdded": "Remote node registered — copy the agent command below.",
     "limitApplied": "Resource isolation limits applied."
+  },
+  "cf": {
+    "title": "Cloudflare Integration",
+    "subtitle": "Connect one API Token to auto-provision domains, sync DNS records, and publish zero-port Tunnels in 1 click.",
+    "tip": "Your Cloudflare API Token is encrypted with AES-256-GCM. Manage zones, DNS sync, and zero-port tunnels directly from TulparOS.",
+    "connected": "Cloudflare Connected",
+    "disconnected": "Not Connected",
+    "connectBtn": "Connect & Verify",
+    "demoBtn": "Try Sandbox Demo",
+    "disconnectBtn": "Disconnect",
+    "tokenLabel": "Cloudflare API Token",
+    "tokenHelp": "Recommended scopes: Zone (Edit), DNS (Edit), Cloudflare Tunnel (Edit).",
+    "getTokenLink": "Create API Token on Cloudflare →",
+    "autoDnsSync": "Auto-sync DNS to Cloudflare on new domains",
+    "defaultProxied": "Default Proxied (Orange Cloud / DDoS Protection)",
+    "addZone": "Add Domain to Cloudflare",
+    "zonesTitle": "Cloudflare Zones",
+    "oneClickTunnel": "1-Click Cloudflare Tunnel",
+    "oneClickSub": "Skip manual tokens and CNAME records — pick a domain and local target, TulparOS handles everything.",
+    "publishNow": "Publish in 1 Click",
+    "pushDns": "Push DNS to Cloudflare",
+    "pullDns": "Pull DNS from Cloudflare",
+    "connectedOk": "Cloudflare verified and connected securely.",
+    "disconnectedOk": "Cloudflare disconnected.",
+    "zoneAddedOk": "Zone added to Cloudflare — copy your assigned nameservers below.",
+    "tunnel1ClickOk": "Cloudflare Tunnel and Proxied CNAME provisioned in 1 click!",
+    "autoCloudflareDomain": "Auto-add to Cloudflare & Sync DNS"
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",
@@ -8040,6 +8308,33 @@ onTabChange={(tab) =>
     "nodeAdded": "Uzak sunucu düğümü eklendi — kurulum komutunu kopyalayın.",
     "limitApplied": "Kaynak izolasyonu uygulandı."
   },
+  "cf": {
+    "title": "Cloudflare Entegrasyonu",
+    "subtitle": "Tek bir API Token ile domainlerini otomatik ekle, DNS kayıtlarını senkronla ve port açmadan tek tıkla Tunnel yayınla.",
+    "tip": "Cloudflare hesabından oluşturacağın API Token AES-256-GCM ile şifrelenir. Böylece her seferinde Cloudflare paneline girmeden DNS, SSL ve tünelleri TulparOS içinden tek tıkla yönetirsin.",
+    "connected": "Cloudflare Bağlı",
+    "disconnected": "Bağlı Değil",
+    "connectBtn": "Bağlan & Doğrula",
+    "demoBtn": "Sandbox Demo ile Bağlan",
+    "disconnectBtn": "Bağlantıyı Kes",
+    "tokenLabel": "Cloudflare API Token",
+    "tokenHelp": "Gerekli izinler: Zone (Edit), DNS (Edit), Cloudflare Tunnel (Edit).",
+    "getTokenLink": "Cloudflare'den API Token al →",
+    "autoDnsSync": "Yeni domainlerde DNS'i otomatik Cloudflare'e senkronla",
+    "defaultProxied": "Varsayılan Proxy (Turuncu Bulut / DDoS Koruması)",
+    "addZone": "Domaini Cloudflare'e Ekle",
+    "zonesTitle": "Cloudflare Alan Adları (Zones)",
+    "oneClickTunnel": "Tek Tıkla Cloudflare Tunnel",
+    "oneClickSub": "Token veya CNAME ile uğraşma — alan adını ve yerel portu seç, TulparOS tüneli ve DNS kaydını senin yerine kursun.",
+    "publishNow": "Tek Tıkla Yayınla",
+    "pushDns": "Cloudflare'e Senkronla",
+    "pullDns": "Cloudflare'den Çek",
+    "connectedOk": "Cloudflare hesabı doğrulandı ve şifrelenerek bağlandı.",
+    "disconnectedOk": "Cloudflare bağlantısı kaldırıldı.",
+    "zoneAddedOk": "Domain Cloudflare'e eklendi — aşağıdan NS adreslerini kopyalayabilirsin.",
+    "tunnel1ClickOk": "Cloudflare Tunnel ve Proxied CNAME kaydı tek tıkla oluşturuldu!",
+    "autoCloudflareDomain": "Cloudflare'e Otomatik Ekle & DNS Senkronla"
+  },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",
     "subtitle": "WordPress tarzı Hook/Filter motoru, izin onay sistemi, sandbox-js ve dinamik UI Slotları.",
@@ -8194,4 +8489,132 @@ onTabChange={(tab) =>
   },
   "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
 }
+```
+
+## File: web/src/App.tsx
+```typescript
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Activity,
+  Archive,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Cloud,
+  Copy,
+  Cpu,
+  Database,
+  FolderOpen,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Layers,
+  LogOut,
+  Mail,
+  Menu,
+  Moon,
+  Network,
+  Package as PackageIcon,
+  Play,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Server,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Sun,
+  Terminal,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import { AuthViews } from './components/AuthViews';
+import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
+import { PluginSlotList } from './components/PluginSlot';
+⋮----
+import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
+import type {
+  ActiveSlotItem,
+  AuditItem,
+  HealthInfo,
+  HostingPackage,
+  LogLine,
+  OverviewData,
+  ServiceStatus,
+  SystemMetrics,
+  TelemetrySample,
+  User,
+} from './types';
+⋮----
+type PageId = AppPageId;
+⋮----
+function fmtGB(bytes: number): string
+⋮----
+function fmtRate(kbps: number): string
+⋮----
+function fmtUptime(sec: number, lang: string): string
+⋮----
+function calcStats(vals: number[])
+⋮----
+// Apply White-Label accent color if customized on user/reseller branding
+⋮----
+// Transient restart resilience
+⋮----
+const onPopState = () =>
+⋮----
+const onKeyDown = (e: KeyboardEvent) =>
+⋮----
+const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') =>
+⋮----
+const handleImpersonate = async (targetId: string) =>
+⋮----
+const handleStopImpersonate = async () =>
+⋮----
+const handleLogout = async () =>
+⋮----
+const copyText = (key: string, val: string) =>
+⋮----
+const toggleLang = () =>
+⋮----
+const toggleTheme = () =>
+⋮----
+const goPage = (p: PageId, sub?: string, tab?: string, replace = false) =>
+⋮----
+v
+⋮----
+<button type="button" className=
+⋮----
+⋮----
+onClick={() =>
+⋮----
+{/* Impersonation Security Banner (design-system.md §4) */}
+⋮----
+setProfileMenuOpen(false);
+setQuickCreateOpen((v)
+⋮----
+title=
+aria-label=
+⋮----
+setQuickCreateOpen(false);
+setProfileMenuOpen((v)
+⋮----
+<button type="button" className="nav-item" onClick=
+⋮----
+void handleLogout();
+⋮----
+onRouteChange={(sub, tab) =>
+⋮----
+onTabChange=
+⋮----
+onImpersonate={(id) =>
+⋮----
+onTabChange={(tab) =>
+⋮----
+<button type="button" className="btn" onClick=
 ```
