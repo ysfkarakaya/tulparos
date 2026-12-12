@@ -1,33 +1,34 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
   ArrowLeft,
-  Check,
   Code2,
   Copy,
+  CornerDownRight,
   ExternalLink,
-  FilePlus,
-  FileText,
-  Folder,
-  FolderPlus,
+  FolderOpen,
+  GitFork,
   Globe,
+  HardDrive,
   KeyRound,
+  Layers,
+  List,
   Loader2,
   Lock,
+  Network,
   Plus,
-  Save,
   Search,
+  Sliders,
   Trash2,
   Wrench,
 } from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
+import type { ActiveSlotItem, DomainItem, RuntimeVersion, SSHKeyItem } from '../types';
+import { DomainFileManager } from './DomainFileManager';
 import { DomainHubTabs, type DomainHubCounts, type DomainHubTabId } from './DomainHubTabs';
 import { PluginSlotList } from './PluginSlot';
 import { SiteRouterControl } from './SiteRouterControl';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
-
-const CodeEditor = lazy(() => import('./CodeEditor'));
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
@@ -82,14 +83,30 @@ export function DomainsView({
   };
   const [hubTab, setHubTab] = useState<DomainHubTabId>(() => normalizeHubTab(routeTab));
   const [domainQuery, setDomainQuery] = useState('');
+  const [listFilter, setListFilter] = useState<'all' | 'primary' | 'sub' | 'php' | 'proxy' | 'maint'>('all');
+  const [groupedView, setGroupedView] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkPhpVer, setBulkPhpVer] = useState('8.3');
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const [hubCounts, setHubCounts] = useState<DomainHubCounts>({
     subdomains: 0, dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0, redirects: 0, crons: 0,
   });
+  const [filesCount, setFilesCount] = useState(0);
+  const [diskInfo, setDiskInfo] = useState<{ size_mb: number; file_count: number } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmDelDom, setConfirmDelDom] = useState<DomainItem | null>(null);
 
+  // Clone to Subdomain modal
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [clonePrefix, setClonePrefix] = useState('staging');
+  const [cloneCopyFiles, setCloneCopyFiles] = useState(true);
+  const [cloneAutoPub, setCloneAutoPub] = useState(true);
+  const [cloning, setCloning] = useState(false);
+
   // Create form
   const [newName, setNewName] = useState('');
+  const [newBlueprint, setNewBlueprint] = useState<'blank' | 'laravel' | 'coming_soon' | 'static_spa'>('blank');
   const [newRuntime, setNewRuntime] = useState<'static' | 'php' | 'node' | 'python' | 'proxy'>('php');
   const [newVersion, setNewVersion] = useState('8.3');
   const [newProxy, setNewProxy] = useState('http://127.0.0.1:3000');
@@ -102,12 +119,8 @@ export function DomainsView({
 
   // Hub state
   const [caddyfile, setCaddyfile] = useState('');
-  const [curPath, setCurPath] = useState('');
-  const [files, setFiles] = useState<FileEntry[]>([]);
-  const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
   const [sshKeys, setSSHKeys] = useState<SSHKeyItem[]>([]);
   const [newDeployPrivate, setNewDeployPrivate] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
 
   const loadDomains = useCallback(async () => {
     const res = await fetch('/api/v1/domains');
@@ -218,12 +231,12 @@ export function DomainsView({
     if (res.ok) setCaddyfile(((await res.json()) as { caddyfile: string }).caddyfile);
   }, []);
 
-  const loadFiles = useCallback(async (domainId: string, relPath: string) => {
-    const res = await fetch(`/api/v1/domains/${domainId}/files?path=${encodeURIComponent(relPath)}`);
+  const loadDiskInfo = useCallback(async (domainId: string) => {
+    const res = await fetch(`/api/v1/domains/${domainId}/disk`);
     if (res.ok) {
-      const data = (await res.json()) as { entries: FileEntry[] };
-      setFiles(data.entries || []);
-      setCurPath(relPath);
+      const d = (await res.json()) as { size_mb: number; file_count: number };
+      setDiskInfo(d);
+      setFilesCount(d.file_count || 0);
     }
   }, []);
 
@@ -235,9 +248,9 @@ export function DomainsView({
   useEffect(() => {
     if (!selected) return;
     void loadCaddyfile(selected.id);
-    void loadFiles(selected.id, '');
+    void loadDiskInfo(selected.id);
     void loadSSHKeys();
-  }, [selected, loadCaddyfile, loadFiles, loadSSHKeys]);
+  }, [selected, loadCaddyfile, loadDiskInfo, loadSSHKeys]);
 
   const handleCreate = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -249,6 +262,7 @@ export function DomainsView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newName.trim(),
+          blueprint: newBlueprint,
           runtime_type: newRuntime,
           runtime_version: newRuntime === 'static' || newRuntime === 'proxy' ? '' : newVersion,
           proxy_target: newProxy,
@@ -265,11 +279,62 @@ export function DomainsView({
       }
       setCreateOpen(false);
       setNewName('');
+      setNewBlueprint('blank');
       onToast(t('domains.createdOk'));
       await loadDomains();
       if (data.domain) openDomain(data.domain);
     } finally {
       setCreating(false);
+    }
+  };
+
+  const runBulkAction = async (action: 'set_php' | 'maintenance_on' | 'maintenance_off' | 'ssl_on' | 'ssl_off', value = '') => {
+    if (selectedIds.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const res = await fetch('/api/v1/domains/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selectedIds, action, value }),
+      });
+      const data = (await res.json()) as { updated?: number; error?: string };
+      if (!res.ok) {
+        onToast(data.error || 'Toplu işlem başarısız');
+        return;
+      }
+      onToast(`${data.updated ?? 0} domain güncellendi!`);
+      setSelectedIds([]);
+      await loadDomains();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleClone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !clonePrefix.trim() || cloning) return;
+    setCloning(true);
+    try {
+      const res = await fetch(`/api/v1/domains/${selected.id}/clone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prefix: clonePrefix.trim(),
+          copy_files: cloneCopyFiles,
+          auto_publish: cloneAutoPub,
+        }),
+      });
+      const data = (await res.json()) as { domain?: DomainItem; copied_files?: number; error?: string };
+      if (!res.ok) {
+        onToast(data.error || 'Klonlama başarısız');
+        return;
+      }
+      setCloneOpen(false);
+      onToast(`${data.domain?.name || 'Alt domain'} oluşturuldu (${data.copied_files ?? 0} dosya kopyalandı)!`);
+      await loadDomains();
+      if (data.domain) openDomain(data.domain, 'overview');
+    } finally {
+      setCloning(false);
     }
   };
 
@@ -308,81 +373,6 @@ export function DomainsView({
     }
   };
 
-  const openEditor = async (entry: FileEntry) => {
-    if (!selected) return;
-    if (entry.is_dir) {
-      void loadFiles(selected.id, entry.path);
-      return;
-    }
-    const res = await fetch(`/api/v1/domains/${selected.id}/files/content?path=${encodeURIComponent(entry.path)}`);
-    if (res.ok) {
-      const data = (await res.json()) as { path: string; content: string };
-      setEditingFile(data);
-    } else {
-      const err = (await res.json()) as { error?: string };
-      onToast(err.error || 'Cannot read file');
-    }
-  };
-
-  const saveEditor = async () => {
-    if (!selected || !editingFile) return;
-    const res = await fetch(`/api/v1/domains/${selected.id}/files/content`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(editingFile),
-    });
-    if (res.ok) {
-      onToast(t('domains.fileSaved'));
-      setEditingFile(null);
-      void loadFiles(selected.id, curPath);
-    }
-  };
-
-  const createNewFile = async () => {
-    if (!selected) return;
-    const fname = window.prompt(t('domains.newFilePrompt'), 'test.php');
-    if (!fname) return;
-    const target = curPath ? `${curPath}/${fname}` : fname;
-    await fetch(`/api/v1/domains/${selected.id}/files/content`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: target, content: '' }),
-    });
-    void loadFiles(selected.id, curPath);
-  };
-
-  const createNewFolder = async () => {
-    if (!selected) return;
-    const dname = window.prompt(t('domains.newFolderPrompt'), 'assets');
-    if (!dname) return;
-    const target = curPath ? `${curPath}/${dname}` : dname;
-    await fetch(`/api/v1/domains/${selected.id}/files/mkdir`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: target }),
-    });
-    void loadFiles(selected.id, curPath);
-  };
-
-  const zipEntry = async (entry: FileEntry) => {
-    if (!selected) return;
-    const res = await fetch(`/api/v1/domains/${selected.id}/files/zip`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: entry.path }),
-    });
-    if (res.ok) {
-      onToast('ZIP created');
-      void loadFiles(selected.id, curPath);
-    }
-  };
-
-  const deleteEntry = async (entry: FileEntry) => {
-    if (!selected) return;
-    const res = await fetch(`/api/v1/domains/${selected.id}/files?path=${encodeURIComponent(entry.path)}`, { method: 'DELETE' });
-    if (res.ok) void loadFiles(selected.id, curPath);
-  };
-
   const generateDeployKey = async () => {
     if (!selected) return;
     const res = await fetch(`/api/v1/domains/${selected.id}/deploy-key`, { method: 'POST' });
@@ -394,12 +384,59 @@ export function DomainsView({
     }
   };
 
-  const copyVal = (key: string, val: string) => {
+  const copyVal = (_key: string, val: string) => {
     void navigator.clipboard?.writeText(val);
-    setCopied(key);
     onToast(t('topbar.copied'));
-    window.setTimeout(() => setCopied(null), 1500);
   };
+
+  // Group primary domains with their subdomains for the Tree List View
+  const domainRows = useMemo(() => {
+    const q = domainQuery.trim().toLowerCase();
+    const matchesFilter = (d: DomainItem) => {
+      if (q && !d.name.toLowerCase().includes(q) && !d.runtime_type.toLowerCase().includes(q)) return false;
+      if (listFilter === 'primary' && d.type !== 'primary') return false;
+      if (listFilter === 'sub' && d.type === 'primary') return false;
+      if (listFilter === 'php' && d.runtime_type !== 'php') return false;
+      if (listFilter === 'proxy' && !['node', 'python', 'proxy'].includes(d.runtime_type)) return false;
+      if (listFilter === 'maint' && !d.maintenance_mode) return false;
+      return true;
+    };
+
+    const filtered = domains.filter(matchesFilter);
+    if (!groupedView || listFilter === 'sub') {
+      return filtered.map((d) => ({ domain: d, isChild: false }));
+    }
+
+    const byId = new Map(filtered.map((d) => [d.id, d]));
+    const childrenByParent = new Map<string, DomainItem[]>();
+    const roots: DomainItem[] = [];
+
+    for (const d of filtered) {
+      let parentId = d.parent_domain_id && byId.has(d.parent_domain_id) ? d.parent_domain_id : '';
+      if (!parentId && d.type !== 'primary') {
+        const parentMatch = filtered.find(
+          (p) => p.id !== d.id && d.name.toLowerCase().endsWith('.' + p.name.toLowerCase()),
+        );
+        if (parentMatch) parentId = parentMatch.id;
+      }
+      if (parentId) {
+        const arr = childrenByParent.get(parentId) || [];
+        arr.push(d);
+        childrenByParent.set(parentId, arr);
+      } else {
+        roots.push(d);
+      }
+    }
+
+    const out: Array<{ domain: DomainItem; isChild: boolean }> = [];
+    for (const r of roots) {
+      out.push({ domain: r, isChild: false });
+      for (const ch of childrenByParent.get(r.id) || []) {
+        out.push({ domain: ch, isChild: true });
+      }
+    }
+    return out;
+  }, [domains, domainQuery, listFilter, groupedView]);
 
   const domainPluginSlots = uiSlots.filter((s) => s.slot === 'domain.tabs');
 
@@ -559,81 +596,14 @@ export function DomainsView({
     );
 
     const renderFilesSlot = () => (
-      <section className="card">
-        <div className="section-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>/{curPath}</span>
-            <button type="button" className="copy-chip mono" onClick={() => copyVal('root', selected.document_root)}>
-              <span>{selected.document_root}</span>
-              {copied === 'root' ? <Check size={11} color="var(--status-ok)" /> : <Copy size={11} />}
-            </button>
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {curPath && (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  const parent = curPath.includes('/') ? curPath.slice(0, curPath.lastIndexOf('/')) : '';
-                  void loadFiles(selected.id, parent);
-                }}
-              >
-                ..
-              </button>
-            )}
-            <button type="button" className="btn" onClick={() => void createNewFile()}>
-              <FilePlus size={13} /> {t('domains.newFile')}
-            </button>
-            <button type="button" className="btn" onClick={() => void createNewFolder()}>
-              <FolderPlus size={13} /> {t('domains.newFolder')}
-            </button>
-          </div>
-        </div>
-
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Size</th>
-                <th>Modified</th>
-                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {files.map((f) => (
-                <tr key={f.path}>
-                  <td>
-                    <button
-                      type="button"
-                      className="nav-item"
-                      style={{ padding: '2px 4px', color: 'var(--text-primary)' }}
-                      onClick={() => void openEditor(f)}
-                    >
-                      <span className="nav-item-left">
-                        {f.is_dir ? <Folder size={14} color="#f59e0b" /> : <FileText size={14} color="#38bdf8" />}
-                        <span className="mono">{f.name}</span>
-                      </span>
-                    </button>
-                  </td>
-                  <td className="mono tabular">{f.is_dir ? '—' : `${f.size} B`}</td>
-                  <td className="mono tabular">{f.mod_time.replace('T', ' ').replace('Z', '')}</td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: 5 }}>
-                      <button type="button" className="btn" onClick={() => void zipEntry(f)} title="Zip">
-                        <Archive size={12} />
-                      </button>
-                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteEntry(f)} title="Delete">
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <DomainFileManager
+        domain={selected}
+        onToast={onToast}
+        onFilesCountChange={(n) => {
+          setFilesCount(n);
+          void loadDiskInfo(selected.id);
+        }}
+      />
     );
 
     const renderSshSlot = () => (
@@ -692,36 +662,79 @@ export function DomainsView({
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Compact Modern Identity & 6-Tab Bar */}
+        {/* Modern Domain Identity Bar with Instant Domain Switcher + Persistent Status Strip */}
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn" style={{ padding: '5px 9px' }} onClick={closeDomain} title={t('nav.domains')}>
                 <ArrowLeft size={13} />
               </button>
               <span className={`dot ${selected.maintenance_mode ? 'dot-warn' : 'dot-ok dot-pulse'}`} />
-              <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700 }} className="mono">{selected.name}</h1>
+              {domains.length > 1 ? (
+                <Select
+                  mono
+                  size="sm"
+                  width={235}
+                  value={selected.id}
+                  onChange={(nextId) => {
+                    const target = domains.find((d) => d.id === nextId);
+                    if (target) openDomain(target, hubTab);
+                  }}
+                  options={domains.map((d) => ({
+                    value: d.id,
+                    label: d.name,
+                    badge: `${d.runtime_type.toUpperCase()} ${d.runtime_version || ''}`.trim(),
+                  }))}
+                />
+              ) : (
+                <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700 }} className="mono">{selected.name}</h1>
+              )}
               <a
                 href={`https://${selected.name}`}
                 target="_blank"
                 rel="noreferrer"
                 className="badge badge-accent mono"
-                style={{ textDecoration: 'none', padding: '3px 9px' }}
+                style={{ textDecoration: 'none', padding: '4px 9px' }}
               >
                 <span>https://{selected.name}</span>
                 <ExternalLink size={10} />
               </a>
-              <span className="badge mono" style={{ fontSize: 11 }}>
+              <button
+                type="button"
+                className="badge mono"
+                style={{ fontSize: 11, cursor: 'pointer', border: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)' }}
+                onClick={() => changeHubTab('web')}
+                title="Runtime / PHP ayarlarına git"
+              >
                 {selected.runtime_type.toUpperCase()} {selected.runtime_version}
-              </span>
+              </button>
               {selected.ssl_enabled && (
                 <span className="badge badge-ok" style={{ fontSize: 11 }}>
                   <Lock size={10} /> SSL
                 </span>
               )}
+              {diskInfo && (
+                <span className="badge mono tabular" style={{ fontSize: 11 }} title="Site disk kullanımı ve dosya sayısı">
+                  <HardDrive size={10} /> {diskInfo.size_mb < 0.1 ? '<0.1' : diskInfo.size_mb.toFixed(1)} MB · {diskInfo.file_count} dosya
+                </span>
+              )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setClonePrefix('staging');
+                  setCloneCopyFiles(true);
+                  setCloneAutoPub(cfConnected);
+                  setCloneOpen(true);
+                }}
+                title="Bu siteyi dosya ve ayarlarıyla yeni bir alt domaine klonla (Staging)"
+              >
+                <GitFork size={12} />
+                <span>Klonla (Staging)</span>
+              </button>
               <button
                 type="button"
                 className={`btn ${selected.maintenance_mode ? 'btn-primary' : ''}`}
@@ -750,7 +763,7 @@ export function DomainsView({
               {t('hub.tabSubdomains')} ({hubCounts.subdomains})
             </button>
             <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
-              {t('hub.tabFilesSftp')} ({files.length})
+              {t('hub.tabFilesSftp')} ({filesCount})
             </button>
             <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
               {t('hub.tabWebPhp')}
@@ -776,7 +789,7 @@ export function DomainsView({
         <DomainHubTabs
           domain={selected}
           tab={hubTab}
-          filesCount={files.length}
+          filesCount={filesCount}
           sshCount={sshKeys.length}
           pluginSlotsCount={domainPluginSlots.length}
           renderFilesSlot={renderFilesSlot}
@@ -790,36 +803,56 @@ export function DomainsView({
           onToast={onToast}
           onCountsChange={setHubCounts}
         />
-        {/* Code Editor Modal */}
+
+        {/* Clone to Subdomain (Staging) Modal */}
         <Modal
-          open={Boolean(editingFile)}
-          onClose={() => setEditingFile(null)}
-          title={<span className="mono">{editingFile?.path}</span>}
-          subtitle={t('domains.editFileSub')}
-          icon={<Code2 size={16} />}
-          size="lg"
+          open={cloneOpen}
+          onClose={() => setCloneOpen(false)}
+          title="Siteyi Alt Domaine Klonla (Staging)"
+          subtitle={`${selected.name} sitesinin dosyaları ve PHP/Web ayarları yeni alt domaine kopyalanır.`}
+          icon={<GitFork size={16} />}
           footer={
             <>
-              <button type="button" className="btn" onClick={() => setEditingFile(null)}>
-                {t('common.cancel')}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={() => void saveEditor()}>
-                <Save size={13} /> {t('packages.save')}
+              <button type="button" className="btn" disabled={cloning} onClick={() => setCloneOpen(false)}>{t('common.cancel')}</button>
+              <button type="submit" form="clone-domain-form" className="btn btn-primary" disabled={cloning || !clonePrefix.trim()}>
+                {cloning ? <Loader2 size={13} className="t-spin" /> : <GitFork size={13} />}
+                <span>{cloning ? 'Klonlanıyor...' : 'Klonla ve Oluştur'}</span>
               </button>
             </>
           }
         >
-          {editingFile && (
-            <Suspense fallback={<div className="mono" style={{ padding: 16, color: 'var(--text-muted)' }}>CodeMirror 6 loading...</div>}>
-              <CodeEditor
-                path={editingFile.path}
-                value={editingFile.content}
-                onChange={(next) => setEditingFile({ ...editingFile, content: next })}
-                onSave={() => void saveEditor()}
-              />
-            </Suspense>
-          )}
+          <form id="clone-domain-form" className="form-stack" onSubmit={handleClone}>
+            <label className="field">
+              <FieldLabel label="Alt Domain Ön Eki (örn. staging, test2, dev)" />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  autoFocus
+                  className="input mono"
+                  placeholder="staging"
+                  value={clonePrefix}
+                  onChange={(e) => setClonePrefix(e.target.value)}
+                  required
+                />
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                  .{selected.name.split('.').slice(-2).join('.')}
+                </span>
+              </div>
+            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <FieldLabel label="Tüm site dosyalarını (public_html) kopyala" />
+                <ToggleSwitch checked={cloneCopyFiles} onChange={setCloneCopyFiles} />
+              </div>
+              {cfConnected && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <FieldLabel label="Cloudflare DNS + Aktif Tünele otomatik bağla" />
+                  <ToggleSwitch checked={cloneAutoPub} onChange={setCloneAutoPub} />
+                </div>
+              )}
+            </div>
+          </form>
         </Modal>
+
         <ConfirmModal
           open={Boolean(confirmDelDom)}
           message={confirmDelDom ? t('common.confirmDeleteMsg', { name: confirmDelDom.name }) : ''}
@@ -830,32 +863,53 @@ export function DomainsView({
     );
   }
 
-  // --- DOMAINS LIST VIEW ---
-  const filteredDomains = domains.filter((d) =>
-    !domainQuery.trim() || d.name.toLowerCase().includes(domainQuery.trim().toLowerCase()),
-  );
+  // --- MODERN TREE / GROUPED DOMAINS LIST VIEW ---
+  const toggleRowCheck = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const allChecked = domainRows.length > 0 && selectedIds.length === domainRows.length;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {isAdmin && <SiteRouterControl isAdmin={true} onToast={onToast} />}
 
-      <section className="card">
-        <div className="section-head">
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="section-head" style={{ marginBottom: 0 }}>
           <div>
             <h2 className="section-title">{t('domains.title')}</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('domains.subtitle')}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             {domains.length > 0 && (
-              <div className="t-input-wrap has-prefix" style={{ width: 200 }}>
-                <span className="t-input-prefix"><Search size={13} /></span>
-                <input
-                  className="input input-sm"
-                  placeholder={t('hub.searchDomains')}
-                  value={domainQuery}
-                  onChange={(e) => setDomainQuery(e.target.value)}
-                />
-              </div>
+              <>
+                <div className="t-input-wrap has-prefix" style={{ width: 210 }}>
+                  <span className="t-input-prefix"><Search size={13} /></span>
+                  <input
+                    className="input input-sm"
+                    placeholder={t('hub.searchDomains')}
+                    value={domainQuery}
+                    onChange={(e) => setDomainQuery(e.target.value)}
+                  />
+                </div>
+                <div className="tabs">
+                  <button
+                    type="button"
+                    className={`tab-btn ${groupedView ? 'active' : ''}`}
+                    onClick={() => setGroupedView(true)}
+                    title="Ana domainlerin altında alt domainleri grupla"
+                  >
+                    <Layers size={12} /> Gruplu
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${!groupedView ? 'active' : ''}`}
+                    onClick={() => setGroupedView(false)}
+                    title="Düz liste görünümü"
+                  >
+                    <List size={12} /> Düz
+                  </button>
+                </div>
+              </>
             )}
             <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
               <Plus size={14} />
@@ -863,6 +917,73 @@ export function DomainsView({
             </button>
           </div>
         </div>
+
+        {/* Filter Chips & Bulk Operations Bar */}
+        {domains.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div className="tabs">
+              {[
+                { id: 'all', label: `Tümü (${domains.length})` },
+                { id: 'primary', label: `Ana (${domains.filter((d) => d.type === 'primary').length})` },
+                { id: 'sub', label: `Alt (${domains.filter((d) => d.type !== 'primary').length})` },
+                { id: 'php', label: 'PHP' },
+                { id: 'proxy', label: 'Node / Proxy' },
+                { id: 'maint', label: 'Bakım Modu' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`tab-btn ${listFilter === f.id ? 'active' : ''}`}
+                  onClick={() => setListFilter(f.id as typeof listFilter)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {selectedIds.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  padding: '5px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-accent)',
+                  background: 'var(--bg-canvas)',
+                }}
+              >
+                <span className="badge badge-accent mono">{selectedIds.length} seçili</span>
+                <Select
+                  mono
+                  size="sm"
+                  width={110}
+                  value={bulkPhpVer}
+                  onChange={setBulkPhpVer}
+                  options={versionOptionsFor('php', bulkPhpVer)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={bulkBusy}
+                  onClick={() => void runBulkAction('set_php', bulkPhpVer)}
+                >
+                  PHP Uygula
+                </button>
+                <button type="button" className="btn" disabled={bulkBusy} onClick={() => void runBulkAction('maintenance_on')}>
+                  Bakım Aç
+                </button>
+                <button type="button" className="btn" disabled={bulkBusy} onClick={() => void runBulkAction('maintenance_off')}>
+                  Canlıya Al
+                </button>
+                <button type="button" className="btn" disabled={bulkBusy} onClick={() => void runBulkAction('ssl_on')}>
+                  SSL Aç
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {domains.length === 0 ? (
           <div className="card" style={{ background: 'var(--bg-elevated)', textAlign: 'center', padding: 28 }}>
@@ -877,57 +998,108 @@ export function DomainsView({
             <table className="table">
               <thead>
                 <tr>
+                  <th style={{ width: 32 }}>
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      onChange={() => setSelectedIds(allChecked ? [] : domainRows.map((r) => r.domain.id))}
+                    />
+                  </th>
                   <th>Domain</th>
                   <th>Runtime</th>
-                  <th>SSL / Durum</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                  <th>Durum</th>
+                  <th style={{ textAlign: 'right' }}>Hızlı Erişim &amp; İşlemler</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredDomains.map((d) => (
-                  <tr key={d.id} style={{ cursor: 'pointer' }} onClick={() => openDomain(d)}>
-                    <td>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <strong className="mono">{d.name}</strong>
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.document_root}</span>
-                      </div>
-                    </td>
-                    <td><span className="badge badge-accent mono">{d.runtime_type.toUpperCase()} {d.runtime_version}</span></td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <span className={`badge ${d.ssl_enabled ? 'badge-ok' : ''}`}>
-                          {d.ssl_enabled ? 'HTTPS' : 'HTTP'}
-                        </span>
-                        {d.maintenance_mode && <span className="badge badge-spark">{t('hub.maintStatus')}</span>}
-                      </div>
-                    </td>
-                    <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
-                      <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <a
-                          href={`https://${d.name}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn"
-                          style={{ textDecoration: 'none' }}
-                          title={`https://${d.name}`}
-                        >
-                          <ExternalLink size={12} />
-                        </a>
-                        <button type="button" className="btn btn-primary" onClick={() => openDomain(d)}>
-                          {t('domains.openHub')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          title={t('common.delete')}
-                          onClick={() => setConfirmDelDom(d)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {domainRows.map(({ domain: d, isChild }) => {
+                  const checked = selectedIds.includes(d.id);
+                  return (
+                    <tr
+                      key={d.id}
+                      style={{
+                        cursor: 'pointer',
+                        background: checked ? 'var(--accent-soft)' : undefined,
+                      }}
+                      onClick={() => openDomain(d)}
+                    >
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={checked} onChange={() => toggleRowCheck(d.id)} />
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: isChild ? 20 : 0 }}>
+                          {isChild && <CornerDownRight size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span className={`dot ${d.maintenance_mode ? 'dot-warn' : 'dot-ok'}`} />
+                              <strong className="mono">{d.name}</strong>
+                              {d.type !== 'primary' && (
+                                <span className="badge mono" style={{ fontSize: 10 }}>
+                                  {d.type === 'alias' ? 'alias' : 'alt domain'}
+                                </span>
+                              )}
+                              {d.custom_root_subpath && (
+                                <span className="badge mono" style={{ fontSize: 10 }}>/{d.custom_root_subpath}</span>
+                              )}
+                            </div>
+                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {d.document_root}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="badge badge-accent mono">{d.runtime_type.toUpperCase()} {d.runtime_version}</span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                          <span className={`badge ${d.ssl_enabled ? 'badge-ok' : ''}`}>
+                            {d.ssl_enabled ? 'HTTPS' : 'HTTP'}
+                          </span>
+                          {d.maintenance_mode && <span className="badge badge-spark">{t('hub.maintStatus')}</span>}
+                          {d.blocked_ips_csv && <span className="badge mono" style={{ fontSize: 10 }}>IP Engel</span>}
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                          <button type="button" className="btn btn-icon" title="Dosya Yöneticisi" onClick={() => openDomain(d, 'files')}>
+                            <FolderOpen size={12} />
+                          </button>
+                          <button type="button" className="btn btn-icon" title="DNS & Yayın" onClick={() => openDomain(d, 'dns')}>
+                            <Network size={12} />
+                          </button>
+                          <button type="button" className="btn btn-icon" title="PHP, Web & Güvenlik" onClick={() => openDomain(d, 'web')}>
+                            <Sliders size={12} />
+                          </button>
+                          <button type="button" className="btn btn-icon" title="Yedek & Cron" onClick={() => openDomain(d, 'backups')}>
+                            <Archive size={12} />
+                          </button>
+                          <a
+                            href={`https://${d.name}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-icon"
+                            style={{ textDecoration: 'none' }}
+                            title={`https://${d.name}`}
+                          >
+                            <ExternalLink size={12} />
+                          </a>
+                          <button type="button" className="btn btn-primary" onClick={() => openDomain(d)}>
+                            {t('domains.openHub')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
+                            title={t('common.delete')}
+                            onClick={() => setConfirmDelDom(d)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -973,6 +1145,25 @@ export function DomainsView({
               required
             />
           </label>
+
+          <div className="field">
+            <FieldLabel label="Başlangıç Şablonu (Blueprint)" />
+            <Select
+              value={newBlueprint}
+              onChange={(v) => {
+                const bp = v as typeof newBlueprint;
+                setNewBlueprint(bp);
+                if (bp === 'laravel') handleEngineChange('php');
+                if (bp === 'static_spa') handleEngineChange('static');
+              }}
+              options={[
+                { value: 'blank', label: 'Boş Site (Varsayılan)', description: 'Temiz public_html başlangıcı' },
+                { value: 'laravel', label: 'Laravel / Modern PHP', description: 'public/ alt dizini otomatik ayarlanır' },
+                { value: 'coming_soon', label: 'Yakında Yayında Sayfası', description: 'Hazır karanlık tema bekleme sayfası' },
+                { value: 'static_spa', label: 'Statik SPA (React / Vue)', description: 'Static motor + SPA fallback hazır' },
+              ]}
+            />
+          </div>
 
           <div className="form-grid-2">
             <div className="field">

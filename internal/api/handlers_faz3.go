@@ -89,17 +89,24 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
 		core.Domain
-		AutoCloudflare       *bool `json:"auto_cloudflare"`
-		AutoCloudflareTunnel *bool `json:"auto_cloudflare_tunnel"`
+		Blueprint            string `json:"blueprint"` // blank | laravel | coming_soon | static_spa | node_proxy
+		AutoCloudflare       *bool  `json:"auto_cloudflare"`
+		AutoCloudflareTunnel *bool  `json:"auto_cloudflare_tunnel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid domain payload"})
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Blueprint), "laravel") && strings.TrimSpace(req.CustomRootSubpath) == "" {
+		req.CustomRootSubpath = "public"
+	}
 	created, err := s.coreSvc.CreateDomain(r.Context(), &ac.User, s.sitesBaseDir(), req.Domain)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if strings.TrimSpace(req.Blueprint) != "" {
+		core.ApplyDomainBlueprint(created.DocumentRoot, created.Name, req.Blueprint)
 	}
 	caddyValidated, _ := s.syncDomainCaddy(r.Context(), created)
 

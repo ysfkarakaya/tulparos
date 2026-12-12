@@ -809,6 +809,9 @@ func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, d
 		case "postgresql":
 			cmd = exec.CommandContext(ctx, "pg_dump", "-w", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", user, name)
 			cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
+		case "valkey":
+			// Ephemeral cache store — not an SQL database dump target.
+			continue
 		default:
 			return dumped, fmt.Errorf("unsupported dump engine %s for %s", engine, name)
 		}

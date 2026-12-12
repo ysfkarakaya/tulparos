@@ -9,12 +9,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/tulparos/tulparos/internal/auth"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -73,12 +75,27 @@ type Domain struct {
 	PHPSettings       DomainPHPSettings `json:"php_settings"`
 	SSLEnabled        bool              `json:"ssl_enabled"`
 	ForceHTTPS        bool              `json:"force_https"`
-	MaintenanceMode   bool              `json:"maintenance_mode"`
-	SecurityHeaders   bool              `json:"security_headers"`
-	DirectoryListing  bool              `json:"directory_listing"`
-	IPAddress         string            `json:"ip_address"`
-	Status            string            `json:"status"`
-	CreatedAt         string            `json:"created_at"`
+	MaintenanceMode    bool              `json:"maintenance_mode"`
+	MaintenanceTitle   string            `json:"maintenance_title,omitempty"`
+	MaintenanceMessage string            `json:"maintenance_message,omitempty"`
+	BlockedIPsCSV      string            `json:"blocked_ips_csv,omitempty"`
+	SecurityHeaders    bool              `json:"security_headers"`
+	DirectoryListing   bool              `json:"directory_listing"`
+	IPAddress          string            `json:"ip_address"`
+	Status             string            `json:"status"`
+	CreatedAt          string            `json:"created_at"`
+}
+
+// DomainProtection represents a per-domain HTTP Basic Auth rule for a directory or the entire site.
+type DomainProtection struct {
+	ID           string `json:"id"`
+	DomainID     string `json:"domain_id"`
+	PathPrefix   string `json:"path_prefix"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"-"`
+	Realm        string `json:"realm"`
+	Enabled      bool   `json:"enabled"`
+	CreatedAt    string `json:"created_at"`
 }
 
 // EffectiveDocumentRoot returns DocumentRoot joined safely with CustomRootSubpath (e.g. "public" for Laravel).
@@ -201,6 +218,7 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 const domainSelectCols = `id, user_id, node_id, COALESCE(parent_domain_id, ''), name, type, document_root,
 	COALESCE(custom_root_subpath, ''), runtime_type, runtime_version, proxy_target, php_extensions_json,
 	COALESCE(php_ini_json, '{}'), ssl_enabled, force_https, maintenance_mode,
+	COALESCE(maintenance_title, ''), COALESCE(maintenance_message, ''), COALESCE(blocked_ips_csv, ''),
 	COALESCE(security_headers, 1), COALESCE(directory_listing, 0), ip_address, status, created_at`
 
 func scanDomainRow(scanner interface{ Scan(dest ...any) error }) (Domain, error) {
@@ -210,7 +228,8 @@ func scanDomainRow(scanner interface{ Scan(dest ...any) error }) (Domain, error)
 	err := scanner.Scan(
 		&d.ID, &d.UserID, &d.NodeID, &d.ParentDomainID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.CustomRootSubpath, &d.RuntimeType, &d.RuntimeVersion, &d.ProxyTarget, &extJSON,
-		&phpJSON, &ssl, &fhttps, &maint, &secHdr, &dirList, &d.IPAddress, &d.Status, &d.CreatedAt,
+		&phpJSON, &ssl, &fhttps, &maint, &d.MaintenanceTitle, &d.MaintenanceMessage, &d.BlockedIPsCSV,
+		&secHdr, &dirList, &d.IPAddress, &d.Status, &d.CreatedAt,
 	)
 	if err != nil {
 		return d, err
@@ -363,12 +382,14 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Dom
 			runtime_type = ?, runtime_version = ?, proxy_target = ?, php_extensions_json = ?,
 			php_ini_json = ?, custom_root_subpath = ?,
 			ssl_enabled = ?, force_https = ?, maintenance_mode = ?,
+			maintenance_title = ?, maintenance_message = ?, blocked_ips_csv = ?,
 			security_headers = ?, directory_listing = ?, ip_address = ?,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?
 	`, upd.RuntimeType, upd.RuntimeVersion, upd.ProxyTarget, string(extJSON),
 		string(phpJSON), subpath,
 		boolToInt(upd.SSLEnabled), boolToInt(upd.ForceHTTPS), boolToInt(upd.MaintenanceMode),
+		strings.TrimSpace(upd.MaintenanceTitle), strings.TrimSpace(upd.MaintenanceMessage), strings.TrimSpace(upd.BlockedIPsCSV),
 		boolToInt(upd.SecurityHeaders), boolToInt(upd.DirectoryListing), upd.IPAddress, id)
 	if err != nil {
 		return nil, err
@@ -564,6 +585,154 @@ func (s *Service) ListSSHKeys(ctx context.Context, userID string) ([]SSHKey, err
 func (s *Service) DeleteSSHKey(ctx context.Context, userID, keyID string) error {
 	_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM ssh_keys WHERE id = ? AND user_id = ?`, keyID, userID)
 	return err
+}
+
+// ListDomainProtections returns active & disabled HTTP Basic Auth protections for a domain.
+func (s *Service) ListDomainProtections(ctx context.Context, domainID string) ([]DomainProtection, error) {
+	rows, err := s.store.Reader.QueryContext(ctx, `
+		SELECT id, domain_id, path_prefix, username, password_hash, realm, enabled, created_at
+		FROM domain_protections WHERE domain_id = ? ORDER BY created_at DESC
+	`, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []DomainProtection{}
+	for rows.Next() {
+		var p DomainProtection
+		var en int
+		if err := rows.Scan(&p.ID, &p.DomainID, &p.PathPrefix, &p.Username, &p.PasswordHash, &p.Realm, &en, &p.CreatedAt); err == nil {
+			p.Enabled = en == 1
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// CreateDomainProtection adds an HTTP Basic Auth rule for a directory or the entire domain.
+func (s *Service) CreateDomainProtection(ctx context.Context, domainID, pathPrefix, username, password, realm string) (*DomainProtection, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, errors.New("username is required")
+	}
+	if len(password) < 4 {
+		return nil, errors.New("password must be at least 4 characters")
+	}
+	pathPrefix = strings.TrimSpace(pathPrefix)
+	if pathPrefix == "" {
+		pathPrefix = "/"
+	}
+	if !strings.HasPrefix(pathPrefix, "/") {
+		pathPrefix = "/" + pathPrefix
+	}
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		realm = "TulparOS Protected Area"
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	id := uuid.NewString()
+	_, err = s.store.Writer.ExecContext(ctx, `
+		INSERT INTO domain_protections (id, domain_id, path_prefix, username, password_hash, realm, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, 1)
+	`, id, domainID, pathPrefix, username, hash, realm)
+	if err != nil {
+		return nil, err
+	}
+	return &DomainProtection{
+		ID: id, DomainID: domainID, PathPrefix: pathPrefix, Username: username, Realm: realm, Enabled: true,
+	}, nil
+}
+
+// DeleteDomainProtection deletes a Basic Auth rule scoped strictly to domainID.
+func (s *Service) DeleteDomainProtection(ctx context.Context, domainID, protID string) error {
+	_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM domain_protections WHERE id = ? AND domain_id = ?`, protID, domainID)
+	return err
+}
+
+// ApplyDomainBlueprint initializes starter files/subpaths for a newly provisioned domain.
+func ApplyDomainBlueprint(docRoot, domainName, blueprint string) {
+	switch strings.ToLower(strings.TrimSpace(blueprint)) {
+	case "laravel":
+		pubDir := filepath.Join(docRoot, "public")
+		_ = os.MkdirAll(pubDir, 0o750)
+		_ = os.WriteFile(filepath.Join(pubDir, "index.php"), []byte(fmt.Sprintf("<?php\n// Laravel Public Entrypoint — %s (TulparOS)\necho '<h1>%s — Laravel Hazır (public/)</h1>';\n", domainName, domainName)), 0o640)
+	case "coming_soon":
+		html := fmt.Sprintf(`<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s — Yakında Yayında</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0}main{max-width:460px;padding:34px;border:1px solid #242b38;border-radius:14px;background:#12161f;text-align:center}h1{margin:0 0 10px;font-size:22px}p{margin:0;color:#94a3b8;line-height:1.6}</style>
+</head><body><main><h1>%s</h1><p>Çok yakında yayındayız. Sitemiz TulparOS üzerinde hazırlanıyor.</p></main></body></html>`, domainName, domainName)
+		_ = os.WriteFile(filepath.Join(docRoot, "index.html"), []byte(html), 0o640)
+	case "static_spa":
+		html := fmt.Sprintf(`<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0}</style>
+</head><body><div id="root"><h1>%s — Static / SPA Hazır</h1></div></body></html>`, domainName, domainName)
+		_ = os.WriteFile(filepath.Join(docRoot, "index.html"), []byte(html), 0o640)
+	}
+}
+
+// CloneDomainToSubdomain provisions a new subdomain under source (or source's parent) and copies site files & web settings.
+func (s *Service) CloneDomainToSubdomain(ctx context.Context, owner *User, source *Domain, sitesBaseDir, prefix string, copyFiles bool) (*Domain, int, error) {
+	parent := source
+	if source.ParentDomainID != "" {
+		if p, err := s.GetDomain(ctx, source.ParentDomainID); err == nil {
+			parent = p
+		}
+	}
+	cloned, err := s.CreateSubdomain(ctx, owner, parent, sitesBaseDir, prefix, "subdomain", source.RuntimeType, source.RuntimeVersion, source.ProxyTarget)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Copy custom subpath, security headers, directory listing, and PHP settings
+	cloned.CustomRootSubpath = source.CustomRootSubpath
+	cloned.SecurityHeaders = source.SecurityHeaders
+	cloned.DirectoryListing = source.DirectoryListing
+	cloned.PHPExtensions = source.PHPExtensions
+	cloned.PHPSettings = source.PHPSettings
+	if upd, uErr := s.UpdateDomain(ctx, cloned.ID, *cloned); uErr == nil {
+		cloned = upd
+	}
+	_, _ = s.UpdateDomainPHPSettings(ctx, cloned, source.PHPSettings)
+
+	copiedCount := 0
+	if copyFiles {
+		_ = os.Remove(filepath.Join(cloned.DocumentRoot, "index.html"))
+		_ = filepath.Walk(source.DocumentRoot, func(p string, st os.FileInfo, wErr error) error {
+			if wErr != nil || st == nil {
+				return nil
+			}
+			rel, rErr := filepath.Rel(source.DocumentRoot, p)
+			if rErr != nil || rel == "." {
+				return nil
+			}
+			target := filepath.Join(cloned.DocumentRoot, rel)
+			if st.IsDir() {
+				return os.MkdirAll(target, 0o750)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return nil
+			}
+			in, err := os.Open(p)
+			if err != nil {
+				return nil
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+			if err != nil {
+				_ = in.Close()
+				return nil
+			}
+			if _, err := io.Copy(out, in); err == nil {
+				copiedCount++
+			}
+			_ = out.Close()
+			_ = in.Close()
+			return nil
+		})
+	}
+	return cloned, copiedCount, nil
 }
 
 func boolToInt(b bool) int {

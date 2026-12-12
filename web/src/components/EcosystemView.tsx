@@ -462,7 +462,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.archive_name}</div>
                         </td>
                         <td className="mono tabular">{m.files_count} files · {m.dbs_count} DB · {m.dns_count} DNS</td>
-                        <td><span className={m.status === 'completed' ? 'badge badge-ok' : 'badge badge-warn'}>{m.status === 'pending_import' ? t('eco.migPending') : m.status}</span></td>
+                        <td><span className={m.status === 'completed' ? 'badge badge-ok' : 'badge badge-spark'}>{m.status === 'pending_import' ? t('eco.migPending') : m.status}</span></td>
                         <td style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
                             <button type="button" className="btn" onClick={() => setLogModal({ title: m.archive_name, text: m.log_text })}>

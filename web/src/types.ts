@@ -215,11 +215,36 @@ export interface DomainItem {
   ssl_enabled: boolean;
   force_https: boolean;
   maintenance_mode: boolean;
+  maintenance_title?: string;
+  maintenance_message?: string;
+  blocked_ips_csv?: string;
   security_headers?: boolean;
   directory_listing?: boolean;
   ip_address: string;
   status: string;
   created_at: string;
+}
+
+export interface DomainProtectionItem {
+  id: string;
+  domain_id: string;
+  path_prefix: string;
+  username: string;
+  realm: string;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface DomainLogItem {
+  timestamp: string;
+  host: string;
+  method: string;
+  path: string;
+  status: number;
+  duration_ms: number;
+  client_ip: string;
+  is_error: boolean;
+  message?: string;
 }
 
 export interface FileEntry {

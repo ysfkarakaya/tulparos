@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tulparos/tulparos/internal/auth"
 	"github.com/tulparos/tulparos/internal/core"
 )
 
@@ -39,22 +40,40 @@ type DomainLookupFunc func(ctx context.Context) ([]core.Domain, error)
 // RedirectLookupFunc fetches active redirect rules for a matched domain.
 type RedirectLookupFunc func(ctx context.Context, domainID string) ([]core.DomainRedirect, error)
 
+// ProtectionLookupFunc fetches active HTTP Basic Auth rules for a matched domain.
+type ProtectionLookupFunc func(ctx context.Context, domainID string) ([]core.DomainProtection, error)
+
+// DomainLogEntry is a structured per-domain HTTP access/error log entry served to Domain Hub Live Logs.
+type DomainLogEntry struct {
+	Timestamp  string  `json:"timestamp"`
+	Host       string  `json:"host"`
+	Method     string  `json:"method"`
+	Path       string  `json:"path"`
+	Status     int     `json:"status"`
+	DurationMs float64 `json:"duration_ms"`
+	ClientIP   string  `json:"client_ip"`
+	IsError    bool    `json:"is_error"`
+	Message    string  `json:"message,omitempty"`
+}
+
 // SiteRouter is TulparOS's lightweight, zero-trace, toggleable multi-domain HTTP server.
 // It binds strictly to 127.0.0.1:<port> (default 8088) so Cloudflare Tunnel or local preview
 // can serve TulparOS domains live without conflicting with port 80 or installing OS services.
 type SiteRouter struct {
-	mu             sync.Mutex
-	lookup         DomainLookupFunc
-	redirectLookup RedirectLookupFunc
-	runtimesDir    string
-	srv            *http.Server
-	ln             net.Listener
-	running        bool
-	host           string
-	port           int
-	lastErr        string
-	reqs           atomic.Int64
-	logs           []string
+	mu               sync.Mutex
+	lookup           DomainLookupFunc
+	redirectLookup   RedirectLookupFunc
+	protectionLookup ProtectionLookupFunc
+	runtimesDir      string
+	srv              *http.Server
+	ln               net.Listener
+	running          bool
+	host             string
+	port             int
+	lastErr          string
+	reqs             atomic.Int64
+	logs             []string
+	entries          []DomainLogEntry
 }
 
 // NewSiteRouter constructs a new toggleable multi-domain SiteRouter.
@@ -72,6 +91,36 @@ func (r *SiteRouter) SetRedirectLookup(fn RedirectLookupFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.redirectLookup = fn
+}
+
+// SetProtectionLookup attaches a per-domain HTTP Basic Auth rule provider.
+func (r *SiteRouter) SetProtectionLookup(fn ProtectionLookupFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.protectionLookup = fn
+}
+
+// DomainLogs returns structured access/error logs filtered for domainName (newest first).
+func (r *SiteRouter) DomainLogs(domainName string, errorsOnly bool) []DomainLogEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	dn := strings.ToLower(strings.TrimSpace(domainName))
+	out := make([]DomainLogEntry, 0, 64)
+	for i := len(r.entries) - 1; i >= 0; i-- {
+		e := r.entries[i]
+		eNoWWW := strings.TrimPrefix(strings.ToLower(e.Host), "www.")
+		if dn != "" && eNoWWW != dn {
+			continue
+		}
+		if errorsOnly && !e.IsError {
+			continue
+		}
+		out = append(out, e)
+		if len(out) >= 150 {
+			break
+		}
+	}
+	return out
 }
 
 // Start binds 127.0.0.1:<port> and starts serving all TulparOS domains by Host header.
@@ -207,12 +256,29 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	hostNoWWW := strings.TrimPrefix(host, "www.")
 
+	clientIP := routerClientIP(req)
+
 	defer func() {
 		r.reqs.Add(1)
+		dur := time.Since(start)
 		line := fmt.Sprintf("[%s] %s %s%s -> %d (%s)",
-			time.Now().Format("15:04:05"), req.Method, host, req.URL.Path, rec.status, time.Since(start).Round(time.Microsecond))
+			time.Now().Format("15:04:05"), req.Method, host, req.URL.Path, rec.status, dur.Round(time.Microsecond))
+		entry := DomainLogEntry{
+			Timestamp:  time.Now().UTC().Format(time.RFC3339),
+			Host:       host,
+			Method:     req.Method,
+			Path:       req.URL.Path,
+			Status:     rec.status,
+			DurationMs: float64(dur.Microseconds()) / 1000.0,
+			ClientIP:   clientIP,
+			IsError:    rec.status >= 400,
+		}
 		r.mu.Lock()
 		r.appendLogLocked(line)
+		r.entries = append(r.entries, entry)
+		if len(r.entries) > 400 {
+			r.entries = r.entries[len(r.entries)-400:]
+		}
 		r.mu.Unlock()
 	}()
 
@@ -242,10 +308,55 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		rec.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	}
 
-	// Check active per-domain 301/302 redirect rules
+	// 1. Per-domain IP Blocker enforcement
+	if strings.TrimSpace(matched.BlockedIPsCSV) != "" && ipMatchesCSV(clientIP, matched.BlockedIPsCSV) {
+		rec.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		rec.WriteHeader(http.StatusForbidden)
+		_, _ = rec.Write([]byte("403 Forbidden — Access denied by domain IP policy"))
+		return
+	}
+
+	// 2. Per-domain HTTP Basic Auth Directory/Site Protection
 	r.mu.Lock()
+	protLookup := r.protectionLookup
 	rdLookup := r.redirectLookup
 	r.mu.Unlock()
+	if protLookup != nil {
+		if prots, pErr := protLookup(req.Context(), matched.ID); pErr == nil && len(prots) > 0 {
+			var matchedRules []core.DomainProtection
+			for _, pr := range prots {
+				if !pr.Enabled {
+					continue
+				}
+				if pathMatchesPrefix(req.URL.Path, pr.PathPrefix) {
+					matchedRules = append(matchedRules, pr)
+				}
+			}
+			if len(matchedRules) > 0 {
+				u, pw, hasAuth := req.BasicAuth()
+				authorized := false
+				if hasAuth {
+					for _, pr := range matchedRules {
+						if pr.Username == u && auth.VerifyPassword(pw, pr.PasswordHash) {
+							authorized = true
+							break
+						}
+					}
+				}
+				if !authorized {
+					realm := matchedRules[0].Realm
+					if realm == "" {
+						realm = "Protected Area"
+					}
+					rec.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm="%s"`, strings.ReplaceAll(realm, `"`, "")))
+					http.Error(rec, "401 Unauthorized", http.StatusUnauthorized)
+					return
+				}
+			}
+		}
+	}
+
+	// 3. Check active per-domain 301/302 redirect rules
 	if rdLookup != nil {
 		if rules, rErr := rdLookup(req.Context(), matched.ID); rErr == nil {
 			for _, rule := range rules {
@@ -265,10 +376,18 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if matched.MaintenanceMode {
+		mTitle := strings.TrimSpace(matched.MaintenanceTitle)
+		if mTitle == "" {
+			mTitle = matched.Name + " — Bakım Modu"
+		}
+		mMsg := strings.TrimSpace(matched.MaintenanceMessage)
+		if mMsg == "" {
+			mMsg = "Bu site şu anda kısa süreli bakım çalışması nedeniyle geçici olarak kapalıdır."
+		}
 		rec.Header().Set("Content-Type", "text/html; charset=utf-8")
 		rec.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprintf(rec, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Bakım Modu — %s</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:440px;padding:28px;border:1px solid #242b38;border-radius:12px;background:#12161f;text-align:center}h1{margin:0 0 8px;font-size:20px}p{color:#94a3b8;font-size:14px;line-height:1.5}</style></head><body><main><h1>%s — Bakım Modu</h1><p>Bu site şu anda kısa süreli bakım çalışması nedeniyle geçici olarak kapalıdır.</p></main></body></html>`,
-			html.EscapeString(matched.Name), html.EscapeString(matched.Name))
+		_, _ = fmt.Fprintf(rec, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:460px;padding:30px;border:1px solid #242b38;border-radius:12px;background:#12161f;text-align:center}h1{margin:0 0 10px;font-size:20px}p{color:#94a3b8;font-size:14px;line-height:1.6;margin:0}</style></head><body><main><h1>%s</h1><p>%s</p></main></body></html>`,
+			html.EscapeString(mTitle), html.EscapeString(mTitle), html.EscapeString(mMsg))
 		return
 	}
 
@@ -440,4 +559,50 @@ func (r *SiteRouter) serveStatusPage(w http.ResponseWriter, host string, domains
 	}
 	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>TulparOS Live Site Router</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:520px;width:90%%;padding:28px;border:1px solid #242b38;border-radius:12px;background:#12161f}h1{margin:0 0 8px;font-size:20px;color:#38bdf8}p,li{color:#94a3b8;font-size:14px;line-height:1.6}code{color:#e2e8f0;background:#1c2230;padding:2px 6px;border-radius:5px}</style></head><body><main><h1>TulparOS Canlı Site Router Aktif</h1><p>Gelen Host: <code>%s</code> — bu host ile eşleşen bir TulparOS domaini bulunamadı.</p><p><strong>Kayıtlı Domainler:</strong></p><ul>%s</ul></main></body></html>`,
 		html.EscapeString(host), items.String())
+}
+
+func routerClientIP(req *http.Request) string {
+	if cf := strings.TrimSpace(req.Header.Get("CF-Connecting-IP")); cf != "" {
+		return cf
+	}
+	if xff := strings.TrimSpace(req.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		if p := strings.TrimSpace(parts[0]); p != "" {
+			return p
+		}
+	}
+	if h, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		return h
+	}
+	return req.RemoteAddr
+}
+
+func ipMatchesCSV(clientIP, csv string) bool {
+	ip := net.ParseIP(strings.TrimSpace(clientIP))
+	for _, raw := range strings.Split(csv, ",") {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil && ip != nil && cidr.Contains(ip) {
+				return true
+			}
+		} else if strings.EqualFold(entry, strings.TrimSpace(clientIP)) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathMatchesPrefix(reqPath, prefix string) bool {
+	p := strings.TrimSpace(prefix)
+	if p == "" || p == "/" {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = strings.TrimRight(p, "/")
+	return reqPath == p || strings.HasPrefix(reqPath, p+"/")
 }
