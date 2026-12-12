@@ -27,7 +27,12 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
   const [totpCode, setTotpCode] = useState('');
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [editingTpl, setEditingTpl] = useState<TemplateItem | null>(null);
   const [branding, setBranding] = useState<Branding>(currentUser.branding || {});
+
+  useEffect(() => {
+    setBranding(currentUser.branding || {});
+  }, [currentUser]);
 
   const loadData = useCallback(async () => {
     const [kRes, wRes, tRes] = await Promise.all([
@@ -132,6 +137,24 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
     if (res.ok) {
       onRefreshMe();
       onToast(t('automation.brandingSaved'));
+    } else {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      onToast(errBody.error || 'Failed to save branding');
+    }
+  };
+
+  const saveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTpl) return;
+    const res = await fetch('/api/v1/templates', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editingTpl),
+    });
+    if (res.ok) {
+      setEditingTpl(null);
+      void loadData();
+      onToast(t('packages.save'));
     }
   };
 
@@ -182,7 +205,7 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
             <div className="secret-banner mono">
               <span>{newKeySecret}</span>
               <button type="button" className="btn" onClick={() => copySecret(newKeySecret)}>
-                <Copy size={12} /> {t('topbar.copied')}
+                <Copy size={12} /> {t('topbar.copy')}
               </button>
             </div>
           )}
@@ -301,16 +324,46 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
 
       {tab === 'templates' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {templates.map((tpl) => (
-            <div key={tpl.id} className="card" style={{ background: 'var(--bg-elevated)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span className="badge badge-accent mono">{tpl.event_key}</span>
-                <span className="badge mono">{tpl.locale.toUpperCase()}</span>
+          {templates.map((tpl) =>
+            editingTpl?.id === tpl.id ? (
+              <form key={tpl.id} className="card form-stack" style={{ background: 'var(--bg-elevated)' }} onSubmit={saveTemplate}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span className="badge badge-accent mono">{tpl.event_key} ({tpl.locale.toUpperCase()})</span>
+                </div>
+                <input
+                  className="input"
+                  value={editingTpl.subject}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, subject: e.target.value })}
+                  required
+                />
+                <textarea
+                  className="input mono"
+                  rows={3}
+                  value={editingTpl.body}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, body: e.target.value })}
+                  required
+                />
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="submit" className="btn btn-primary">{t('packages.save')}</button>
+                  <button type="button" className="btn" onClick={() => setEditingTpl(null)}>{t('drawer.close')}</button>
+                </div>
+              </form>
+            ) : (
+              <div key={tpl.id} className="card" style={{ background: 'var(--bg-elevated)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <span className="badge badge-accent mono">{tpl.event_key}</span>
+                    <span className="badge mono">{tpl.locale.toUpperCase()}</span>
+                  </div>
+                  <button type="button" className="btn" onClick={() => setEditingTpl(tpl)}>
+                    Edit
+                  </button>
+                </div>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>{tpl.subject}</div>
+                <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tpl.body}</div>
               </div>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>{tpl.subject}</div>
-              <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tpl.body}</div>
-            </div>
-          ))}
+            )
+          )}
         </div>
       )}
 

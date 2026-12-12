@@ -9,6 +9,7 @@ TulparOS açık kaynak bir projedir ve tüm katkılara açıktır.
 4. Çekirdeğe gömülen yeni bağımlılıkların `Apache-2.0`, `MIT`, `BSD` veya `MPL-2.0` uyumlu olduğundan emin olun.
 
 ## Pull Request Kontrol Listesi
+- [ ] Yapılan özellik canlı Sandbox ortamında uçtan uca test edildi ve tespit edilen tüm hatalar ayıklandı (**Test & Hata Ayıklama Kapısı**).
 - [ ] `go test ./...` tüm testler geçiyor.
 - [ ] `cd web && npm run build` hatasız derleniyor.
 - [ ] Yeni UI metinleri hem `tr.json` hem `en.json` dosyalarına eklendi.

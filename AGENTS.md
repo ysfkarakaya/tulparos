@@ -21,6 +21,7 @@
 6. **Gizli Veriler:** Token/şifre/secret verilerini `internal/secrets` (`AES-256-GCM`) ile şifrele; asla loglama.
 7. **Anti-AI-Slop UI:** Mor/neon gradyan, boş dev kart, kayan rakam yasak. `design-system.md` kurallarına uy: Dark-First + Light token'lar, `tabular-nums`, Drawer/Modal/Tab matrisi, tüm metinlerde `tr.json` + `en.json` i18n.
 8. **Tekerleği Yeniden İcat Etme:** Kanıtlanmış açık kaynak motorları/kütüphaneleri kullan (Caddy, Stalwart, CoreDNS/`libdns`, SFTPGo, Restic, Radix UI, `cmdk`, `CodeMirror 6`, `xterm.js`).
+9. **Test & Hata Ayıklama Kapısı (Zorunlu):** Yapılan bir sistemi/özelliği gerçek akışta test etmeden, hatalarını ayıklamadan ve CI'ı yeşil görmeden **asla** bir sonraki faza/işleme geçme.
 
 ## Sık Kullanılan Komutlar
 - **Backend test:** `go test ./...`

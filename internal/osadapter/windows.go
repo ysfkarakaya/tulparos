@@ -117,6 +117,18 @@ func (w *NativeAdapter) UninstallService(_ context.Context, name string) error {
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("delete windows service %s: %w", name, err)
 	}
+	_ = s.Close()
+
+	// Wait briefly for Windows SCM to finalize removal from DELETE_PENDING state.
+	delDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(delDeadline) {
+		chk, openErr := m.OpenService(name)
+		if openErr != nil {
+			break
+		}
+		_ = chk.Close()
+		time.Sleep(200 * time.Millisecond)
+	}
 	return nil
 }
 

@@ -54,6 +54,9 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
       setName('');
       onToast(t('packages.createdOk'));
       onRefresh();
+    } else {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      onToast(errBody.error || 'Operation failed');
     }
   };
 

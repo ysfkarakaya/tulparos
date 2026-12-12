@@ -108,3 +108,4 @@ jobs:
             throw "ZERO-TRACE FAIL: Firewall rule TulparOS-Panel-18443 still exists!"
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
+          exit 0

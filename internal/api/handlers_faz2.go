@@ -278,7 +278,11 @@ func (s *Server) handleSuspendUser(status string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ac := getAuth(r)
 		targetID := chi.URLParam(r, "id")
-		updated, err := s.coreSvc.SetUserStatus(r.Context(), &ac.User, targetID, status, r.RemoteAddr)
+		impName := ""
+		if ac.Impersonator != nil {
+			impName = ac.Impersonator.Username
+		}
+		updated, err := s.coreSvc.SetUserStatus(r.Context(), &ac.User, impName, targetID, status, r.RemoteAddr)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return

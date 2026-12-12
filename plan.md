@@ -54,6 +54,9 @@ Bu 7 kural projenin temel kimliğidir; hiçbir özellik veya kısayol uğruna bo
    - **Lisans Uyumu Kuralı:** Çekirdek Go binary'sine derlenen kütüphaneler `Apache-2.0 / MIT / BSD / MPL-2.0` uyumlu seçilir. Ayrı süreç/binary olarak çalıştırılan yönetilen servisler (ör. Stalwart, SFTPGo, MariaDB, Technitium) izole dış binary olduğu için `Apache-2.0` çekirdekle sorunsuz birlikte çalışır.
 10. **Sıfır Telemetri & Gizlilik Önceliği (Zero Telemetry / Privacy-First):**
     - TulparOS varsayılan olarak hiçbir kullanım, IP veya sunucu verisini dış sunuculara göndermez. Yalnızca kullanıcı açıkça etkinleştirdiğinde veya talep ettiğinde GitHub Releases sürüm denetimi / eklenti kataloğu sorgusu yapar.
+11. **Test & Hata Ayıklama Kapısı (Test-First / Zero-Defect Gate):**
+    - Yapılan hiçbir modül, ekran veya API ucu **gerçekten test edilip hataları ayıklanmadan** bir sonraki faza veya yeni özelliğe geçilmez.
+    - Her özellik sonrasında: (1) Birim ve entegrasyon testleri (`go test ./...`), (2) Frontend typecheck/build (`npm run build`), (3) Canlı Sandbox akış doğrulaması (API + UI etkileşimleri) ve (4) GitHub Actions çift-OS CI yeşil kontrolü zorunludur. Hata varsa önce tamamen giderilir, sonra ilerlenir.
 
 ---
 
@@ -574,7 +577,7 @@ Kodlama aşamasında üretim kalitesini korumak için aşağıdaki 8 platform tu
 Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya başka bir geliştirici olarak devam ederken şu sırayı izle:
 
 1. **Önce bu `plan.md` dosyasını ve [design-system.md](./design-system.md) UI/UX spesifikasyonunu baştan sona oku** ve Bölüm 12'deki en son tamamlanan `[x]` maddesini tespit et.
-2. **Bölüm 2'deki 10 Mimari Anayasa kuralını asla ihlal etme:**
+2. **Bölüm 2'deki 11 Mimari Anayasa kuralını asla ihlal etme:**
    - İşletim sistemine özel kod yazıyorsan mutlaka `internal/osadapter/` içine koy.
    - Sisteme yeni servis/firewall/kullanıcı ekliyorsan mutlaka `install-manifest.json`'a işle.
    - Yeni bir özellik ekliyorsan önce *"Bu çekirdekte mi olmalı yoksa eklenti mi?"* diye Bölüm 9'daki matrise bak.

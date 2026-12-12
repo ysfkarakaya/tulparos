@@ -105,6 +105,7 @@
     "createCustomer": "New Customer / Reseller",
     "createDb": "New Database",
     "createMail": "New Mailbox",
+    "copy": "Copy",
     "copied": "Copied"
   },
   "hero": {

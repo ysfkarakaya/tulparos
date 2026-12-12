@@ -608,8 +608,8 @@ func (s *Service) ListUsers(ctx context.Context, actor *User) ([]User, error) {
 	return users, nil
 }
 
-// SetUserStatus suspends or unsuspends an account (with RBAC check).
-func (s *Service) SetUserStatus(ctx context.Context, actor *User, targetID, status, ip string) (*User, error) {
+// SetUserStatus suspends or unsuspends an account (with RBAC check and impersonation audit).
+func (s *Service) SetUserStatus(ctx context.Context, actor *User, impersonatedBy, targetID, status, ip string) (*User, error) {
 	if status != "active" && status != "suspended" {
 		return nil, errors.New("status must be active or suspended")
 	}
@@ -628,7 +628,7 @@ func (s *Service) SetUserStatus(ctx context.Context, actor *User, targetID, stat
 		// Invalidate active sessions of suspended user immediately.
 		_, _ = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND impersonator_id IS NULL`, targetID)
 	}
-	s.RecordAudit(ctx, actor.Username, "", "user."+status, target.Username, ip, "")
+	s.RecordAudit(ctx, actor.Username, impersonatedBy, "user."+status, target.Username, ip, "")
 	return s.GetUserByID(ctx, targetID)
 }
 

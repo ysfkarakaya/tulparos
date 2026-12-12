@@ -80,7 +80,7 @@ func TestMultiTenantRBACImpersonationAndQuotas(t *testing.T) {
 	}
 
 	// Suspend & unsuspend customer
-	susp, err := svc.SetUserStatus(ctx, admin, customer.ID, "suspended", "127.0.0.1")
+	susp, err := svc.SetUserStatus(ctx, admin, "", customer.ID, "suspended", "127.0.0.1")
 	if err != nil || susp.Status != "suspended" {
 		t.Fatalf("suspend failed: %v", err)
 	}

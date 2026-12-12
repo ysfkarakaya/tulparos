@@ -229,18 +229,23 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		report.UsersRemoved = append(report.UsersRemoved, user)
 	}
 
-	// 5. Remove <TULPAR_ROOT>. On Windows, if running binary is inside absRoot, schedule delayed self-delete.
-	if err := os.RemoveAll(absRoot); err != nil {
-		if runtime.GOOS == "windows" {
-			if schedErr := scheduleWindowsSelfCleanup(absRoot); schedErr == nil {
-				report.DeferredSelfClean = true
-				return report, nil
-			}
+	// 5. Remove <TULPAR_ROOT>. Retry briefly to allow Windows handles (WAL/exe) to close cleanly after service stop.
+	var removeErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		removeErr = os.RemoveAll(absRoot)
+		if removeErr == nil {
+			report.RootDirRemoved = true
+			return report, nil
 		}
-		return nil, fmt.Errorf("remove root directory %s: %w", absRoot, err)
+		time.Sleep(250 * time.Millisecond)
 	}
-	report.RootDirRemoved = true
-	return report, nil
+	if runtime.GOOS == "windows" {
+		if schedErr := scheduleWindowsSelfCleanup(absRoot); schedErr == nil {
+			report.DeferredSelfClean = true
+			return report, nil
+		}
+	}
+	return nil, fmt.Errorf("remove root directory %s: %w", absRoot, removeErr)
 }
 
 // Update performs an atomic, SHA-256 verified, Rename-Swap binary update with DB backup and automatic rollback.
