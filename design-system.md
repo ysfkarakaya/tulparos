@@ -111,14 +111,13 @@ Günlük operasyonların %90'ı **en fazla 1–2 tıklama** veya **`Ctrl + K`** 
    - Üstte **Sunucu/Node Seçici** (OS ikonu `Windows` / `Ubuntu` + yeşil nabız noktası; ileride Multi-Server'da sunucular arası 1-tık geçiş).
    - Ortada rol bazlı filtrelenmiş **maksimum 3 grup**, eklentilerin dinamik olarak kendi menü öğesini ekleyebildiği `sidebar.*` slotu.
    - En altta kompakt sistem kaynak göstergesi (sadece Admin), Dil (`TR/EN`), Tema (`Dark/Light`) ve Profil menüsü.
-2. **Üst Global Bar (`52px`, yapışkan/sticky):**
-   - **Sol:** Tıklanabilir Breadcrumb yolu.
-   - **Orta:** **`Ctrl + K` Komut Paleti** tetikleyicisi (domain, müşteri, DNS, servis araması VE doğrudan aksiyon çalıştırma: `> caddy restart`, `> ssl yenile example.com`).
-   - **Sağ (Hız Bölgesi):**
-     - **`+ Hızlı Oluştur` Dropdown:** Hangi sayfada olursan ol 1 tıkla *Yeni Domain*, *Yeni Müşteri*, *Yeni Veritabanı*, *Yeni Mail*, *Yeni DNS Kaydı* çekmecesini açar.
-     - **Canlı İşlemler (`Jobs`) Hapı:** Arka planda dönen SSL, yedekleme veya eklenti kurulumlarını canlı logla gösterir.
-     - **Bildirim Çanı:** Sistem uyarıları (SSL, disk, güvenlik).
-     - **Web Terminal (`>_`):** Yetkili kullanıcı için alttan açılan (docked) hızlı terminal çekmecesi.
+2. **Üst Global Bar (`56px`, yapışkan/sticky):**
+   - **Sol:** Mobil hamburger + tıklanabilir Breadcrumb yolu.
+   - **Orta:** Modern **`Ctrl + K` Komut & Arama Çubuğu** (rounded `8px`, sol arama ikonu + sağda `Ctrl` `K` çift tuş rozeti, odak halkası).
+   - **Sağ (Standart Kontrol & Profil Bölgesi):**
+     - **`+ Hızlı Oluştur` Dropdown**, **Web Terminal (`>_`)**, **Yenile**
+     - İnce dikey ayırıcı (`1px`)
+     - **`TR/EN` Dil**, **Gece/Gündüz Tema (`☀/☾`)** ve **Kullanıcı Avatar / Profil Dropdown** (kullanıcı adı, rol rozeti, API/2FA ayarları ve Çıkış).
 3. **Impersonation Güvenlik Şeridi:**
    - Admin veya Bayi bir müşterinin paneline geçtiğinde en üstte sabit kehribar şerit çıkar:
      `Şu anda "ahmet (Müşteri)" hesabındasınız — [Kendi Panelime Dön]`

@@ -118,6 +118,7 @@ export function App() {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [consoleOpen, setConsoleOpen] = useState(false);
@@ -226,6 +227,7 @@ export function App() {
         setSelectedSvc(null);
         setMobileMenuOpen(false);
         setQuickCreateOpen(false);
+        setProfileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -543,19 +545,14 @@ export function App() {
 
         <div className="sidebar-footer">
           <div className="sidebar-mini-meter mono tabular">
-            <span>{currentUser.username}</span>
-            <span className="badge mono" style={{ padding: '0 6px' }}>{currentUser.role}</span>
+            <span>RAM {metrics ? `${metrics.mem_percent.toFixed(0)}%` : '—'}</span>
+            <span>DSK {metrics ? `${metrics.disk_percent.toFixed(0)}%` : '—'}</span>
+            <span>APP {metrics ? `${metrics.panel_ram_mb.toFixed(1)}M` : '—'}</span>
           </div>
           <div className="sidebar-controls">
-            <button type="button" className="btn" onClick={toggleLang}>
-              {i18n.language.toUpperCase()}
-            </button>
-            <button type="button" className="btn btn-icon" onClick={toggleTheme} aria-label="Toggle theme">
-              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            </button>
-            <button type="button" className="btn" onClick={() => void handleLogout()} title={t('nav.logout')}>
-              <LogOut size={13} />
-            </button>
+            <span className="badge mono" style={{ width: '100%', justifyContent: 'center' }}>
+              SQLite WAL · Zero Telemetry
+            </span>
           </div>
         </div>
       </aside>
@@ -584,7 +581,7 @@ export function App() {
         )}
 
         <header className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div className="topbar-left">
             <button
               type="button"
               className="btn btn-icon mobile-menu-btn"
@@ -600,32 +597,97 @@ export function App() {
             </div>
           </div>
 
-          <button type="button" className="cmd-trigger" onClick={() => setCmdOpen(true)} aria-label="Command palette">
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Search size={13} />
-              <span className="cmd-trigger-text">{t('topbar.searchPlaceholder')}</span>
-            </span>
-            <span className="kbd cmd-trigger-kbd">Ctrl+K</span>
-          </button>
+          <div className="topbar-center">
+            <button type="button" className="cmd-trigger" onClick={() => setCmdOpen(true)} aria-label="Command palette">
+              <span className="cmd-trigger-left">
+                <Search size={14} style={{ flexShrink: 0, color: 'var(--text-muted)' }} />
+                <span className="cmd-trigger-text">{t('topbar.searchPlaceholder')}</span>
+              </span>
+              <span className="cmd-kbd-group">
+                <span className="kbd">Ctrl</span>
+                <span className="kbd">K</span>
+              </span>
+            </button>
+          </div>
 
           <div className="topbar-actions">
-            <button type="button" className="btn btn-primary" onClick={() => setQuickCreateOpen((v) => !v)}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setProfileMenuOpen(false);
+                setQuickCreateOpen((v) => !v);
+              }}
+            >
               <Plus size={14} />
               <span className="hide-mobile">{t('topbar.quickCreate')}</span>
               <ChevronDown size={13} className="hide-mobile" />
             </button>
 
-            <button type="button" className="btn" onClick={() => setConsoleOpen((v) => !v)} title={t('topbar.terminal')}>
-              <Terminal size={13} />
-              <span className="hide-mobile">{t('topbar.terminal')}</span>
+            <button
+              type="button"
+              className="btn btn-icon"
+              onClick={() => setConsoleOpen((v) => !v)}
+              title={t('topbar.terminal')}
+              aria-label={t('topbar.terminal')}
+            >
+              <Terminal size={14} />
             </button>
 
-            <button type="button" className="btn btn-icon" onClick={() => void fetchDashboard()} aria-label={t('topbar.refresh')}>
+            <button
+              type="button"
+              className="btn btn-icon"
+              onClick={() => void fetchDashboard()}
+              title={t('topbar.refresh')}
+              aria-label={t('topbar.refresh')}
+            >
               <RefreshCw size={13} />
             </button>
 
+            <span className="topbar-divider" />
+
+            <button
+              type="button"
+              className="btn mono"
+              style={{ padding: '4px 8px', height: 30, fontSize: 11.5 }}
+              onClick={toggleLang}
+              title={t('cmd.toggleLang')}
+            >
+              {i18n.language.toUpperCase()}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-icon"
+              onClick={toggleTheme}
+              title={t('cmd.toggleTheme')}
+              aria-label="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+
+            <button
+              type="button"
+              className="user-pill-btn"
+              onClick={() => {
+                setQuickCreateOpen(false);
+                setProfileMenuOpen((v) => !v);
+              }}
+              aria-label="Account menu"
+            >
+              <span className="user-avatar">{currentUser.username.slice(0, 2)}</span>
+              <span className="user-meta">
+                <span>{currentUser.username}</span>
+                <span className="user-role-tag mono">{currentUser.role}</span>
+              </span>
+              <ChevronDown size={12} className="hide-mobile" style={{ color: 'var(--text-muted)' }} />
+            </button>
+
             {quickCreateOpen && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" style={{ right: 110 }}>
+                <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('domains'); }}>
+                  <span className="nav-item-left"><Globe size={14} />{t('topbar.createDomain')}</span>
+                </button>
                 {currentUser.role !== 'customer' && (
                   <>
                     <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('accounts'); }}>
@@ -638,6 +700,29 @@ export function App() {
                 )}
                 <button type="button" className="nav-item" onClick={() => { setQuickCreateOpen(false); goPage('automation'); }}>
                   <span className="nav-item-left"><KeyRound size={14} />{t('automation.createKey')}</span>
+                </button>
+              </div>
+            )}
+
+            {profileMenuOpen && (
+              <div className="dropdown-menu">
+                <div style={{ padding: '6px 9px 8px', borderBottom: '1px solid var(--border-subtle)', marginBottom: 4 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{currentUser.username}</div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{currentUser.email}</div>
+                </div>
+                <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); goPage('automation'); }}>
+                  <span className="nav-item-left"><KeyRound size={14} />{t('nav.automation')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="nav-item"
+                  style={{ color: 'var(--status-danger)' }}
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    void handleLogout();
+                  }}
+                >
+                  <span className="nav-item-left"><LogOut size={14} />{t('nav.logout')}</span>
                 </button>
               </div>
             )}
