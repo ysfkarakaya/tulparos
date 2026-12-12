@@ -23,20 +23,22 @@ import (
 // --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
 
 type TunnelItem struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	DomainID       string `json:"domain_id"`
-	Provider       string `json:"provider"` // cloudflare | tailscale
-	Name           string `json:"name"`
-	PublicHostname string `json:"public_hostname"`
-	LocalTarget    string `json:"local_target"`
-	Status         string `json:"status"` // running | stopped
-	HasToken       bool   `json:"has_token"`
-	CreatedAt      string `json:"created_at"`
+	ID              string `json:"id"`
+	UserID          string `json:"user_id"`
+	DomainID        string `json:"domain_id"`
+	Provider        string `json:"provider"` // cloudflare | tailscale
+	Name            string `json:"name"`
+	PublicHostname  string `json:"public_hostname"`
+	LocalTarget     string `json:"local_target"`
+	Status          string `json:"status"` // running | stopped
+	HasToken        bool   `json:"has_token"`
+	CFTunnelID      string `json:"cf_tunnel_id,omitempty"`
+	ConnectorStatus string `json:"connector_status"`
+	CreatedAt       string `json:"created_at"`
 }
 
 func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin bool) ([]TunnelItem, error) {
-	q := `SELECT id, user_id, domain_id, provider, name, public_hostname, local_target, token_enc, status, created_at FROM tunnels`
+	q := `SELECT id, user_id, domain_id, provider, name, public_hostname, local_target, token_enc, status, cf_tunnel_id, connector_status, created_at FROM tunnels`
 	var args []any
 	if !isAdmin {
 		q += ` WHERE user_id = ?`
@@ -53,8 +55,13 @@ func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin
 	for rows.Next() {
 		var it TunnelItem
 		var enc string
-		if err := rows.Scan(&it.ID, &it.UserID, &it.DomainID, &it.Provider, &it.Name, &it.PublicHostname, &it.LocalTarget, &enc, &it.Status, &it.CreatedAt); err == nil {
+		if err := rows.Scan(&it.ID, &it.UserID, &it.DomainID, &it.Provider, &it.Name, &it.PublicHostname, &it.LocalTarget, &enc, &it.Status, &it.CFTunnelID, &it.ConnectorStatus, &it.CreatedAt); err == nil {
 			it.HasToken = enc != ""
+			if h.cfRunner != nil {
+				if live := h.cfRunner.Status(it.ID); live != "" {
+					it.ConnectorStatus = live
+				}
+			}
 			out = append(out, it)
 		}
 	}
@@ -62,6 +69,10 @@ func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin
 }
 
 func (h *HostingService) CreateTunnel(ctx context.Context, userID, domainID, provider, name, hostname, localTarget, rawToken string) (*TunnelItem, error) {
+	return h.createTunnelWithCF(ctx, userID, domainID, provider, name, hostname, localTarget, rawToken, "")
+}
+
+func (h *HostingService) createTunnelWithCF(ctx context.Context, userID, domainID, provider, name, hostname, localTarget, rawToken, cfTunnelID string) (*TunnelItem, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider != "cloudflare" && provider != "tailscale" {
 		return nil, errors.New("provider must be cloudflare or tailscale")
@@ -74,43 +85,69 @@ func (h *HostingService) CreateTunnel(ctx context.Context, userID, domainID, pro
 	if strings.TrimSpace(localTarget) == "" {
 		localTarget = "http://127.0.0.1:80"
 	}
+	rawToken = strings.TrimSpace(rawToken)
 	enc := ""
-	if strings.TrimSpace(rawToken) != "" && h.vault != nil {
+	if rawToken != "" && h.vault != nil {
 		var err error
-		enc, err = h.vault.Encrypt(strings.TrimSpace(rawToken))
+		enc, err = h.vault.Encrypt(rawToken)
 		if err != nil {
 			return nil, err
 		}
 	}
 	id := newModID("tun")
+	connStatus := "idle"
+	if provider == "cloudflare" && rawToken != "" && h.cfRunner != nil {
+		connStatus = h.cfRunner.Start(id, rawToken)
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `
-		INSERT INTO tunnels (id, user_id, domain_id, provider, name, public_hostname, local_target, token_enc, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')
-	`, id, userID, domainID, provider, name, hostname, localTarget, enc)
+		INSERT INTO tunnels (id, user_id, domain_id, provider, name, public_hostname, local_target, token_enc, status, cf_tunnel_id, connector_status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+	`, id, userID, domainID, provider, name, hostname, localTarget, enc, cfTunnelID, connStatus)
 	if err != nil {
+		if h.cfRunner != nil {
+			h.cfRunner.Stop(id)
+		}
 		return nil, err
 	}
 	return &TunnelItem{
 		ID: id, UserID: userID, DomainID: domainID, Provider: provider, Name: name,
 		PublicHostname: hostname, LocalTarget: localTarget, Status: "running", HasToken: enc != "",
+		CFTunnelID: cfTunnelID, ConnectorStatus: connStatus,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
 func (h *HostingService) ToggleTunnel(ctx context.Context, id string) (string, error) {
-	var cur string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT status FROM tunnels WHERE id = ?`, id).Scan(&cur); err != nil {
+	var cur, provider, tokenEnc string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT status, provider, token_enc FROM tunnels WHERE id = ?`, id).Scan(&cur, &provider, &tokenEnc); err != nil {
 		return "", errors.New("tunnel not found")
 	}
 	next := "stopped"
+	connStatus := "stopped"
 	if cur == "stopped" {
 		next = "running"
+		if provider == "cloudflare" && tokenEnc != "" && h.cfRunner != nil {
+			plain := tokenEnc
+			if h.vault != nil {
+				if dec, err := h.vault.Decrypt(tokenEnc); err == nil {
+					plain = dec
+				}
+			}
+			connStatus = h.cfRunner.Start(id, plain)
+		} else {
+			connStatus = "idle"
+		}
+	} else if h.cfRunner != nil {
+		h.cfRunner.Stop(id)
 	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE tunnels SET status = ? WHERE id = ?`, next, id)
+	_, err := h.store.Writer.ExecContext(ctx, `UPDATE tunnels SET status = ?, connector_status = ? WHERE id = ?`, next, connStatus, id)
 	return next, err
 }
 
 func (h *HostingService) DeleteTunnel(ctx context.Context, id string) error {
+	if h.cfRunner != nil {
+		h.cfRunner.Stop(id)
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM tunnels WHERE id = ?`, id)
 	return err
 }

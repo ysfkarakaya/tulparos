@@ -38,6 +38,8 @@ interface TunnelItem {
   local_target: string;
   status: 'running' | 'stopped';
   has_token: boolean;
+  cf_tunnel_id?: string;
+  connector_status?: string;
   created_at: string;
 }
 
@@ -153,6 +155,8 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   // 1. Tunnels & Git
   const [tunTab, setTunTab] = useState<'tunnels' | 'git'>(() => (routeTab === 'git' ? 'git' : 'tunnels'));
   const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
+  const [cfConnected, setCfConnected] = useState(false);
+  const [tunManualMode, setTunManualMode] = useState(false);
   const [tunModal, setTunModal] = useState(false);
   const [tunProvider, setTunProvider] = useState<'cloudflare' | 'tailscale'>('cloudflare');
   const [tunName, setTunName] = useState('');
@@ -271,24 +275,39 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   // 1. TUNNELS & GIT AUTO-DEPLOY
   // =========================================================================
   if (page === 'tunnels') {
+    const useAutoCF = tunProvider === 'cloudflare' && cfConnected && !tunManualMode;
+
     const createTunnel = async (e: React.FormEvent) => {
       e.preventDefault();
       try {
-        await api('/api/v1/tunnels', {
-          method: 'POST',
-          body: JSON.stringify({
-            provider: tunProvider,
-            name: tunName,
-            public_hostname: tunHost,
-            local_target: tunTarget,
-            token: tunToken,
-          }),
-        });
+        if (useAutoCF) {
+          const domMatch = domains.find((d) => d.name.toLowerCase() === tunHost.trim().toLowerCase());
+          await api('/api/v1/cloudflare/tunnels/one-click', {
+            method: 'POST',
+            body: JSON.stringify({
+              domain_id: domMatch ? domMatch.id : '',
+              hostname: tunHost.trim(),
+              local_target: tunTarget.trim(),
+            }),
+          });
+          onToast(t('cf.tunnel1ClickOk'));
+        } else {
+          await api('/api/v1/tunnels', {
+            method: 'POST',
+            body: JSON.stringify({
+              provider: tunProvider,
+              name: tunName,
+              public_hostname: tunHost,
+              local_target: tunTarget,
+              token: tunToken,
+            }),
+          });
+          onToast(t('eco.tunnelCreated'));
+        }
         setTunModal(false);
         setTunName('');
         setTunHost('');
         setTunToken('');
-        onToast(t('eco.tunnelCreated'));
         void loadData();
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Error');
@@ -325,6 +344,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
           domains={domains}
           onToast={onToast}
           onTunnelCreated={() => void loadData()}
+          onStatusChange={setCfConnected}
         />
 
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -391,15 +411,36 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                 <tbody>
                   {tunnels.map((item) => (
                     <tr key={item.id}>
-                      <td><span className="badge badge-accent mono">{item.provider}</span></td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span className="badge badge-accent mono">{item.provider}</span>
+                          {item.cf_tunnel_id && (
+                            <span className="badge badge-ok" style={{ fontSize: 10 }}>API</span>
+                          )}
+                        </div>
+                      </td>
                       <td><strong>{item.name}</strong></td>
-                      <td className="mono">{item.public_hostname}</td>
+                      <td className="mono">
+                        <a
+                          href={`https://${item.public_hostname}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                        >
+                          https://{item.public_hostname}
+                        </a>
+                      </td>
                       <td className="mono" style={{ color: 'var(--text-muted)' }}>{item.local_target}</td>
                       <td>
-                        <span className={`badge ${item.status === 'running' ? 'badge-ok' : ''}`}>
-                          <span className={`dot ${item.status === 'running' ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
-                          {item.status}
-                        </span>
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span className={`badge ${item.status === 'running' ? 'badge-ok' : ''}`}>
+                            <span className={`dot ${item.status === 'running' ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
+                            {item.status}
+                          </span>
+                          {item.connector_status && item.connector_status !== 'idle' && (
+                            <span className="badge mono" style={{ fontSize: 10 }}>{item.connector_status}</span>
+                          )}
+                        </div>
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -557,16 +598,60 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                   value={tunProvider}
                   onChange={(v) => setTunProvider(v as 'cloudflare' | 'tailscale')}
                   options={[
-                    { value: 'cloudflare', label: 'Cloudflare Tunnel', description: 'Zero-port cloudflared HTTPS' },
+                    {
+                      value: 'cloudflare',
+                      label: 'Cloudflare Tunnel',
+                      description: cfConnected ? t('cf.autoApiBadge') : 'Zero-port cloudflared HTTPS',
+                    },
                     { value: 'tailscale', label: 'Tailscale Funnel', description: 'Private mesh + public funnel' },
                   ]}
                 />
               </div>
-              <label className="field">
-                <FieldLabel label="Tunnel Name" />
-                <input className="input" placeholder="office-web" value={tunName} onChange={(e) => setTunName(e.target.value)} required />
-              </label>
+              {!useAutoCF && (
+                <label className="field">
+                  <FieldLabel label="Tunnel Name" />
+                  <input className="input" placeholder="office-web" value={tunName} onChange={(e) => setTunName(e.target.value)} required />
+                </label>
+              )}
+              {useAutoCF && domains.length > 0 && (
+                <div className="field">
+                  <FieldLabel label="TulparOS Domain (optional)" />
+                  <Select
+                    mono
+                    value={domains.find((d) => d.name.toLowerCase() === tunHost.toLowerCase())?.id || ''}
+                    onChange={(val) => {
+                      const found = domains.find((d) => d.id === val);
+                      if (found) setTunHost(found.name);
+                    }}
+                    options={[
+                      { value: '', label: 'Custom Hostname' },
+                      ...domains.map((d) => ({ value: d.id, label: d.name, badge: d.runtime_type })),
+                    ]}
+                  />
+                </div>
+              )}
             </div>
+
+            {tunProvider === 'cloudflare' && cfConnected && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '9px 11px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(34,197,94,0.35)',
+                  background: 'rgba(34,197,94,0.08)',
+                  fontSize: 12,
+                  color: 'var(--text-primary)',
+                  lineHeight: 1.5,
+                }}
+              >
+                <CheckCircle2 size={14} color="#22c55e" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{t('cf.autoModeNote')}</span>
+              </div>
+            )}
+
             <div className="form-grid-2">
               <label className="field">
                 <FieldLabel label="Public Hostname" />
@@ -577,10 +662,20 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                 <input className="input mono" value={tunTarget} onChange={(e) => setTunTarget(e.target.value)} required />
               </label>
             </div>
-            <label className="field">
-              <FieldLabel label="Tunnel Token / Auth Key (AES-256-GCM)" />
-              <PasswordInput placeholder="eyJhIjoi..." value={tunToken} onChange={(e) => setTunToken(e.target.value)} />
-            </label>
+
+            {tunProvider === 'cloudflare' && cfConnected && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <FieldLabel label={t('cf.manualTokenToggle')} />
+                <ToggleSwitch checked={tunManualMode} onChange={setTunManualMode} />
+              </div>
+            )}
+
+            {!useAutoCF && (
+              <label className="field">
+                <FieldLabel label="Tunnel Token / Auth Key (AES-256-GCM)" />
+                <PasswordInput placeholder="eyJhIjoi..." value={tunToken} onChange={(e) => setTunToken(e.target.value)} />
+              </label>
+            )}
           </form>
         </Modal>
 

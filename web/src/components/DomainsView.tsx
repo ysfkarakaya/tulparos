@@ -63,6 +63,7 @@ export function DomainsView({
   const [newForceHTTPS, setNewForceHTTPS] = useState(true);
   const [cfConnected, setCfConnected] = useState(false);
   const [newAutoCF, setNewAutoCF] = useState(true);
+  const [newAutoCFTunnel, setNewAutoCFTunnel] = useState(false);
 
   // Hub state
   const [caddyfile, setCaddyfile] = useState('');
@@ -136,10 +137,11 @@ export function DomainsView({
     void loadRuntimes();
     void fetch('/api/v1/cloudflare/status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { cloudflare?: { connected?: boolean; auto_dns_sync?: boolean } } | null) => {
+      .then((d: { cloudflare?: { connected?: boolean; auto_dns_sync?: boolean; auto_tunnel?: boolean } } | null) => {
         if (d?.cloudflare?.connected) {
           setCfConnected(true);
           setNewAutoCF(Boolean(d.cloudflare.auto_dns_sync));
+          setNewAutoCFTunnel(Boolean(d.cloudflare.auto_tunnel));
         }
       })
       .catch(() => {});
@@ -219,6 +221,7 @@ export function DomainsView({
         ssl_enabled: newAutoSSL,
         force_https: newForceHTTPS,
         auto_cloudflare: cfConnected ? newAutoCF : false,
+        auto_cloudflare_tunnel: cfConnected ? newAutoCFTunnel : false,
       }),
     });
     const data = (await res.json()) as { domain?: DomainItem; error?: string };
@@ -871,10 +874,16 @@ export function DomainsView({
               <ToggleSwitch checked={newForceHTTPS} onChange={setNewForceHTTPS} ariaLabel="Force HTTPS" />
             </div>
             {cfConnected && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <FieldLabel label={t('cf.autoCloudflareDomain')} tip={t('cf.tip')} />
-                <ToggleSwitch checked={newAutoCF} onChange={setNewAutoCF} ariaLabel="Auto Cloudflare Sync" />
-              </div>
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <FieldLabel label={t('cf.autoCloudflareDomain')} tip={t('cf.tip')} />
+                  <ToggleSwitch checked={newAutoCF} onChange={setNewAutoCF} ariaLabel="Auto Cloudflare Sync" />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <FieldLabel label={t('cf.autoTunnelDomain')} tip={t('tips.tunnel')} />
+                  <ToggleSwitch checked={newAutoCFTunnel} onChange={setNewAutoCFTunnel} ariaLabel="Auto Cloudflare Tunnel" />
+                </div>
+              </>
             )}
           </div>
         </form>

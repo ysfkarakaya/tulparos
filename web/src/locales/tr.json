@@ -315,7 +315,18 @@
     "guidePurpAccount": "Cloudflare Account ID bilgisini otomatik okur.",
     "guidePurpZone": "Mevcut domainleri listeler, yeni domain ekleyip NS bilgilerini getirir.",
     "guidePurpDns": "A, AAAA, CNAME, MX, TXT kayıtlarını otomatik senkronlar.",
-    "guideSecurityNote": "Token'ınız TulparOS içinde AES-256-GCM ile şifrelenir; fatura, ödeme veya diğer hesap alanlarına erişim istemez."
+    "guideSecurityNote": "Token'ınız TulparOS içinde AES-256-GCM ile şifrelenir; fatura, ödeme veya diğer hesap alanlarına erişim istemez.",
+    "autoTunnel": "Yeni domainlerde otomatik Cloudflare Tunnel kur (Portsuz HTTPS)",
+    "autoTunnelDomain": "Cloudflare Tunnel ile Otomatik Yayınla (Portsuz HTTPS)",
+    "syncTunnels": "Tünelleri Senkronla",
+    "tunnelsSyncedOk": "Cloudflare hesabından {{count}} tünel senkronlandı.",
+    "publishZone": "Tünelle Yayınla",
+    "autoApiBadge": "Cloudflare API Otomatik",
+    "autoModeNote": "Cloudflare API bağlı — Tünel, Ingress kuralı, Proxied CNAME ve yerel cloudflared bağlantısı otomatik kurulur; manuel token gerekmez!",
+    "manualTokenToggle": "Manuel Tunnel Token gir (Gelişmiş)",
+    "connectorSandbox": "Bağlayıcı: Sandbox Simüle",
+    "connectorLive": "cloudflared: Hazır",
+    "connectorMissing": "cloudflared: Kurulu Değil"
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",

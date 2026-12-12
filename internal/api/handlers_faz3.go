@@ -35,7 +35,8 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
 		core.Domain
-		AutoCloudflare *bool `json:"auto_cloudflare"`
+		AutoCloudflare       *bool `json:"auto_cloudflare"`
+		AutoCloudflareTunnel *bool `json:"auto_cloudflare_tunnel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid domain payload"})
@@ -47,8 +48,9 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional automatic Cloudflare Zone + DNS sync if connected
+	// Optional automatic Cloudflare Zone + DNS sync + Automatic Tunnel if connected
 	cfSynced := 0
+	cfTunnelCreated := false
 	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected {
 		wantSync := cfSt.AutoDNSSync
 		if req.AutoCloudflare != nil {
@@ -63,6 +65,16 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.hostingSvc.ApplyDefaultDNSTemplate(r.Context(), created, ip)
 			if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), created.ID, nil); sErr == nil {
 				cfSynced = n
+			}
+		}
+
+		wantTunnel := cfSt.AutoTunnel
+		if req.AutoCloudflareTunnel != nil {
+			wantTunnel = *req.AutoCloudflareTunnel
+		}
+		if wantTunnel {
+			if _, tErr := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, created.ID, created.Name, "http://127.0.0.1:80"); tErr == nil {
+				cfTunnelCreated = true
 			}
 		}
 	}
@@ -80,7 +92,11 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		impName = ac.Impersonator.Username
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "domain.created", created.Name, r.RemoteAddr, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"domain": created, "cloudflare_synced": cfSynced})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"domain":            created,
+		"cloudflare_synced": cfSynced,
+		"cloudflare_tunnel": cfTunnelCreated,
+	})
 }
 
 func (s *Server) loadAuthorizedDomain(w http.ResponseWriter, r *http.Request) (*core.Domain, *core.AuthContext, bool) {

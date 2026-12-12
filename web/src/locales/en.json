@@ -315,7 +315,18 @@
     "guidePurpAccount": "Auto-detects your Cloudflare Account ID.",
     "guidePurpZone": "Lists domains, adds new zones, and retrieves Nameservers.",
     "guidePurpDns": "Automatically pushes/pulls A, AAAA, CNAME, MX, and TXT records.",
-    "guideSecurityNote": "Your token is encrypted with AES-256-GCM inside TulparOS Vault and requests zero billing or unrelated access."
+    "guideSecurityNote": "Your token is encrypted with AES-256-GCM inside TulparOS Vault and requests zero billing or unrelated access.",
+    "autoTunnel": "Auto-create Cloudflare Tunnel on new domains (Zero-Port HTTPS)",
+    "autoTunnelDomain": "Auto-publish via Cloudflare Tunnel (Zero-Port HTTPS)",
+    "syncTunnels": "Sync Tunnels",
+    "tunnelsSyncedOk": "Synced {{count}} tunnel(s) from Cloudflare.",
+    "publishZone": "Publish Tunnel",
+    "autoApiBadge": "Cloudflare API Auto",
+    "autoModeNote": "Cloudflare API is connected — Tunnel, Ingress rule, Proxied CNAME, and local cloudflared connector are provisioned automatically without manual tokens!",
+    "manualTokenToggle": "Enter manual Tunnel Token (Advanced)",
+    "connectorSandbox": "Connector: Sandbox Simulated",
+    "connectorLive": "cloudflared: Ready",
+    "connectorMissing": "cloudflared: Not Installed"
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",

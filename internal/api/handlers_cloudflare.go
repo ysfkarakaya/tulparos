@@ -51,12 +51,13 @@ func (s *Server) handleCloudflarePrefs(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AutoDNSSync    bool `json:"auto_dns_sync"`
 		DefaultProxied bool `json:"default_proxied"`
+		AutoTunnel     bool `json:"auto_tunnel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	st, err := s.hostingSvc.UpdateCloudflarePrefs(r.Context(), req.AutoDNSSync, req.DefaultProxied)
+	st, err := s.hostingSvc.UpdateCloudflarePrefs(r.Context(), req.AutoDNSSync, req.DefaultProxied, req.AutoTunnel)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -144,11 +145,22 @@ func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	item, cnameTarget, err := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, req.DomainID, req.Hostname, req.LocalTarget)
+	res, err := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, req.DomainID, req.Hostname, req.LocalTarget)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.tunnel_1click", item.PublicHostname, r.RemoteAddr, "")
-	writeJSON(w, http.StatusCreated, map[string]any{"tunnel": item, "cname_target": cnameTarget})
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.tunnel_1click", res.Tunnel.PublicHostname, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleCloudflareSyncTunnels(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	imported, err := s.hostingSvc.SyncCloudflareTunnels(r.Context(), ac.User.ID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cloudflare.tunnels_synced", "account", r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
 }

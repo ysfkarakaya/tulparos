@@ -25,7 +25,21 @@ export interface CloudflareStatus {
   account_name: string;
   auto_dns_sync: boolean;
   default_proxied: boolean;
+  auto_tunnel: boolean;
   verified_at: string;
+  connector?: {
+    mode: string;
+    binary_available: boolean;
+    binary_path: string;
+    active_count: number;
+  };
+}
+
+interface AutoTunnelResult {
+  public_url: string;
+  cname_target: string;
+  connector_status: string;
+  steps: string[];
 }
 
 interface CloudflareZone {
@@ -41,9 +55,10 @@ interface Props {
   domains: DomainItem[];
   onToast: (msg: string) => void;
   onTunnelCreated: () => void;
+  onStatusChange?: (connected: boolean) => void;
 }
 
-export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated }: Props) {
+export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated, onStatusChange }: Props) {
   const { t } = useTranslation();
   const isAdmin = currentUser.role === 'admin';
 
@@ -66,10 +81,14 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
   // Token Setup Guide Modal
   const [guideOpen, setGuideOpen] = useState(false);
 
+  // Last 1-click automation summary banner
+  const [lastAutoResult, setLastAutoResult] = useState<AutoTunnelResult | null>(null);
+
   const load = useCallback(async () => {
     try {
       const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/status');
       setStatus(res.cloudflare);
+      onStatusChange?.(Boolean(res.cloudflare.connected));
       if (res.cloudflare.connected) {
         const z = await api<{ zones: CloudflareZone[] }>('/api/v1/cloudflare/zones');
         setZones(z.zones || []);
@@ -79,7 +98,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
     } catch {
       // ignore
     }
-  }, []);
+  }, [onStatusChange]);
 
   useEffect(() => {
     void load();
@@ -118,16 +137,30 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
     }
   };
 
-  const updatePrefs = async (autoDns: boolean, defaultProx: boolean) => {
+  const updatePrefs = async (autoDns: boolean, defaultProx: boolean, autoTun: boolean) => {
     try {
       const res = await api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/prefs', {
         method: 'PATCH',
-        body: JSON.stringify({ auto_dns_sync: autoDns, default_proxied: defaultProx }),
+        body: JSON.stringify({ auto_dns_sync: autoDns, default_proxied: defaultProx, auto_tunnel: autoTun }),
       });
       setStatus(res.cloudflare);
       onToast(t('common.updatedOk'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Error');
+    }
+  };
+
+  const syncTunnels = async () => {
+    setBusy(true);
+    try {
+      const res = await api<{ imported: number }>('/api/v1/cloudflare/tunnels/sync', { method: 'POST' });
+      onToast(t('cf.tunnelsSyncedOk', { count: res.imported }));
+      onTunnelCreated();
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -155,7 +188,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
     e.preventDefault();
     setBusy(true);
     try {
-      await api('/api/v1/cloudflare/tunnels/one-click', {
+      const res = await api<AutoTunnelResult>('/api/v1/cloudflare/tunnels/one-click', {
         method: 'POST',
         body: JSON.stringify({
           domain_id: ocDomainId,
@@ -165,13 +198,23 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
       });
       setOneClickOpen(false);
       setOcHostname('');
+      setLastAutoResult(res);
       onToast(t('cf.tunnel1ClickOk'));
       onTunnelCreated();
+      await load();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Error');
     } finally {
       setBusy(false);
     }
+  };
+
+  const openQuickPublishForZone = (zoneName: string) => {
+    const match = domains.find((d) => d.name.toLowerCase() === zoneName.toLowerCase());
+    setOcDomainId(match ? match.id : '');
+    setOcHostname(zoneName);
+    setOcTarget('http://127.0.0.1:80');
+    setOneClickOpen(true);
   };
 
   const copy = (txt: string) => {
@@ -188,10 +231,21 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
             <span>{t('cf.title')}</span>
             <InfoTip text={t('cf.tip')} />
             {status?.connected ? (
-              <span className="badge badge-ok" style={{ fontSize: 11 }}>
-                <CheckCircle2 size={11} /> {t('cf.connected')}
-                {status.demo_mode ? ' (Demo)' : ''}
-              </span>
+              <>
+                <span className="badge badge-ok" style={{ fontSize: 11 }}>
+                  <CheckCircle2 size={11} /> {t('cf.connected')}
+                  {status.demo_mode ? ' (Demo)' : ''}
+                </span>
+                {status.connector && (
+                  <span className={`badge mono ${status.connector.binary_available ? 'badge-accent' : ''}`} style={{ fontSize: 10.5 }}>
+                    {status.connector.mode === 'sandbox'
+                      ? t('cf.connectorSandbox')
+                      : status.connector.binary_available
+                        ? t('cf.connectorLive')
+                        : t('cf.connectorMissing')}
+                  </span>
+                )}
+              </>
             ) : (
               <span className="badge" style={{ fontSize: 11 }}>{t('cf.disconnected')}</span>
             )}
@@ -216,6 +270,9 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
             </button>
             <button type="button" className="btn" onClick={() => setZoneModal(true)}>
               <Plus size={13} /> {t('cf.addZone')}
+            </button>
+            <button type="button" className="btn" onClick={() => void syncTunnels()} disabled={busy}>
+              <RefreshCw size={12} /> {t('cf.syncTunnels')}
             </button>
             <button type="button" className="btn" onClick={() => setGuideOpen(true)}>
               <BookOpen size={12} /> {t('cf.guideBtn')}
@@ -300,7 +357,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
         </div>
       ) : (
         <>
-          <div className="form-grid-2">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
             <div
               style={{
                 display: 'flex',
@@ -317,7 +374,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               <ToggleSwitch
                 checked={status.auto_dns_sync}
                 disabled={!isAdmin}
-                onChange={(v) => void updatePrefs(v, status.default_proxied)}
+                onChange={(v) => void updatePrefs(v, status.default_proxied, status.auto_tunnel)}
               />
             </div>
             <div
@@ -336,10 +393,68 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               <ToggleSwitch
                 checked={status.default_proxied}
                 disabled={!isAdmin}
-                onChange={(v) => void updatePrefs(status.auto_dns_sync, v)}
+                onChange={(v) => void updatePrefs(status.auto_dns_sync, v, status.auto_tunnel)}
+              />
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-canvas)',
+              }}
+            >
+              <FieldLabel label={t('cf.autoTunnel')} />
+              <ToggleSwitch
+                checked={status.auto_tunnel}
+                disabled={!isAdmin}
+                onChange={(v) => void updatePrefs(status.auto_dns_sync, status.default_proxied, v)}
               />
             </div>
           </div>
+
+          {lastAutoResult && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                padding: '12px 14px',
+                borderRadius: 9,
+                border: '1px solid rgba(34,197,94,0.35)',
+                background: 'rgba(34,197,94,0.08)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13 }}>
+                  <CheckCircle2 size={15} color="#22c55e" />
+                  <a
+                    href={lastAutoResult.public_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mono"
+                    style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                  >
+                    {lastAutoResult.public_url} ↗
+                  </a>
+                </div>
+                <button type="button" className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setLastAutoResult(null)}>
+                  {t('drawer.close')}
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {(lastAutoResult.steps || []).map((st, idx) => (
+                  <div key={idx} className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    ✓ {st}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {addedZoneNS && (
             <div className="secret-banner mono" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
@@ -364,6 +479,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
                     <th>Status</th>
                     <th>Nameservers (NS1 / NS2)</th>
                     <th>Plan</th>
+                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -384,6 +500,16 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
                         </div>
                       </td>
                       <td className="mono" style={{ color: 'var(--text-muted)' }}>{z.plan || 'Free'}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => openQuickPublishForZone(z.name)}
+                        >
+                          <Zap size={11} /> {t('cf.publishZone')}
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

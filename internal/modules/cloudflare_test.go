@@ -115,10 +115,21 @@ func TestCloudflareIntegrationRealAPIAndOneClickTunnel(t *testing.T) {
 		t.Fatalf("pull DNS failed: pulled=%d err=%v", pulled, err)
 	}
 
-	// 5. One-Click Cloudflare Tunnel + Automatic Proxied CNAME
-	tun, cname, err := svc.CreateOneClickCloudflareTunnel(ctx, admin.ID, dom.ID, "app.tulparcloud.test", "http://127.0.0.1:3000")
-	if err != nil || !tunnelCreated || !tun.HasToken || cname != "tun-uuid-77.cfargotunnel.com" {
-		t.Fatalf("one-click tunnel failed: tun=%+v cname=%s err=%v", tun, cname, err)
+	// 5. One-Click Cloudflare Tunnel + Automatic Proxied CNAME + Auto Connector
+	res, err := svc.CreateOneClickCloudflareTunnel(ctx, admin.ID, dom.ID, "app.tulparcloud.test", "http://127.0.0.1:3000")
+	if err != nil || !tunnelCreated || !res.Tunnel.HasToken || res.CNameTarget != "tun-uuid-77.cfargotunnel.com" || !res.IngressConfigured || !res.DNSUpserted || res.ConnectorStatus != "sandbox_connected" {
+		t.Fatalf("one-click tunnel failed: res=%+v err=%v", res, err)
+	}
+
+	// 5b. Multi-part ccTLD (.com.tr) root domain resolution
+	if got := rootDomainName("app.yusufkarakaya.com.tr"); got != "yusufkarakaya.com.tr" {
+		t.Fatalf("expected yusufkarakaya.com.tr, got %s", got)
+	}
+
+	// 5c. Auto-Tunnel preference toggle
+	stPrefs, err := svc.UpdateCloudflarePrefs(ctx, true, true, true)
+	if err != nil || !stPrefs.AutoTunnel {
+		t.Fatalf("auto_tunnel pref update failed: %v %+v", err, stPrefs)
 	}
 
 	// 6. Disconnect wipes token cleanly

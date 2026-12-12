@@ -126,12 +126,26 @@ type HostingService struct {
 	store      *db.Store
 	vault      *secrets.Vault
 	backupsDir string
+	cfRunner   *CloudflaredManager
 }
 
 // NewHostingService constructs the Faz 4 hosting modules service.
 func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string) *HostingService {
 	_ = os.MkdirAll(backupsDir, 0o750)
-	return &HostingService{store: store, vault: vault, backupsDir: backupsDir}
+	binDir := filepath.Join(filepath.Dir(backupsDir), "bin")
+	return &HostingService{
+		store:      store,
+		vault:      vault,
+		backupsDir: backupsDir,
+		cfRunner:   NewCloudflaredManager(binDir, true),
+	}
+}
+
+// SetSandboxMode toggles sandbox simulation vs live process management (e.g. cloudflared connectors).
+func (h *HostingService) SetSandboxMode(sandbox bool) {
+	if h.cfRunner != nil {
+		h.cfRunner.SetSandbox(sandbox)
+	}
 }
 
 // --- 1. DNS Module (CoreDNS / Technitium / libdns / BIND Export) ---
