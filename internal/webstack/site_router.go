@@ -298,7 +298,7 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if matched == nil {
-		r.serveStatusPage(rec, host, domains)
+		r.serveUnmappedHostPage(rec, host)
 		return
 	}
 
@@ -550,15 +550,12 @@ func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBi
 	_, _ = w.Write(out.Bytes())
 }
 
-func (r *SiteRouter) serveStatusPage(w http.ResponseWriter, host string, domains []core.Domain) {
+func (r *SiteRouter) serveUnmappedHostPage(w http.ResponseWriter, host string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	var items strings.Builder
-	for _, d := range domains {
-		items.WriteString(fmt.Sprintf(`<li><code>%s</code> (%s %s)</li>`,
-			html.EscapeString(d.Name), html.EscapeString(d.RuntimeType), html.EscapeString(d.RuntimeVersion)))
-	}
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>TulparOS Live Site Router</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:520px;width:90%%;padding:28px;border:1px solid #242b38;border-radius:12px;background:#12161f}h1{margin:0 0 8px;font-size:20px;color:#38bdf8}p,li{color:#94a3b8;font-size:14px;line-height:1.6}code{color:#e2e8f0;background:#1c2230;padding:2px 6px;border-radius:5px}</style></head><body><main><h1>TulparOS Canlı Site Router Aktif</h1><p>Gelen Host: <code>%s</code> — bu host ile eşleşen bir TulparOS domaini bulunamadı.</p><p><strong>Kayıtlı Domainler:</strong></p><ul>%s</ul></main></body></html>`,
-		html.EscapeString(host), items.String())
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(core.RenderUnmappedHostPage(host)))
 }
 
 func routerClientIP(req *http.Request) string {

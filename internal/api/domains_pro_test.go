@@ -237,4 +237,20 @@ func TestDomainsProFileManagerBulkCloneProtectionsAndLogs(t *testing.T) {
 			t.Fatalf("errors_only returned non-error status: %+v", e)
 		}
 	}
+
+	// 6f. Unmapped host (DNS points here, no domain configured) -> 404 branded page with ZERO tenant leakage!
+	srReqUnmapped := httptest.NewRequest("GET", "http://orphan.example.test/", nil)
+	srReqUnmapped.Host = "orphan.example.test"
+	srRecUnmapped := httptest.NewRecorder()
+	srv.siteRouter.ServeHTTP(srRecUnmapped, srReqUnmapped)
+	if srRecUnmapped.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unmapped host, got %d", srRecUnmapped.Code)
+	}
+	unmappedBody := srRecUnmapped.Body.String()
+	if !strings.Contains(unmappedBody, "orphan.example.test") || !strings.Contains(unmappedBody, "Alan Adı Henüz Yapılandırılmadı") {
+		t.Fatalf("expected branded unmapped host page, got: %s", unmappedBody[:min(200, len(unmappedBody))])
+	}
+	if strings.Contains(unmappedBody, "prosite.test") {
+		t.Fatalf("SECURITY BREACH: unmapped host page leaked existing tenant domain prosite.test!")
+	}
 }
