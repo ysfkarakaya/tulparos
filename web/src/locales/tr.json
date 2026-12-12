@@ -150,7 +150,13 @@
     "confirmDeleteTitle": "Silme Onayı",
     "confirmDeleteMsg": "'{{name}}' kaydını kalıcı olarak silmek istediğinize emin misiniz?",
     "updatedOk": "Değişiklikler kaydedildi.",
-    "deletedOk": "Kayıt başarıyla silindi."
+    "deletedOk": "Kayıt başarıyla silindi.",
+    "processing": "İşlem yapılıyor...",
+    "creating": "Oluşturuluyor...",
+    "saving": "Kaydediliyor...",
+    "deleting": "Siliniyor...",
+    "cfWorking": "Cloudflare & Tunnel kuruluyor...",
+    "cfVerifying": "Doğrulanıyor..."
   },
   "runtimes": {
     "title": "PHP & Runtime Sürüm Yöneticisi",

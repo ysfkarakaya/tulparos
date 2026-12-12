@@ -7,6 +7,7 @@ import {
   Cloud,
   Code2,
   Database,
+  Loader2,
   Mail,
   Network,
   Pencil,
@@ -116,6 +117,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
   const [cfConnected, setCfConnected] = useState(false);
+  const [cfSyncBusy, setCfSyncBusy] = useState<'push' | 'pull' | null>(null);
   const [ddns, setDdns] = useState<{ enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
   const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
@@ -300,25 +302,39 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                 <button
                   type="button"
                   className="btn"
+                  disabled={cfSyncBusy !== null}
                   onClick={async () => {
-                    const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/sync-dns`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-                    const data = (await res.json()) as { pushed?: number; error?: string };
-                    onToast(res.ok ? `Cloudflare: ${data.pushed ?? 0} kayıt senkronlandı` : data.error || 'Error');
+                    setCfSyncBusy('push');
+                    try {
+                      const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/sync-dns`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                      const data = (await res.json()) as { pushed?: number; error?: string };
+                      onToast(res.ok ? `Cloudflare: ${data.pushed ?? 0} kayıt senkronlandı` : data.error || 'Error');
+                    } finally {
+                      setCfSyncBusy(null);
+                    }
                   }}
                 >
-                  <Cloud size={13} color="#f59e0b" /> {t('cf.pushDns')}
+                  {cfSyncBusy === 'push' ? <Loader2 size={13} className="t-spin" color="#f59e0b" /> : <Cloud size={13} color="#f59e0b" />}
+                  {cfSyncBusy === 'push' ? t('common.processing') : t('cf.pushDns')}
                 </button>
                 <button
                   type="button"
                   className="btn"
+                  disabled={cfSyncBusy !== null}
                   onClick={async () => {
-                    const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/pull-dns`, { method: 'POST' });
-                    const data = (await res.json()) as { imported?: number; error?: string };
-                    onToast(res.ok ? `Cloudflare: ${data.imported ?? 0} kayıt içe aktarıldı` : data.error || 'Error');
-                    if (res.ok) void loadModuleData();
+                    setCfSyncBusy('pull');
+                    try {
+                      const res = await fetch(`/api/v1/cloudflare/domains/${domainId}/pull-dns`, { method: 'POST' });
+                      const data = (await res.json()) as { imported?: number; error?: string };
+                      onToast(res.ok ? `Cloudflare: ${data.imported ?? 0} kayıt içe aktarıldı` : data.error || 'Error');
+                      if (res.ok) void loadModuleData();
+                    } finally {
+                      setCfSyncBusy(null);
+                    }
                   }}
                 >
-                  <Cloud size={13} /> {t('cf.pullDns')}
+                  {cfSyncBusy === 'pull' ? <Loader2 size={13} className="t-spin" /> : <Cloud size={13} />}
+                  {cfSyncBusy === 'pull' ? t('common.processing') : t('cf.pullDns')}
                 </button>
               </>
             )}

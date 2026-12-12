@@ -8,6 +8,7 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  Loader2,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -272,7 +273,7 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               <Plus size={13} /> {t('cf.addZone')}
             </button>
             <button type="button" className="btn" onClick={() => void syncTunnels()} disabled={busy}>
-              <RefreshCw size={12} /> {t('cf.syncTunnels')}
+              <RefreshCw size={12} className={busy ? 't-spin' : ''} /> {t('cf.syncTunnels')}
             </button>
             <button type="button" className="btn" onClick={() => setGuideOpen(true)}>
               <BookOpen size={12} /> {t('cf.guideBtn')}
@@ -341,7 +342,8 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               required
             />
             <button type="submit" className="btn btn-primary" disabled={!isAdmin || busy || !token.trim()}>
-              <Cloud size={13} /> {t('cf.connectBtn')}
+              {busy ? <Loader2 size={13} className="t-spin" /> : <Cloud size={13} />}
+              {busy ? t('common.cfVerifying') : t('cf.connectBtn')}
             </button>
             {isAdmin && (
               <button
@@ -529,7 +531,10 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
         footer={
           <>
             <button type="button" className="btn" onClick={() => setZoneModal(false)}>{t('common.cancel')}</button>
-            <button type="submit" form="cf-zone-form" className="btn btn-primary" disabled={busy}>{t('cf.addZone')}</button>
+            <button type="submit" form="cf-zone-form" className="btn btn-primary" disabled={busy}>
+              {busy && <Loader2 size={13} className="t-spin" />}
+              {busy ? t('common.processing') : t('cf.addZone')}
+            </button>
           </>
         }
       >
@@ -559,7 +564,8 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
           <>
             <button type="button" className="btn" onClick={() => setOneClickOpen(false)}>{t('common.cancel')}</button>
             <button type="submit" form="cf-1click-form" className="btn btn-primary" disabled={busy}>
-              <Zap size={13} /> {t('cf.publishNow')}
+              {busy ? <Loader2 size={13} className="t-spin" /> : <Zap size={13} />}
+              {busy ? t('common.cfWorking') : t('cf.publishNow')}
             </button>
           </>
         }

@@ -9,6 +9,7 @@ import {
   Copy,
   GitBranch,
   Layers,
+  Loader2,
   Pencil,
   Play,
   Plus,
@@ -157,6 +158,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
   const [cfConnected, setCfConnected] = useState(false);
   const [tunManualMode, setTunManualMode] = useState(false);
+  const [tunBusy, setTunBusy] = useState(false);
   const [tunModal, setTunModal] = useState(false);
   const [tunProvider, setTunProvider] = useState<'cloudflare' | 'tailscale'>('cloudflare');
   const [tunName, setTunName] = useState('');
@@ -279,6 +281,8 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
 
     const createTunnel = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (tunBusy) return;
+      setTunBusy(true);
       try {
         if (useAutoCF) {
           const domMatch = domains.find((d) => d.name.toLowerCase() === tunHost.trim().toLowerCase());
@@ -311,6 +315,8 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
         void loadData();
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Error');
+      } finally {
+        setTunBusy(false);
       }
     };
 
@@ -585,8 +591,11 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
           icon={<Cloud size={16} />}
           footer={
             <>
-              <button type="button" className="btn" onClick={() => setTunModal(false)}>{t('common.cancel')}</button>
-              <button type="submit" form="tunnel-form" className="btn btn-primary">{t('eco.newTunnel')}</button>
+              <button type="button" className="btn" disabled={tunBusy} onClick={() => setTunModal(false)}>{t('common.cancel')}</button>
+              <button type="submit" form="tunnel-form" className="btn btn-primary" disabled={tunBusy}>
+                {tunBusy && <Loader2 size={13} className="t-spin" />}
+                {tunBusy ? (useAutoCF ? t('common.cfWorking') : t('common.creating')) : t('eco.newTunnel')}
+              </button>
             </>
           }
         >

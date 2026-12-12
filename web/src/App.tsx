@@ -16,6 +16,7 @@ import {
   HardDrive,
   KeyRound,
   Layers,
+  Loader2,
   LogOut,
   Mail,
   Menu,
@@ -40,6 +41,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AuthViews } from './components/AuthViews';
+import { subscribeBusy } from './api';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { PluginSlotList } from './components/PluginSlot';
 
@@ -155,6 +157,9 @@ export function App() {
     setToast(msg);
     window.setTimeout(() => setToast(null), 2600);
   }, []);
+
+  const [busyCount, setBusyCount] = useState(0);
+  useEffect(() => subscribeBusy(setBusyCount), []);
 
   const checkSession = useCallback(async () => {
     try {
@@ -1268,6 +1273,18 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {busyCount > 0 && (
+        <>
+          <div className="t-top-progress" role="progressbar" aria-label={t('common.processing')}>
+            <div className="t-top-progress-bar" />
+          </div>
+          <div className={`t-busy-pill ${toast ? 'shifted' : ''}`} role="status" aria-live="polite">
+            <Loader2 size={14} className="t-spin" color="var(--accent-primary)" />
+            <span>{t('common.processing')}</span>
+          </div>
+        </>
       )}
 
       {toast && (

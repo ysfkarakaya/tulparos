@@ -150,7 +150,13 @@
     "confirmDeleteTitle": "Confirm Deletion",
     "confirmDeleteMsg": "Are you sure you want to permanently delete '{{name}}'?",
     "updatedOk": "Changes saved successfully.",
-    "deletedOk": "Item deleted successfully."
+    "deletedOk": "Item deleted successfully.",
+    "processing": "Processing...",
+    "creating": "Creating...",
+    "saving": "Saving...",
+    "deleting": "Deleting...",
+    "cfWorking": "Provisioning Cloudflare & Tunnel...",
+    "cfVerifying": "Verifying..."
   },
   "runtimes": {
     "title": "PHP & Runtime Version Manager",

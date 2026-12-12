@@ -12,6 +12,7 @@ import {
   FolderPlus,
   Globe,
   KeyRound,
+  Loader2,
   Lock,
   Plus,
   Save,
@@ -64,6 +65,7 @@ export function DomainsView({
   const [cfConnected, setCfConnected] = useState(false);
   const [newAutoCF, setNewAutoCF] = useState(true);
   const [newAutoCFTunnel, setNewAutoCFTunnel] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   // Hub state
   const [caddyfile, setCaddyfile] = useState('');
@@ -209,31 +211,36 @@ export function DomainsView({
 
   const handleCreate = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!newName.trim()) return;
-    const res = await fetch('/api/v1/domains', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newName.trim(),
-        runtime_type: newRuntime,
-        runtime_version: newRuntime === 'static' || newRuntime === 'proxy' ? '' : newVersion,
-        proxy_target: newProxy,
-        ssl_enabled: newAutoSSL,
-        force_https: newForceHTTPS,
-        auto_cloudflare: cfConnected ? newAutoCF : false,
-        auto_cloudflare_tunnel: cfConnected ? newAutoCFTunnel : false,
-      }),
-    });
-    const data = (await res.json()) as { domain?: DomainItem; error?: string };
-    if (!res.ok) {
-      onToast(data.error || 'Failed');
-      return;
+    if (!newName.trim() || creating) return;
+    setCreating(true);
+    try {
+      const res = await fetch('/api/v1/domains', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newName.trim(),
+          runtime_type: newRuntime,
+          runtime_version: newRuntime === 'static' || newRuntime === 'proxy' ? '' : newVersion,
+          proxy_target: newProxy,
+          ssl_enabled: newAutoSSL,
+          force_https: newForceHTTPS,
+          auto_cloudflare: cfConnected ? newAutoCF : false,
+          auto_cloudflare_tunnel: cfConnected ? newAutoCFTunnel : false,
+        }),
+      });
+      const data = (await res.json()) as { domain?: DomainItem; error?: string };
+      if (!res.ok) {
+        onToast(data.error || 'Failed');
+        return;
+      }
+      setCreateOpen(false);
+      setNewName('');
+      onToast(t('domains.createdOk'));
+      await loadDomains();
+      if (data.domain) openDomain(data.domain);
+    } finally {
+      setCreating(false);
     }
-    setCreateOpen(false);
-    setNewName('');
-    onToast(t('domains.createdOk'));
-    await loadDomains();
-    if (data.domain) openDomain(data.domain);
   };
 
   const patchDomain = async (patch: Partial<DomainItem>) => {
@@ -776,17 +783,21 @@ export function DomainsView({
         size="md"
         footer={
           <>
-            <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
+            <button type="button" className="btn" disabled={creating} onClick={() => setCreateOpen(false)}>
               {t('common.cancel')}
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!newName.trim()}
+              disabled={!newName.trim() || creating}
               onClick={() => void handleCreate()}
             >
-              <Plus size={13} />
-              {t('domains.newDomain')}
+              {creating ? <Loader2 size={13} className="t-spin" /> : <Plus size={13} />}
+              {creating
+                ? cfConnected && (newAutoCF || newAutoCFTunnel)
+                  ? t('common.cfWorking')
+                  : t('common.creating')
+                : t('domains.newDomain')}
             </button>
           </>
         }
