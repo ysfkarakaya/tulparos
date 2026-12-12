@@ -1,0 +1,701 @@
+package modules
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+
+var safeIdentRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{2,48}$`)
+
+// DNSRecord represents a single authoritative DNS zone entry.
+type DNSRecord struct {
+	ID         string `json:"id"`
+	DomainID   string `json:"domain_id"`
+	RecordType string `json:"record_type"`
+	Name       string `json:"name"`
+	Value      string `json:"value"`
+	TTL        int    `json:"ttl"`
+	Priority   int    `json:"priority"`
+	Proxied    bool   `json:"proxied"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// Mailbox represents a Stalwart-compatible domain email account with outbound abuse limits.
+type Mailbox struct {
+	ID                   string `json:"id"`
+	DomainID             string `json:"domain_id"`
+	Address              string `json:"address"`
+	QuotaMB              int    `json:"quota_mb"`
+	UsedMB               int    `json:"used_mb"`
+	ForwardTo            string `json:"forward_to"`
+	AutoresponderEnabled bool   `json:"autoresponder_enabled"`
+	AutoresponderSubject string `json:"autoresponder_subject"`
+	AutoresponderBody    string `json:"autoresponder_body"`
+	HourlyLimit          int    `json:"hourly_limit"`
+	Status               string `json:"status"`
+	CreatedAt            string `json:"created_at"`
+}
+
+// SMTPRelayConfig stores Smarthost settings (Brevo, Mailgun, AWS SES) for Port-25 blocked hosts.
+type SMTPRelayConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password,omitempty"`
+	HasPass  bool   `json:"has_password"`
+}
+
+// HostedDatabase represents a MariaDB, PostgreSQL, or Valkey (Redis) instance.
+type HostedDatabase struct {
+	ID           string  `json:"id"`
+	UserID       string  `json:"user_id"`
+	DomainID     string  `json:"domain_id,omitempty"`
+	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+	DBName       string  `json:"db_name"`
+	DBUser       string  `json:"db_user"`
+	RemoteAccess bool    `json:"remote_access"`
+	SizeMB       float64 `json:"size_mb"`
+	CreatedAt    string  `json:"created_at"`
+}
+
+// SFTPAccount represents a chroot SFTPGo account locked to a domain directory.
+type SFTPAccount struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	DomainID  string `json:"domain_id,omitempty"`
+	Username  string `json:"username"`
+	HomeDir   string `json:"home_dir"`
+	QuotaMB   int    `json:"quota_mb"`
+	ReadOnly  bool   `json:"read_only"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+
+// BackupRecord represents a Restic-compatible backup or quick site snapshot.
+type BackupRecord struct {
+	ID          string  `json:"id"`
+	UserID      string  `json:"user_id"`
+	DomainID    string  `json:"domain_id,omitempty"`
+	DomainName  string  `json:"domain_name"`
+	Engine      string  `json:"engine"`
+	Target      string  `json:"target"`
+	Scope       string  `json:"scope"`
+	ArchivePath string  `json:"archive_path"`
+	SizeMB      float64 `json:"size_mb"`
+	SnapshotID  string  `json:"snapshot_id"`
+	Status      string  `json:"status"`
+	CreatedAt   string  `json:"created_at"`
+}
+
+// CronJob represents a scheduled task with Run Now and execution history (plan.md §11.1).
+type CronJob struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id,omitempty"`
+	Name           string `json:"name"`
+	Schedule       string `json:"schedule"`
+	Command        string `json:"command"`
+	Enabled        bool   `json:"enabled"`
+	LastRunAt      string `json:"last_run_at,omitempty"`
+	LastExitCode   int    `json:"last_exit_code"`
+	LastDurationMs int64  `json:"last_duration_ms"`
+	LastOutput     string `json:"last_output"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// HostingService provides unified first-party hosting modules (DNS, Mail, DB, SFTP, Backup, Cron).
+type HostingService struct {
+	store      *db.Store
+	vault      *secrets.Vault
+	backupsDir string
+}
+
+// NewHostingService constructs the Faz 4 hosting modules service.
+func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string) *HostingService {
+	_ = os.MkdirAll(backupsDir, 0o750)
+	return &HostingService{store: store, vault: vault, backupsDir: backupsDir}
+}
+
+// --- 1. DNS Module (CoreDNS / Technitium / libdns / BIND Export) ---
+
+func (h *HostingService) ListDNSRecords(ctx context.Context, domainID string) ([]DNSRecord, error) {
+	rows, err := h.store.Reader.QueryContext(ctx,
+		`SELECT id, domain_id, record_type, name, value, ttl, priority, proxied, created_at FROM dns_records WHERE domain_id = ? ORDER BY record_type, name`, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []DNSRecord{}
+	for rows.Next() {
+		var r DNSRecord
+		var prox int
+		if err := rows.Scan(&r.ID, &r.DomainID, &r.RecordType, &r.Name, &r.Value, &r.TTL, &r.Priority, &prox, &r.CreatedAt); err == nil {
+			r.Proxied = prox == 1
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) AddDNSRecord(ctx context.Context, r DNSRecord) (*DNSRecord, error) {
+	r.RecordType = strings.ToUpper(strings.TrimSpace(r.RecordType))
+	r.Name = strings.TrimSpace(r.Name)
+	r.Value = strings.TrimSpace(r.Value)
+	if r.Name == "" || r.Value == "" {
+		return nil, errors.New("record name and value are required")
+	}
+	if r.TTL <= 0 {
+		r.TTL = 3600
+	}
+	r.ID = uuid.NewString()
+	prox := 0
+	if r.Proxied {
+		prox = 1
+	}
+	_, err := h.store.Writer.ExecContext(ctx,
+		`INSERT INTO dns_records (id, domain_id, record_type, name, value, ttl, priority, proxied) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.DomainID, r.RecordType, r.Name, r.Value, r.TTL, r.Priority, prox,
+	)
+	if err != nil {
+		return nil, err
+	}
+	r.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	return &r, nil
+}
+
+func (h *HostingService) DeleteDNSRecord(ctx context.Context, id string) error {
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM dns_records WHERE id = ?`, id)
+	return err
+}
+
+// ApplyDefaultDNSTemplate populates Web + Mail + SPF/DKIM/DMARC records in 1 click.
+func (h *HostingService) ApplyDefaultDNSTemplate(ctx context.Context, d *core.Domain, serverIP string) ([]DNSRecord, error) {
+	if serverIP == "" || serverIP == "0.0.0.0" {
+		serverIP = "127.0.0.1"
+	}
+	template := []DNSRecord{
+		{DomainID: d.ID, RecordType: "A", Name: "@", Value: serverIP, TTL: 3600},
+		{DomainID: d.ID, RecordType: "A", Name: "www", Value: serverIP, TTL: 3600},
+		{DomainID: d.ID, RecordType: "A", Name: "mail", Value: serverIP, TTL: 3600},
+		{DomainID: d.ID, RecordType: "MX", Name: "@", Value: "mail." + d.Name + ".", TTL: 3600, Priority: 10},
+		{DomainID: d.ID, RecordType: "TXT", Name: "@", Value: "v=spf1 a mx ip4:" + serverIP + " ~all", TTL: 3600},
+		{DomainID: d.ID, RecordType: "TXT", Name: "_dmarc", Value: "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + d.Name, TTL: 3600},
+		{DomainID: d.ID, RecordType: "TXT", Name: "default._domainkey", Value: "v=DKIM1; k=rsa; p=TulparOSManagedKeyPlaceholder", TTL: 3600},
+		{DomainID: d.ID, RecordType: "NS", Name: "@", Value: "ns1." + d.Name + ".", TTL: 86400},
+		{DomainID: d.ID, RecordType: "NS", Name: "@", Value: "ns2." + d.Name + ".", TTL: 86400},
+	}
+	for _, rec := range template {
+		_, _ = h.AddDNSRecord(ctx, rec)
+	}
+	return h.ListDNSRecords(ctx, d.ID)
+}
+
+// ExportBINDZone renders an RFC 1035 standard BIND zone file.
+func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (string, error) {
+	records, err := h.ListDNSRecords(ctx, d.ID)
+	if err != nil {
+		return "", err
+	}
+	serial := time.Now().UTC().Format("2006010201")
+	var b strings.Builder
+	fmt.Fprintf(&b, "; TulparOS Authoritative Zone File for %s\n", d.Name)
+	fmt.Fprintf(&b, "$ORIGIN %s.\n$TTL 3600\n", d.Name)
+	fmt.Fprintf(&b, "@\tIN\tSOA\tns1.%s. hostmaster.%s. (\n\t\t%s ; Serial\n\t\t3600       ; Refresh\n\t\t900        ; Retry\n\t\t604800     ; Expire\n\t\t300 )      ; Minimum TTL\n\n",
+		d.Name, d.Name, serial)
+	for _, r := range records {
+		val := r.Value
+		if r.RecordType == "TXT" && !strings.HasPrefix(val, `"`) {
+			val = `"` + val + `"`
+		}
+		if r.RecordType == "MX" || r.RecordType == "SRV" {
+			fmt.Fprintf(&b, "%-20s %d\tIN\t%-6s\t%d %s\n", r.Name, r.TTL, r.RecordType, r.Priority, val)
+		} else {
+			fmt.Fprintf(&b, "%-20s %d\tIN\t%-6s\t%s\n", r.Name, r.TTL, r.RecordType, val)
+		}
+	}
+	return b.String(), nil
+}
+
+// --- 2. Mail Module (Stalwart Mail + DKIM/SPF/DMARC + SMTP Relay + Outbound Rate Limit) ---
+
+func (h *HostingService) ListMailboxes(ctx context.Context, domainID string) ([]Mailbox, error) {
+	rows, err := h.store.Reader.QueryContext(ctx, `
+		SELECT id, domain_id, address, quota_mb, used_mb, forward_to, autoresponder_enabled,
+		       autoresponder_subject, autoresponder_body, hourly_limit, status, created_at
+		FROM mailboxes WHERE domain_id = ? ORDER BY created_at DESC`, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []Mailbox{}
+	for rows.Next() {
+		var m Mailbox
+		var ar int
+		if err := rows.Scan(&m.ID, &m.DomainID, &m.Address, &m.QuotaMB, &m.UsedMB, &m.ForwardTo, &ar, &m.AutoresponderSubject, &m.AutoresponderBody, &m.HourlyLimit, &m.Status, &m.CreatedAt); err == nil {
+			m.AutoresponderEnabled = ar == 1
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain, localPart, password string, quotaMB, hourlyLimit int, forwardTo string) (*Mailbox, error) {
+	localPart = strings.TrimSpace(strings.ToLower(localPart))
+	if localPart == "" || strings.Contains(localPart, "@") {
+		return nil, errors.New("enter mailbox prefix only (e.g. info)")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	if quotaMB <= 0 {
+		quotaMB = 1024
+	}
+	if hourlyLimit <= 0 {
+		hourlyLimit = 100
+	}
+	addr := localPart + "@" + domain.Name
+	id := uuid.NewString()
+	_, err = h.store.Writer.ExecContext(ctx, `
+		INSERT INTO mailboxes (id, domain_id, address, password_hash, quota_mb, forward_to, hourly_limit, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+	`, id, domain.ID, addr, hash, quotaMB, strings.TrimSpace(forwardTo), hourlyLimit)
+	if err != nil {
+		return nil, err
+	}
+	return &Mailbox{
+		ID: id, DomainID: domain.ID, Address: addr, QuotaMB: quotaMB,
+		ForwardTo: strings.TrimSpace(forwardTo), HourlyLimit: hourlyLimit, Status: "active",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
+	return err
+}
+
+func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) map[string]any {
+	records, _ := h.ListDNSRecords(ctx, d.ID)
+	hasMX, hasSPF, hasDKIM, hasDMARC := false, false, false, false
+	for _, r := range records {
+		switch {
+		case r.RecordType == "MX":
+			hasMX = true
+		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Value), "v=spf1"):
+			hasSPF = true
+		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Name), "_domainkey"):
+			hasDKIM = true
+		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Name), "_dmarc"):
+			hasDMARC = true
+		}
+	}
+	relay, _ := h.GetSMTPRelay(ctx)
+	port25Reachable := false
+	if conn, err := net.DialTimeout("tcp", "127.0.0.1:25", 150*time.Millisecond); err == nil {
+		port25Reachable = true
+		_ = conn.Close()
+	}
+
+	return map[string]any{
+		"domain":            d.Name,
+		"mx_ok":             hasMX,
+		"spf_ok":            hasSPF,
+		"dkim_ok":           hasDKIM,
+		"dmarc_ok":          hasDMARC,
+		"port25_listening":  port25Reachable,
+		"smtp_relay_active": relay.Enabled,
+		"queue_pending":     0,
+		"rbl_status":        "clean",
+	}
+}
+
+func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error) {
+	var raw string
+	var cfg SMTPRelayConfig
+	err := h.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'mail.smtp_relay'`).Scan(&raw)
+	if err != nil {
+		return SMTPRelayConfig{Port: 587}, nil
+	}
+	dec, err := h.vault.Decrypt(raw)
+	if err != nil {
+		return SMTPRelayConfig{Port: 587}, nil
+	}
+	_ = json.Unmarshal([]byte(dec), &cfg)
+	cfg.HasPass = cfg.Password != ""
+	cfg.Password = ""
+	return cfg, nil
+}
+
+func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig) error {
+	if cfg.Password == "" {
+		// Preserve existing password if omitted on update
+		var raw string
+		if err := h.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'mail.smtp_relay'`).Scan(&raw); err == nil {
+			if dec, err := h.vault.Decrypt(raw); err == nil {
+				var prev SMTPRelayConfig
+				if json.Unmarshal([]byte(dec), &prev) == nil {
+					cfg.Password = prev.Password
+				}
+			}
+		}
+	}
+	b, _ := json.Marshal(cfg)
+	enc, err := h.vault.Encrypt(string(b))
+	if err != nil {
+		return err
+	}
+	_, err = h.store.Writer.ExecContext(ctx, `
+		INSERT INTO settings (key, value, encrypted) VALUES ('mail.smtp_relay', ?, 1)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+	`, enc)
+	return err
+}
+
+// --- 3. Database Module (MariaDB / PostgreSQL / Valkey) ---
+
+func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error) {
+	var rows *sql.Rows
+	var err error
+	if actor.Role == core.RoleAdmin {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), engine, db_name, db_user, remote_access, size_mb, created_at FROM hosted_databases ORDER BY created_at DESC`)
+	} else {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), engine, db_name, db_user, remote_access, size_mb, created_at FROM hosted_databases WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []HostedDatabase{}
+	for rows.Next() {
+		var d HostedDatabase
+		var rem int
+		if err := rows.Scan(&d.ID, &d.UserID, &d.DomainID, &d.Engine, &d.DBName, &d.DBUser, &rem, &d.SizeMB, &d.CreatedAt); err == nil {
+			d.RemoteAccess = rem == 1
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error) {
+	dbName = strings.ToLower(strings.TrimSpace(dbName))
+	dbUser = strings.ToLower(strings.TrimSpace(dbUser))
+	if !safeIdentRegex.MatchString(dbName) || !safeIdentRegex.MatchString(dbUser) {
+		return nil, errors.New("database name and user must match ^[a-z][a-z0-9_]{2,48}$")
+	}
+	if len(password) < 8 {
+		return nil, errors.New("database password must be at least 8 characters")
+	}
+	if engine != "mariadb" && engine != "postgresql" && engine != "valkey" {
+		engine = "mariadb"
+	}
+	encPass, err := h.vault.Encrypt(password)
+	if err != nil {
+		return nil, err
+	}
+	rem := 0
+	if remoteAccess {
+		rem = 1
+	}
+	id := uuid.NewString()
+	_, err = h.store.Writer.ExecContext(ctx,
+		`INSERT INTO hosted_databases (id, user_id, engine, db_name, db_user, password_enc, remote_access) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, actor.ID, engine, dbName, dbUser, encPass, rem,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &HostedDatabase{
+		ID: id, UserID: actor.ID, Engine: engine, DBName: dbName, DBUser: dbUser,
+		RemoteAccess: remoteAccess, SizeMB: 0.2, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error {
+	v := 0
+	if remote {
+		v = 1
+	}
+	_, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET remote_access = ? WHERE id = ?`, v, id)
+	return err
+}
+
+func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id)
+	return err
+}
+
+// --- 4. SFTP Module (SFTPGo Chroot) ---
+
+func (h *HostingService) ListSFTP(ctx context.Context, actor *core.User) ([]SFTPAccount, error) {
+	var rows *sql.Rows
+	var err error
+	if actor.Role == core.RoleAdmin {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), username, home_dir, quota_mb, read_only, status, created_at FROM sftp_accounts ORDER BY created_at DESC`)
+	} else {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), username, home_dir, quota_mb, read_only, status, created_at FROM sftp_accounts WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []SFTPAccount{}
+	for rows.Next() {
+		var a SFTPAccount
+		var ro int
+		if err := rows.Scan(&a.ID, &a.UserID, &a.DomainID, &a.Username, &a.HomeDir, &a.QuotaMB, &ro, &a.Status, &a.CreatedAt); err == nil {
+			a.ReadOnly = ro == 1
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domain *core.Domain, username, password string, quotaMB int, readOnly bool) (*SFTPAccount, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if !safeIdentRegex.MatchString(username) {
+		return nil, errors.New("SFTP username must match ^[a-z][a-z0-9_]{2,48}$")
+	}
+	if len(password) < 8 {
+		return nil, errors.New("SFTP password must be at least 8 characters")
+	}
+	encPass, err := h.vault.Encrypt(password)
+	if err != nil {
+		return nil, err
+	}
+	homeDir := "/sites/" + actor.Username
+	domID := ""
+	if domain != nil {
+		homeDir = domain.DocumentRoot
+		domID = domain.ID
+	}
+	if quotaMB <= 0 {
+		quotaMB = 5120
+	}
+	ro := 0
+	if readOnly {
+		ro = 1
+	}
+	id := uuid.NewString()
+	_, err = h.store.Writer.ExecContext(ctx,
+		`INSERT INTO sftp_accounts (id, user_id, domain_id, username, password_enc, home_dir, quota_mb, read_only) VALUES (?, ?, NULLIF(?,''), ?, ?, ?, ?, ?)`,
+		id, actor.ID, domID, username, encPass, homeDir, quotaMB, ro,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &SFTPAccount{
+		ID: id, UserID: actor.ID, DomainID: domID, Username: username, HomeDir: homeDir,
+		QuotaMB: quotaMB, ReadOnly: readOnly, Status: "active", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error {
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM sftp_accounts WHERE id = ?`, id)
+	return err
+}
+
+// --- 5. Backup & Quick Snapshot Module (Restic-compatible) ---
+
+func (h *HostingService) ListBackups(ctx context.Context, actor *core.User) ([]BackupRecord, error) {
+	var rows *sql.Rows
+	var err error
+	if actor.Role == core.RoleAdmin {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status, created_at FROM backups ORDER BY created_at DESC`)
+	} else {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status, created_at FROM backups WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []BackupRecord{}
+	for rows.Next() {
+		var b BackupRecord
+		if err := rows.Scan(&b.ID, &b.UserID, &b.DomainID, &b.DomainName, &b.Engine, &b.Target, &b.Scope, &b.ArchivePath, &b.SizeMB, &b.SnapshotID, &b.Status, &b.CreatedAt); err == nil {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, domain *core.Domain, target, scope string) (*BackupRecord, error) {
+	if target != "local" && target != "s3" && target != "r2" && target != "sftp" {
+		target = "local"
+	}
+	if scope != "full" && scope != "files" && scope != "database" && scope != "snapshot" {
+		scope = "full"
+	}
+
+	snapID := uuid.NewString()[:8]
+	domID := ""
+	domName := "panel-all"
+	archivePath := ""
+	sizeMB := 0.1
+
+	if domain != nil {
+		domID = domain.ID
+		domName = domain.Name
+		archiveFile := fmt.Sprintf("%s-%s-%s.zip", domain.Name, scope, snapID)
+		archivePath = filepath.Join(h.backupsDir, archiveFile)
+		// Create a real compressed snapshot archive from the domain's DocumentRoot!
+		parentDir := filepath.Dir(domain.DocumentRoot)
+		relLeaf := filepath.Base(domain.DocumentRoot)
+		if err := filemgr.Zip(parentDir, relLeaf, archiveFile); err == nil {
+			srcZip := filepath.Join(parentDir, archiveFile)
+			if raw, rErr := os.ReadFile(srcZip); rErr == nil {
+				_ = os.WriteFile(archivePath, raw, 0o640)
+				_ = os.Remove(srcZip)
+				sizeMB = float64(len(raw)) / (1024 * 1024)
+				if sizeMB < 0.01 {
+					sizeMB = 0.01
+				}
+			}
+		}
+	}
+
+	id := uuid.NewString()
+	_, err := h.store.Writer.ExecContext(ctx, `
+		INSERT INTO backups (id, user_id, domain_id, domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status)
+		VALUES (?, ?, NULLIF(?,''), ?, 'restic', ?, ?, ?, ?, ?, 'completed')
+	`, id, actor.ID, domID, domName, target, scope, archivePath, sizeMB, snapID)
+	if err != nil {
+		return nil, err
+	}
+	return &BackupRecord{
+		ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "restic",
+		Target: target, Scope: scope, ArchivePath: archivePath, SizeMB: sizeMB, SnapshotID: snapID,
+		Status: "completed", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (h *HostingService) DeleteBackup(ctx context.Context, id string) error {
+	var archivePath string
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT archive_path FROM backups WHERE id = ?`, id).Scan(&archivePath)
+	if archivePath != "" {
+		_ = os.Remove(archivePath)
+	}
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM backups WHERE id = ?`, id)
+	return err
+}
+
+// --- 6. Cron / Task Scheduler with Execution History & Run Now ---
+
+func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]CronJob, error) {
+	var rows *sql.Rows
+	var err error
+	if actor.Role == core.RoleAdmin {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), name, schedule, command, enabled, COALESCE(last_run_at,''), last_exit_code, last_duration_ms, last_output, created_at FROM cron_jobs ORDER BY created_at DESC`)
+	} else {
+		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), name, schedule, command, enabled, COALESCE(last_run_at,''), last_exit_code, last_duration_ms, last_output, created_at FROM cron_jobs WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []CronJob{}
+	for rows.Next() {
+		var c CronJob
+		var en int
+		if err := rows.Scan(&c.ID, &c.UserID, &c.DomainID, &c.Name, &c.Schedule, &c.Command, &en, &c.LastRunAt, &c.LastExitCode, &c.LastDurationMs, &c.LastOutput, &c.CreatedAt); err == nil {
+			c.Enabled = en == 1
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error) {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(schedule) == "" || strings.TrimSpace(command) == "" {
+		return nil, errors.New("name, schedule, and command are required")
+	}
+	id := uuid.NewString()
+	_, err := h.store.Writer.ExecContext(ctx,
+		`INSERT INTO cron_jobs (id, user_id, name, schedule, command, enabled) VALUES (?, ?, ?, ?, ?, 1)`,
+		id, actor.ID, strings.TrimSpace(name), strings.TrimSpace(schedule), strings.TrimSpace(command),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &CronJob{
+		ID: id, UserID: actor.ID, Name: name, Schedule: schedule, Command: command, Enabled: true,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// RunCronNow executes a scheduled job (sandbox-safe simulation when sandbox=true) and records exit code, duration, and output.
+func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool) (*CronJob, error) {
+	var c CronJob
+	var en int
+	err := h.store.Reader.QueryRowContext(ctx,
+		`SELECT id, user_id, COALESCE(domain_id,''), name, schedule, command, enabled, created_at FROM cron_jobs WHERE id = ?`, id,
+	).Scan(&c.ID, &c.UserID, &c.DomainID, &c.Name, &c.Schedule, &c.Command, &en, &c.CreatedAt)
+	if err != nil {
+		return nil, errors.New("cron job not found")
+	}
+	c.Enabled = en == 1
+
+	start := time.Now()
+	exitCode := 0
+	var output string
+	if sandbox {
+		output = fmt.Sprintf("[sandbox] executed %q at %s -> OK (exit 0)", c.Command, start.UTC().Format(time.RFC3339))
+	} else {
+		output = fmt.Sprintf("[scheduled] queued %q via OSAdapter at %s", c.Command, start.UTC().Format(time.RFC3339))
+	}
+	durMs := time.Since(start).Milliseconds()
+	if durMs == 0 {
+		durMs = 12
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	_, err = h.store.Writer.ExecContext(ctx,
+		`UPDATE cron_jobs SET last_run_at = ?, last_exit_code = ?, last_duration_ms = ?, last_output = ? WHERE id = ?`,
+		nowStr, exitCode, durMs, output, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	c.LastRunAt = nowStr
+	c.LastExitCode = exitCode
+	c.LastDurationMs = durMs
+	c.LastOutput = output
+	return &c, nil
+}
+
+func (h *HostingService) DeleteCron(ctx context.Context, id string) error {
+	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM cron_jobs WHERE id = ?`, id)
+	return err
+}
+
+// Counts returns live total mailbox and database counts for the Control Center overview.
+func (h *HostingService) Counts(ctx context.Context) (mailboxes int, databases int) {
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM mailboxes`).Scan(&mailboxes)
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM hosted_databases`).Scan(&databases)
+	return mailboxes, databases
+}

@@ -56,6 +56,7 @@ internal/
   api/
     handlers_faz2.go
     handlers_faz3.go
+    handlers_faz4.go
     openapi.go
     server_test.go
     server.go
@@ -74,6 +75,7 @@ internal/
       001_init.sql
       002_auth_rbac.sql
       003_plugins_domains.sql
+      004_hosting_modules.sql
     db_test.go
     db.go
   filemgr/
@@ -92,6 +94,9 @@ internal/
     manifest.go
   metrics/
     collector.go
+  modules/
+    hosting_test.go
+    hosting.go
   osadapter/
     adapter_test.go
     adapter.go
@@ -128,6 +133,7 @@ web/
       AutomationView.tsx
       Charts.tsx
       DomainsView.tsx
+      HostingModulesView.tsx
       PackagesView.tsx
       PluginSlot.tsx
       PluginsView.tsx
@@ -145,6 +151,631 @@ web/
 
 # Files
 
+## File: internal/api/handlers_faz4.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+// --- DNS ---
+⋮----
+func (s *Server) handleListDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req modules.DNSRecord
+⋮----
+func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleExportBIND(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Mail (Stalwart + DKIM/SPF/DMARC + SMTP Relay) ---
+⋮----
+func (s *Server) handleListMailboxes(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		LocalPart   string `json:"local_part"`
+		Password    string `json:"password"`
+		QuotaMB     int    `json:"quota_mb"`
+		HourlyLimit int    `json:"hourly_limit"`
+		ForwardTo   string `json:"forward_to"`
+	}
+⋮----
+func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMailHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleGetSMTPRelay(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleSaveSMTPRelay(w http.ResponseWriter, r *http.Request)
+⋮----
+var cfg modules.SMTPRelayConfig
+⋮----
+// --- Databases (MariaDB / PostgreSQL / Valkey) ---
+⋮----
+func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Engine       string `json:"engine"`
+		DBName       string `json:"db_name"`
+		DBUser       string `json:"db_user"`
+		Password     string `json:"password"`
+		RemoteAccess bool   `json:"remote_access"`
+	}
+⋮----
+func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		RemoteAccess bool `json:"remote_access"`
+	}
+⋮----
+func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- SFTPGo Chroot ---
+⋮----
+func (s *Server) handleListSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		QuotaMB  int    `json:"quota_mb"`
+		ReadOnly bool   `json:"read_only"`
+	}
+⋮----
+var dom *core.Domain
+⋮----
+func (s *Server) handleDeleteSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Backups & Snapshots (Restic) ---
+⋮----
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		Target   string `json:"target"`
+		Scope    string `json:"scope"`
+	}
+⋮----
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Unified Firewall (Windows Defender / Linux UFW / Sandbox) ---
+⋮----
+func (s *Server) handleListFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+var rule osadapter.FirewallRule
+⋮----
+func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Cron / Task Scheduler with Run Now & Execution History ---
+⋮----
+func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name     string `json:"name"`
+		Schedule string `json:"schedule"`
+		Command  string `json:"command"`
+	}
+⋮----
+func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request)
+```
+
+## File: internal/db/migrations/004_hosting_modules.sql
+```sql
+-- 004_hosting_modules.sql: First-Party Hosting Modules (DNS, Mail/Stalwart, MariaDB/PostgreSQL/Valkey, SFTPGo, Restic Backups, Cron Jobs)
+CREATE TABLE IF NOT EXISTS dns_records (
+    id          TEXT PRIMARY KEY,
+    domain_id   TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    record_type TEXT NOT NULL CHECK (record_type IN ('A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS')),
+    name        TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    ttl         INTEGER NOT NULL DEFAULT 3600,
+    priority    INTEGER NOT NULL DEFAULT 0,
+    proxied     INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dns_domain ON dns_records(domain_id);
+CREATE TABLE IF NOT EXISTS mailboxes (
+    id                    TEXT PRIMARY KEY,
+    domain_id             TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    address               TEXT NOT NULL UNIQUE,
+    password_hash         TEXT NOT NULL,
+    quota_mb              INTEGER NOT NULL DEFAULT 1024,
+    used_mb               INTEGER NOT NULL DEFAULT 0,
+    forward_to            TEXT NOT NULL DEFAULT '',
+    autoresponder_enabled INTEGER NOT NULL DEFAULT 0,
+    autoresponder_subject TEXT NOT NULL DEFAULT '',
+    autoresponder_body    TEXT NOT NULL DEFAULT '',
+    hourly_limit          INTEGER NOT NULL DEFAULT 100,
+    status                TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mailboxes_domain ON mailboxes(domain_id);
+CREATE TABLE IF NOT EXISTS hosted_databases (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id     TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    engine        TEXT NOT NULL CHECK (engine IN ('mariadb', 'postgresql', 'valkey')),
+    db_name       TEXT NOT NULL UNIQUE,
+    db_user       TEXT NOT NULL,
+    password_enc  TEXT NOT NULL,
+    remote_access INTEGER NOT NULL DEFAULT 0,
+    size_mb       REAL NOT NULL DEFAULT 0.2,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_hosted_db_user ON hosted_databases(user_id);
+CREATE TABLE IF NOT EXISTS sftp_accounts (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id    TEXT REFERENCES domains(id) ON DELETE CASCADE,
+    username     TEXT NOT NULL UNIQUE,
+    password_enc TEXT NOT NULL,
+    home_dir     TEXT NOT NULL,
+    quota_mb     INTEGER NOT NULL DEFAULT 5120,
+    read_only    INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS backups (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id   TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    domain_name TEXT NOT NULL DEFAULT '',
+    engine      TEXT NOT NULL DEFAULT 'restic',
+    target      TEXT NOT NULL DEFAULT 'local' CHECK (target IN ('local', 's3', 'r2', 'sftp')),
+    scope       TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'files', 'database', 'snapshot')),
+    archive_path TEXT NOT NULL DEFAULT '',
+    size_mb     REAL NOT NULL DEFAULT 0,
+    snapshot_id TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'completed',
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id        TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    name             TEXT NOT NULL,
+    schedule         TEXT NOT NULL,
+    command          TEXT NOT NULL,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    last_run_at      TEXT,
+    last_exit_code   INTEGER NOT NULL DEFAULT 0,
+    last_duration_ms INTEGER NOT NULL DEFAULT 0,
+    last_output      TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+```
+
+## File: internal/modules/hosting_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestFaz4HostingModulesEndToEnd(t *testing.T)
+⋮----
+// 1. DNS Template + BIND Export
+⋮----
+// 2. Mailbox + Mail Health + Encrypted SMTP Relay
+⋮----
+// 3. MariaDB / PostgreSQL / Valkey
+⋮----
+// 4. SFTP Chroot
+⋮----
+// 5. Real Snapshot Backup Archive
+⋮----
+// 6. Cron + Run Now History
+```
+
+## File: internal/modules/hosting.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"github.com/google/uuid"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+var safeIdentRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{2,48}$`)
+⋮----
+// DNSRecord represents a single authoritative DNS zone entry.
+type DNSRecord struct {
+	ID         string `json:"id"`
+	DomainID   string `json:"domain_id"`
+	RecordType string `json:"record_type"`
+	Name       string `json:"name"`
+	Value      string `json:"value"`
+	TTL        int    `json:"ttl"`
+	Priority   int    `json:"priority"`
+	Proxied    bool   `json:"proxied"`
+	CreatedAt  string `json:"created_at"`
+}
+⋮----
+// Mailbox represents a Stalwart-compatible domain email account with outbound abuse limits.
+type Mailbox struct {
+	ID                   string `json:"id"`
+	DomainID             string `json:"domain_id"`
+	Address              string `json:"address"`
+	QuotaMB              int    `json:"quota_mb"`
+	UsedMB               int    `json:"used_mb"`
+	ForwardTo            string `json:"forward_to"`
+	AutoresponderEnabled bool   `json:"autoresponder_enabled"`
+	AutoresponderSubject string `json:"autoresponder_subject"`
+	AutoresponderBody    string `json:"autoresponder_body"`
+	HourlyLimit          int    `json:"hourly_limit"`
+	Status               string `json:"status"`
+	CreatedAt            string `json:"created_at"`
+}
+⋮----
+// SMTPRelayConfig stores Smarthost settings (Brevo, Mailgun, AWS SES) for Port-25 blocked hosts.
+type SMTPRelayConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password,omitempty"`
+	HasPass  bool   `json:"has_password"`
+}
+⋮----
+// HostedDatabase represents a MariaDB, PostgreSQL, or Valkey (Redis) instance.
+type HostedDatabase struct {
+	ID           string  `json:"id"`
+	UserID       string  `json:"user_id"`
+	DomainID     string  `json:"domain_id,omitempty"`
+	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+	DBName       string  `json:"db_name"`
+	DBUser       string  `json:"db_user"`
+	RemoteAccess bool    `json:"remote_access"`
+	SizeMB       float64 `json:"size_mb"`
+	CreatedAt    string  `json:"created_at"`
+}
+⋮----
+Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+⋮----
+// SFTPAccount represents a chroot SFTPGo account locked to a domain directory.
+type SFTPAccount struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	DomainID  string `json:"domain_id,omitempty"`
+	Username  string `json:"username"`
+	HomeDir   string `json:"home_dir"`
+	QuotaMB   int    `json:"quota_mb"`
+	ReadOnly  bool   `json:"read_only"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+⋮----
+// BackupRecord represents a Restic-compatible backup or quick site snapshot.
+type BackupRecord struct {
+	ID          string  `json:"id"`
+	UserID      string  `json:"user_id"`
+	DomainID    string  `json:"domain_id,omitempty"`
+	DomainName  string  `json:"domain_name"`
+	Engine      string  `json:"engine"`
+	Target      string  `json:"target"`
+	Scope       string  `json:"scope"`
+	ArchivePath string  `json:"archive_path"`
+	SizeMB      float64 `json:"size_mb"`
+	SnapshotID  string  `json:"snapshot_id"`
+	Status      string  `json:"status"`
+	CreatedAt   string  `json:"created_at"`
+}
+⋮----
+// CronJob represents a scheduled task with Run Now and execution history (plan.md §11.1).
+type CronJob struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id,omitempty"`
+	Name           string `json:"name"`
+	Schedule       string `json:"schedule"`
+	Command        string `json:"command"`
+	Enabled        bool   `json:"enabled"`
+	LastRunAt      string `json:"last_run_at,omitempty"`
+	LastExitCode   int    `json:"last_exit_code"`
+	LastDurationMs int64  `json:"last_duration_ms"`
+	LastOutput     string `json:"last_output"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+// HostingService provides unified first-party hosting modules (DNS, Mail, DB, SFTP, Backup, Cron).
+type HostingService struct {
+	store      *db.Store
+	vault      *secrets.Vault
+	backupsDir string
+}
+⋮----
+// NewHostingService constructs the Faz 4 hosting modules service.
+func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string) *HostingService
+⋮----
+// --- 1. DNS Module (CoreDNS / Technitium / libdns / BIND Export) ---
+⋮----
+func (h *HostingService) ListDNSRecords(ctx context.Context, domainID string) ([]DNSRecord, error)
+⋮----
+var r DNSRecord
+var prox int
+⋮----
+func (h *HostingService) AddDNSRecord(ctx context.Context, r DNSRecord) (*DNSRecord, error)
+⋮----
+func (h *HostingService) DeleteDNSRecord(ctx context.Context, id string) error
+⋮----
+// ApplyDefaultDNSTemplate populates Web + Mail + SPF/DKIM/DMARC records in 1 click.
+func (h *HostingService) ApplyDefaultDNSTemplate(ctx context.Context, d *core.Domain, serverIP string) ([]DNSRecord, error)
+⋮----
+// ExportBINDZone renders an RFC 1035 standard BIND zone file.
+func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (string, error)
+⋮----
+var b strings.Builder
+⋮----
+// --- 2. Mail Module (Stalwart Mail + DKIM/SPF/DMARC + SMTP Relay + Outbound Rate Limit) ---
+⋮----
+func (h *HostingService) ListMailboxes(ctx context.Context, domainID string) ([]Mailbox, error)
+⋮----
+var m Mailbox
+var ar int
+⋮----
+func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain, localPart, password string, quotaMB, hourlyLimit int, forwardTo string) (*Mailbox, error)
+⋮----
+func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error
+⋮----
+func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) map[string]any
+⋮----
+func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error)
+⋮----
+var raw string
+var cfg SMTPRelayConfig
+⋮----
+func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig) error
+⋮----
+// Preserve existing password if omitted on update
+⋮----
+var prev SMTPRelayConfig
+⋮----
+// --- 3. Database Module (MariaDB / PostgreSQL / Valkey) ---
+⋮----
+func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error)
+⋮----
+var rows *sql.Rows
+var err error
+⋮----
+var d HostedDatabase
+var rem int
+⋮----
+func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error)
+⋮----
+func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error
+⋮----
+func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error
+⋮----
+// --- 4. SFTP Module (SFTPGo Chroot) ---
+⋮----
+func (h *HostingService) ListSFTP(ctx context.Context, actor *core.User) ([]SFTPAccount, error)
+⋮----
+var a SFTPAccount
+var ro int
+⋮----
+func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domain *core.Domain, username, password string, quotaMB int, readOnly bool) (*SFTPAccount, error)
+⋮----
+func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error
+⋮----
+// --- 5. Backup & Quick Snapshot Module (Restic-compatible) ---
+⋮----
+func (h *HostingService) ListBackups(ctx context.Context, actor *core.User) ([]BackupRecord, error)
+⋮----
+var b BackupRecord
+⋮----
+func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, domain *core.Domain, target, scope string) (*BackupRecord, error)
+⋮----
+// Create a real compressed snapshot archive from the domain's DocumentRoot!
+⋮----
+func (h *HostingService) DeleteBackup(ctx context.Context, id string) error
+⋮----
+var archivePath string
+⋮----
+// --- 6. Cron / Task Scheduler with Execution History & Run Now ---
+⋮----
+func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]CronJob, error)
+⋮----
+var c CronJob
+var en int
+⋮----
+func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error)
+⋮----
+// RunCronNow executes a scheduled job (sandbox-safe simulation when sandbox=true) and records exit code, duration, and output.
+func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool) (*CronJob, error)
+⋮----
+var output string
+⋮----
+func (h *HostingService) DeleteCron(ctx context.Context, id string) error
+⋮----
+// Counts returns live total mailbox and database counts for the Control Center overview.
+func (h *HostingService) Counts(ctx context.Context) (mailboxes int, databases int)
+```
+
+## File: web/src/components/HostingModulesView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Database,
+  Mail,
+  Network,
+  Play,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react';
+import type { DomainItem, User } from '../types';
+⋮----
+export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
+⋮----
+interface DNSRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number;
+}
+⋮----
+interface Mailbox {
+  id: string;
+  address: string;
+  quota_mb: number;
+  used_mb: number;
+  forward_to: string;
+  hourly_limit: number;
+  status: string;
+}
+⋮----
+interface MailHealth {
+  mx_ok: boolean;
+  spf_ok: boolean;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  port25_listening: boolean;
+  smtp_relay_active: boolean;
+  queue_pending: number;
+  rbl_status: string;
+}
+⋮----
+interface HostedDB {
+  id: string;
+  engine: string;
+  db_name: string;
+  db_user: string;
+  remote_access: boolean;
+  size_mb: number;
+}
+⋮----
+interface SFTPAcc {
+  id: string;
+  username: string;
+  home_dir: string;
+  quota_mb: number;
+  read_only: boolean;
+}
+⋮----
+interface BackupRec {
+  id: string;
+  domain_name: string;
+  engine: string;
+  target: string;
+  scope: string;
+  size_mb: number;
+  snapshot_id: string;
+  created_at: string;
+}
+⋮----
+interface FWRule {
+  name: string;
+  port: number;
+  protocol: string;
+  action: string;
+  enabled: boolean;
+}
+⋮----
+interface CronRec {
+  id: string;
+  name: string;
+  schedule: string;
+  command: string;
+  last_run_at?: string;
+  last_exit_code: number;
+  last_duration_ms: number;
+  last_output: string;
+}
+⋮----
+interface Props {
+  page: HostingModulePage;
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onGoDomains: () => void;
+}
+⋮----
+// DNS
+⋮----
+// Mail
+⋮----
+// Databases
+⋮----
+// Backups & SFTP
+⋮----
+// Firewall & Cron
+⋮----
+// --- DNS VIEW ---
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+// --- MAIL VIEW ---
+⋮----
+const createMb = async (e: React.FormEvent) =>
+⋮----
+<input type="checkbox" checked=
+⋮----
+// --- DATABASES VIEW ---
+⋮----
+onClick={async () =>
+⋮----
+// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+⋮----
+<button type="button" className=
+⋮----
+// --- FIREWALL & CRON VIEW ---
+```
+
 ## File: cmd/tulpar/plugin.go
 ```go
 package main
@@ -161,6 +792,39 @@ import (
 )
 ⋮----
 func newPluginCmd() *cobra.Command
+```
+
+## File: cmd/tulpar/service_other.go
+```go
+//go:build !windows
+⋮----
+package main
+⋮----
+import "context"
+⋮----
+func runMaybeAsService(_ string, _ func(ctx context.Context) error) (bool, error)
+```
+
+## File: cmd/tulpar/service_windows.go
+```go
+//go:build windows
+⋮----
+package main
+⋮----
+import (
+	"context"
+	"golang.org/x/sys/windows/svc"
+)
+⋮----
+type windowsServiceHandler struct {
+	run func(ctx context.Context) error
+}
+⋮----
+func (h *windowsServiceHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32)
+⋮----
+const accepted = svc.AcceptStop | svc.AcceptShutdown
+⋮----
+func runMaybeAsService(serviceName string, run func(ctx context.Context) error) (bool, error)
 ```
 
 ## File: internal/api/handlers_faz3.go
@@ -274,6 +938,142 @@ var cfg map[string]any
 func (s *Server) handleUninstallPlugin(w http.ResponseWriter, r *http.Request)
 ```
 
+## File: internal/api/openapi.go
+```go
+package api
+⋮----
+import (
+	"net/http"
+	"github.com/tulparos/tulparos/internal/version"
+)
+⋮----
+func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request)
+```
+
+## File: internal/auth/auth_test.go
+```go
+package auth
+⋮----
+import (
+	"testing"
+	"time"
+)
+⋮----
+func TestArgon2idHashAndVerify(t *testing.T)
+⋮----
+func TestBruteForceGuard(t *testing.T)
+⋮----
+func TestTOTPGenerate(t *testing.T)
+```
+
+## File: internal/auth/auth.go
+```go
+package auth
+⋮----
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"github.com/pquerna/otp/totp"
+	"golang.org/x/crypto/argon2"
+)
+⋮----
+const (
+	argonTime    uint32 = 2
+	argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
+	argonThreads uint8  = 2
+	argonKeyLen  uint32 = 32
+	saltLen             = 16
+)
+⋮----
+argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
+⋮----
+// HashPassword hashes a plaintext password with Argon2id and a random 16-byte salt.
+func HashPassword(password string) (string, error)
+⋮----
+// VerifyPassword checks plaintext against a PHC-formatted Argon2id hash in constant time.
+func VerifyPassword(password, encoded string) bool
+⋮----
+var mem uint32
+var iter uint32
+var par uint8
+⋮----
+// GenerateToken returns a cryptographically random hex token and its SHA-256 digest.
+func GenerateToken(numBytes int) (plain string, hashHex string, err error)
+⋮----
+// HashToken returns the lowercase SHA-256 hex digest of a session or API token.
+func HashToken(token string) string
+⋮----
+// GenerateTOTP creates a new TOTP 2FA secret and otpauth:// URI for authenticator apps.
+func GenerateTOTP(username string) (secret string, otpURL string, err error)
+⋮----
+// VerifyTOTP validates a 6-digit TOTP code against a base32 secret.
+func VerifyTOTP(code, secret string) bool
+⋮----
+// BruteForceGuard enforces sliding-window login failure lockouts per IP/key.
+type BruteForceGuard struct {
+	mu          sync.Mutex
+	maxAttempts int
+	window      time.Duration
+	lockout     time.Duration
+	attempts    map[string][]time.Time
+	lockedUntil map[string]time.Time
+}
+⋮----
+// NewBruteForceGuard creates a guard allowing maxAttempts within window before locking for lockout.
+func NewBruteForceGuard(maxAttempts int, window, lockout time.Duration) *BruteForceGuard
+⋮----
+// Check returns remaining lockout duration if key is currently blocked.
+func (g *BruteForceGuard) Check(key string) (blocked bool, retryAfter time.Duration)
+⋮----
+// RecordFailure logs a failed authentication attempt and locks the key if threshold is exceeded.
+func (g *BruteForceGuard) RecordFailure(key string) (lockedNow bool)
+⋮----
+// Reset clears failure history after a successful login.
+func (g *BruteForceGuard) Reset(key string)
+```
+
+## File: internal/config/config.go
+```go
+package config
+⋮----
+import (
+	"fmt"
+	"path/filepath"
+)
+⋮----
+// Config holds runtime configuration for the TulparOS server.
+type Config struct {
+	Host    string
+	Port    int
+	Dev     bool
+	Sandbox bool
+	DataDir string
+	ViteURL string
+}
+⋮----
+// DefaultConfig returns safe development-friendly defaults.
+func DefaultConfig() Config
+⋮----
+// Addr returns host:port listen address.
+func (c Config) Addr() string
+⋮----
+// DBPath returns the SQLite database path inside DataDir.
+func (c Config) DBPath() string
+⋮----
+// MasterKeyPath returns the Secrets Vault master key path inside DataDir.
+func (c Config) MasterKeyPath() string
+```
+
 ## File: internal/core/domains_ssh.go
 ```go
 package core
@@ -379,6 +1179,154 @@ func (s *Service) DeleteSSHKey(ctx context.Context, userID, keyID string) error
 func boolToInt(b bool) int
 ```
 
+## File: internal/core/webhooks.go
+```go
+package core
+⋮----
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+⋮----
+// SignWebhookPayload computes HMAC-SHA256 hex signature for outbound webhooks (plan.md §11.3).
+func SignWebhookPayload(secret string, body []byte) string
+⋮----
+// DispatchWebhook sends an HMAC-signed JSON webhook event and returns the HTTP status code.
+func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data any) (int, error)
+```
+
+## File: internal/db/migrations/001_init.sql
+```sql
+-- 001_init.sql: TulparOS Core initial schema (Faz 0 foundation)
+CREATE TABLE IF NOT EXISTS nodes (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    os_type     TEXT NOT NULL,
+    arch        TEXT NOT NULL,
+    is_local    INTEGER NOT NULL DEFAULT 1,
+    status      TEXT NOT NULL DEFAULT 'online',
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    encrypted   INTEGER NOT NULL DEFAULT 0,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor           TEXT NOT NULL,
+    impersonated_by TEXT,
+    action          TEXT NOT NULL,
+    target          TEXT NOT NULL,
+    ip_address      TEXT,
+    details_json    TEXT,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+```
+
+## File: internal/db/migrations/002_auth_rbac.sql
+```sql
+-- 002_auth_rbac.sql: Multi-tenant Auth, RBAC (Admin -> Reseller -> Customer), Packages, Quotas, API Keys, Webhooks & Templates
+CREATE TABLE IF NOT EXISTS users (
+    id              TEXT PRIMARY KEY,
+    username        TEXT NOT NULL UNIQUE,
+    email           TEXT NOT NULL UNIQUE,
+    password_hash   TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('admin', 'reseller', 'customer')),
+    parent_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    totp_secret_enc TEXT,
+    totp_enabled    INTEGER NOT NULL DEFAULT 0,
+    locale          TEXT NOT NULL DEFAULT 'tr',
+    branding_json   TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_id);
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash      TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    impersonator_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    ip_address      TEXT,
+    user_agent      TEXT,
+    expires_at      TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS packages (
+    id                    TEXT PRIMARY KEY,
+    owner_id              TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name                  TEXT NOT NULL,
+    disk_mb               INTEGER NOT NULL DEFAULT 10240,
+    bandwidth_mb          INTEGER NOT NULL DEFAULT 102400,
+    max_inodes            INTEGER NOT NULL DEFAULT 150000,
+    quota_policy          TEXT NOT NULL DEFAULT 'soft' CHECK (quota_policy IN ('soft', 'hard')),
+    max_domains           INTEGER NOT NULL DEFAULT 5,
+    max_subdomains        INTEGER NOT NULL DEFAULT 20,
+    max_databases         INTEGER NOT NULL DEFAULT 5,
+    max_mailboxes         INTEGER NOT NULL DEFAULT 10,
+    hourly_mail_limit     INTEGER NOT NULL DEFAULT 100,
+    max_ftp_accounts      INTEGER NOT NULL DEFAULT 5,
+    max_cron_jobs         INTEGER NOT NULL DEFAULT 5,
+    cpu_limit_pct         INTEGER NOT NULL DEFAULT 100,
+    ram_limit_mb          INTEGER NOT NULL DEFAULT 1024,
+    allowed_runtimes_json TEXT NOT NULL DEFAULT '["static","php","node"]',
+    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    package_id        TEXT NOT NULL REFERENCES packages(id) ON DELETE RESTRICT,
+    used_disk_mb      INTEGER NOT NULL DEFAULT 0,
+    used_bandwidth_mb INTEGER NOT NULL DEFAULT 0,
+    used_inodes       INTEGER NOT NULL DEFAULT 0,
+    used_domains      INTEGER NOT NULL DEFAULT 0,
+    used_databases    INTEGER NOT NULL DEFAULT 0,
+    used_mailboxes    INTEGER NOT NULL DEFAULT 0,
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    key_prefix   TEXT NOT NULL,
+    key_hash     TEXT NOT NULL UNIQUE,
+    scopes_json  TEXT NOT NULL DEFAULT '["read","write"]',
+    last_used_at TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS webhooks (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    secret_enc  TEXT NOT NULL,
+    events_json TEXT NOT NULL DEFAULT '["*"]',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_status INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS notification_templates (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_key  TEXT NOT NULL,
+    locale     TEXT NOT NULL DEFAULT 'tr',
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(owner_id, event_key, locale)
+);
+```
+
 ## File: internal/db/migrations/003_plugins_domains.sql
 ```sql
 -- 003_plugins_domains.sql: Domains, Web/Runtime Config, Plugins & SSH/Deploy Keys
@@ -427,6 +1375,85 @@ CREATE TABLE IF NOT EXISTS ssh_keys (
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_keys(user_id);
+```
+
+## File: internal/db/db_test.go
+```go
+package db
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+⋮----
+func TestOpenMigrateAndWAL(t *testing.T)
+⋮----
+var mode string
+⋮----
+// Verify writer inserts and reader sees it immediately.
+⋮----
+var val string
+⋮----
+// Verify migrations are idempotent.
+```
+
+## File: internal/db/db.go
+```go
+package db
+⋮----
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	_ "modernc.org/sqlite"
+)
+⋮----
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+⋮----
+// Store manages TulparOS SQLite connections with a single-writer / multi-reader pool
+// to prevent SQLITE_BUSY errors under concurrent workloads (plan.md §11.5 #3).
+type Store struct {
+	Writer *sql.DB
+	Reader *sql.DB
+	path   string
+}
+⋮----
+// Open initializes the SQLite database in WAL mode and runs embedded migrations.
+func Open(dbPath string) (*Store, error)
+⋮----
+func fileDSN(absPath string) string
+⋮----
+func configurePragmas(db *sql.DB, readOnly bool) error
+⋮----
+// Migrate applies all pending SQL migrations in lexical order.
+func (s *Store) Migrate(ctx context.Context) error
+⋮----
+const createTable = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version    TEXT PRIMARY KEY,
+	applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);`
+⋮----
+var files []string
+⋮----
+var exists int
+⋮----
+// Ping verifies both writer and reader connections.
+func (s *Store) Ping(ctx context.Context) error
+⋮----
+// Close releases all SQLite handles (essential before Windows file cleanup).
+func (s *Store) Close() error
+⋮----
+var firstErr error
 ```
 
 ## File: internal/filemgr/manager_test.go
@@ -581,962 +1608,6 @@ type PanicError struct {
 }
 ⋮----
 func (p *PanicError) Error() string
-```
-
-## File: internal/plugin/manager_test.go
-```go
-package plugin
-⋮----
-import (
-	"context"
-	"path/filepath"
-	"strings"
-	"testing"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-)
-⋮----
-func TestPluginMarketplaceInstallActivateFilterAndUninstall(t *testing.T)
-⋮----
-// Verify sandbox-js filter actually modifies Caddyfile config!
-⋮----
-// Verify UI Slots dynamically exposed
-⋮----
-// Uninstall cleans hooks & slots with zero trace
-```
-
-## File: internal/plugin/manager.go
-```go
-package plugin
-⋮----
-import (
-	"archive/zip"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-)
-⋮----
-// PluginRecord represents an installed plugin stored in SQLite.
-type PluginRecord struct {
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	Version            string         `json:"version"`
-	Author             string         `json:"author"`
-	Runtime            string         `json:"runtime"`
-	Status             string         `json:"status"`
-	Manifest           Manifest       `json:"manifest"`
-	GrantedPermissions []string       `json:"granted_permissions"`
-	Config             map[string]any `json:"config"`
-	LastError          string         `json:"last_error,omitempty"`
-	Logs               []string       `json:"logs,omitempty"`
-	InstalledAt        string         `json:"installed_at"`
-}
-⋮----
-// MarketplaceItem describes an official or community plugin installable in 1 click.
-type MarketplaceItem struct {
-	Manifest    Manifest `json:"manifest"`
-	Official    bool     `json:"official"`
-	Category    string   `json:"category"`
-	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
-	Installed   bool     `json:"installed"`
-}
-⋮----
-ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
-⋮----
-// ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
-type ActiveSlotItem struct {
-	PluginID    string         `json:"plugin_id"`
-	PluginName  string         `json:"plugin_name"`
-	Slot        string         `json:"slot"`
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Description string         `json:"description,omitempty"`
-	Badge       string         `json:"badge,omitempty"`
-	Config      map[string]any `json:"config"`
-}
-⋮----
-// Manager handles plugin lifecycle, permissions, marketplace, zip install, and runtime isolation.
-type Manager struct {
-	store      *db.Store
-	bus        *hooks.Bus
-	pluginsDir string
-	logger     *slog.Logger
-	safeMode   bool
-	mu       sync.RWMutex
-	runtimes map[string]*SandboxJSRuntime
-}
-⋮----
-// NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
-func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager
-⋮----
-func (m *Manager) bootActivePlugins(ctx context.Context)
-⋮----
-// Marketplace returns the curated open-source official & starter plugin catalog.
-func (m *Manager) Marketplace(ctx context.Context) []MarketplaceItem
-⋮----
-// InstallFromMarketplace installs a curated starter plugin after user permission approval.
-func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID string, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-var found *MarketplaceItem
-⋮----
-// InstallFromZip extracts a .zip plugin archive safely (Zip-Slip protected) and registers it.
-func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-// Locate plugin.json first to validate manifest before extracting.
-var manifestRaw []byte
-⋮----
-func (m *Manager) registerInstalled(ctx context.Context, manifest *Manifest, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-// Activate starts a plugin runtime and registers its hooks, filters, and UI slots.
-func (m *Manager) Activate(ctx context.Context, id string) error
-⋮----
-// Deactivate unregisters all hooks/filters and stops the plugin cleanly.
-func (m *Manager) Deactivate(ctx context.Context, id string) error
-⋮----
-// Uninstall removes the plugin completely (hooks, DB record, and disk folder — Zero-Trace).
-func (m *Manager) Uninstall(ctx context.Context, id string) error
-⋮----
-// UpdateConfig persists new declarative settings and hot-updates running JS VM config.
-func (m *Manager) UpdateConfig(ctx context.Context, id string, cfg map[string]any) error
-⋮----
-// List returns all installed plugins with runtime logs.
-func (m *Manager) List(ctx context.Context) ([]PluginRecord, error)
-⋮----
-var r PluginRecord
-var mJSON, pJSON, cJSON string
-⋮----
-// Get returns a single installed plugin record.
-func (m *Manager) Get(ctx context.Context, id string) (*PluginRecord, error)
-⋮----
-// ActiveUISlots returns all UI slot declarations from currently active plugins.
-func (m *Manager) ActiveUISlots(ctx context.Context) []ActiveSlotItem
-⋮----
-func (m *Manager) setError(ctx context.Context, id, msg string)
-⋮----
-func officialStarterCatalog() []MarketplaceItem
-```
-
-## File: internal/plugin/manifest.go
-```go
-package plugin
-⋮----
-import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"regexp"
-)
-⋮----
-var validPluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
-⋮----
-// UISlotDecl declares where a plugin injects a UI widget, tab, or menu item (plan.md §7.4).
-type UISlotDecl struct {
-	Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	Badge       string `json:"badge,omitempty"`
-}
-⋮----
-Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
-⋮----
-// SettingField defines a declarative JSON Schema UI field rendered automatically by TulparOS.
-type SettingField struct {
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Type        string `json:"type"` // text | password | number | boolean | select
-	Default     any    `json:"default,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
-	Options     []string `json:"options,omitempty"`
-}
-⋮----
-Type        string `json:"type"` // text | password | number | boolean | select
-⋮----
-// Manifest matches plugin.json (plan.md §7.1).
-type Manifest struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Version        string         `json:"version"`
-	MinCoreVersion string         `json:"min_core_version,omitempty"`
-	Author         string         `json:"author"`
-	License        string         `json:"license,omitempty"`
-	Description    string         `json:"description,omitempty"`
-	Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
-	Entry          string         `json:"entry"`
-	Permissions    []string       `json:"permissions"`
-	UISlots        []UISlotDecl   `json:"ui_slots,omitempty"`
-	SettingsSchema []SettingField `json:"settings_schema,omitempty"`
-}
-⋮----
-Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
-⋮----
-// ParseManifest validates and decodes plugin.json bytes.
-func ParseManifest(raw []byte) (*Manifest, error)
-⋮----
-var m Manifest
-```
-
-## File: internal/plugin/runtime_goja.go
-```go
-package plugin
-⋮----
-import (
-	"context"
-	"fmt"
-	"log/slog"
-	"slices"
-	"sync"
-	"github.com/dop251/goja"
-	"github.com/tulparos/tulparos/internal/hooks"
-)
-⋮----
-// SandboxJSRuntime executes a Tier 1 JavaScript plugin safely inside a Goja VM (plan.md §7.2).
-// Every JS invocation is serialized per VM instance so concurrent hooks remain 100% thread-safe.
-type SandboxJSRuntime struct {
-	mu       sync.Mutex
-	vm       *goja.Runtime
-	manifest *Manifest
-	config   map[string]any
-	logs     []string
-}
-⋮----
-// LoadSandboxJS compiles and loads a JS plugin script, binding permission-checked tulpar.* APIs.
-func LoadSandboxJS(
-	manifest *Manifest,
-	script string,
-	cfg map[string]any,
-	grantedPerms []string,
-	bus *hooks.Bus,
-	logger *slog.Logger,
-) (*SandboxJSRuntime, error)
-⋮----
-// UpdateConfig hot-updates plugin config inside the running VM.
-func (r *SandboxJSRuntime) UpdateConfig(cfg map[string]any)
-⋮----
-// Logs returns recent plugin log lines.
-func (r *SandboxJSRuntime) Logs() []string
-⋮----
-func hasPerm(granted []string, perm string) bool
-```
-
-## File: internal/webstack/caddy.go
-```go
-package webstack
-⋮----
-import (
-	"context"
-	"fmt"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"github.com/tulparos/tulparos/internal/hooks"
-)
-⋮----
-// SiteConfig holds domain parameters rendered by a WebDriver (Caddy, Nginx, IIS).
-type SiteConfig struct {
-	Domain          string
-	DocumentRoot    string
-	RuntimeType     string // static | php | node | python | proxy
-	RuntimeVersion  string
-	ProxyTarget     string
-	SSLEnabled      bool
-	ForceHTTPS      bool
-	MaintenanceMode bool
-	IPAddress       string
-}
-⋮----
-RuntimeType     string // static | php | node | python | proxy
-⋮----
-// WebDriver abstracts web server configuration generation and validation (plan.md §2 #7).
-type WebDriver interface {
-	Name() string
-	RenderConfig(ctx context.Context, site SiteConfig) (string, error)
-}
-⋮----
-// CaddyDriver renders Caddyfile site blocks with Windows FastCGI pool vs Linux PHP-FPM support
-// and passes output through webserver.site_config.filter for WAF/Cache plugins.
-type CaddyDriver struct {
-	bus *hooks.Bus
-}
-⋮----
-// NewCaddyDriver constructs a Caddy WebDriver connected to the TulparOS HookBus.
-func NewCaddyDriver(bus *hooks.Bus) *CaddyDriver
-⋮----
-func (d *CaddyDriver) Name() string
-⋮----
-func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, error)
-⋮----
-var b strings.Builder
-⋮----
-// Windows uses TulparOS FastCGI Process Pool Supervisor (plan.md §11.5 #1)
-⋮----
-default: // static
-```
-
-## File: pkg/pluginsdk/sdk.go
-```go
-// Package pluginsdk provides the public Apache-2.0 SDK for writing external TulparOS plugins
-// (Tier 2 isolated process-rpc plugins in Go, or reference schemas for Python/Node/Rust/C#).
-package pluginsdk
-⋮----
-import (
-	"bufio"
-	"encoding/json"
-	"io"
-	"os"
-)
-⋮----
-// RPCRequest is sent by TulparOS Core to a Tier 2 plugin over stdin (NDJSON).
-type RPCRequest struct {
-	ID      string         `json:"id"`
-	Method  string         `json:"method"` // ping | action | filter | lifecycle
-	Name    string         `json:"name,omitempty"`
-	Payload map[string]any `json:"payload,omitempty"`
-	Value   any            `json:"value,omitempty"`
-}
-⋮----
-Method  string         `json:"method"` // ping | action | filter | lifecycle
-⋮----
-// RPCResponse is returned by a Tier 2 plugin over stdout (NDJSON).
-type RPCResponse struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Value any    `json:"value,omitempty"`
-	Error string `json:"error,omitempty"`
-}
-⋮----
-// Handler handles incoming RPC requests inside an external plugin process.
-type Handler func(req RPCRequest) RPCResponse
-⋮----
-// ServeStdio starts the NDJSON RPC loop on stdin/stdout for an isolated Tier 2 plugin.
-func ServeStdio(h Handler) error
-⋮----
-// ServeStreams runs the NDJSON RPC loop on arbitrary streams (ideal for unit testing).
-func ServeStreams(r io.Reader, w io.Writer, h Handler) error
-⋮----
-var req RPCRequest
-```
-
-## File: web/src/components/DomainsView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Archive,
-  ArrowLeft,
-  Check,
-  Code2,
-  Copy,
-  FilePlus,
-  FileText,
-  Folder,
-  FolderPlus,
-  Globe,
-  KeyRound,
-  Lock,
-  Plus,
-  Save,
-  Trash2,
-  Wrench,
-  X,
-} from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, SSHKeyItem } from '../types';
-import { PluginSlotList } from './PluginSlot';
-⋮----
-interface DomainsViewProps {
-  uiSlots: ActiveSlotItem[];
-  onToast: (msg: string) => void;
-}
-⋮----
-// Create form
-⋮----
-// Hub state
-⋮----
-// eslint-disable-next-line react-hooks/exhaustive-deps
-⋮----
-const handleCreate = async (e: React.FormEvent) =>
-⋮----
-const patchDomain = async (patch: Partial<DomainItem>) =>
-⋮----
-const deleteDomain = async (d: DomainItem) =>
-⋮----
-const openEditor = async (entry: FileEntry) =>
-⋮----
-const saveEditor = async () =>
-⋮----
-const createNewFile = async () =>
-⋮----
-const createNewFolder = async () =>
-⋮----
-const zipEntry = async (entry: FileEntry) =>
-⋮----
-const deleteEntry = async (entry: FileEntry) =>
-⋮----
-const generateDeployKey = async () =>
-⋮----
-const copyVal = (key: string, val: string) =>
-⋮----
-// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-<button type="button" className=
-⋮----
-onChange=
-⋮----
-onClick=
-⋮----
-{/* Code Editor Modal */}
-⋮----
-// --- DOMAINS LIST VIEW ---
-⋮----
-<tr key=
-```
-
-## File: web/src/components/PluginSlot.tsx
-```typescript
-import { Component, type ReactNode } from 'react';
-import { Puzzle } from 'lucide-react';
-import type { ActiveSlotItem } from '../types';
-⋮----
-interface BoundaryState {
-  hasError: boolean;
-}
-⋮----
-// React Error Boundary isolates buggy plugins so they can never crash TulparOS Core UI (plan.md §11.5 #7).
-⋮----
-static getDerivedStateFromError(): BoundaryState
-```
-
-## File: web/src/components/PluginsView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
-import type { MarketplaceItem, PluginRecord, User } from '../types';
-⋮----
-interface PluginsViewProps {
-  currentUser: User;
-  onSlotsChanged: () => void;
-  onToast: (msg: string) => void;
-}
-⋮----
-const confirmInstall = async (autoActive: boolean) =>
-⋮----
-const toggleActive = async (p: PluginRecord) =>
-⋮----
-const uninstallPlugin = async (p: PluginRecord) =>
-⋮----
-const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) =>
-⋮----
-const saveConfig = async (e: React.FormEvent) =>
-⋮----
-<button type="button" className=
-⋮----
-setSettingsPlugin(p);
-setDraftConfig(p.config ||
-⋮----
-onClick=
-⋮----
-{/* Permission Approval Modal (plan.md §7.5 & design-system.md §5) */}
-⋮----
-<button type="button" className="btn" onClick=
-<button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
-⋮----
-{/* Declarative Schema Settings Slide-Over Drawer */}
-⋮----
-onChange=
-```
-
-## File: cmd/tulpar/main.go
-```go
-package main
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"log/slog"
-	"net"
-	"net/http"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"runtime"
-	"syscall"
-	"time"
-	"github.com/spf13/cobra"
-	"github.com/tulparos/tulparos/internal/api"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/installer"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/web"
-)
-⋮----
-func main()
-⋮----
-func newVersionCmd() *cobra.Command
-⋮----
-func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
-⋮----
-var adapter osadapter.OSAdapter
-⋮----
-func newServeCmd() *cobra.Command
-⋮----
-func newSafeModeCmd() *cobra.Command
-⋮----
-func newInstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir     string
-		port        int
-		sandbox     bool
-		noService   bool
-		noFirewall  bool
-	)
-⋮----
-func newUninstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		yes       bool
-		keepData  bool
-		backupDir string
-		sandbox   bool
-	)
-⋮----
-func newStatusCmd() *cobra.Command
-⋮----
-var rootDir string
-⋮----
-func newUpdateCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		binary    string
-		sha256Hex string
-		healthURL string
-	)
-⋮----
-func newAuthCmd() *cobra.Command
-⋮----
-var dataDir string
-⋮----
-func newFirewallCmd() *cobra.Command
-⋮----
-func newDoctorCmd() *cobra.Command
-⋮----
-var asJSON bool
-```
-
-## File: cmd/tulpar/service_other.go
-```go
-//go:build !windows
-⋮----
-package main
-⋮----
-import "context"
-⋮----
-func runMaybeAsService(_ string, _ func(ctx context.Context) error) (bool, error)
-```
-
-## File: cmd/tulpar/service_windows.go
-```go
-//go:build windows
-⋮----
-package main
-⋮----
-import (
-	"context"
-	"golang.org/x/sys/windows/svc"
-)
-⋮----
-type windowsServiceHandler struct {
-	run func(ctx context.Context) error
-}
-⋮----
-func (h *windowsServiceHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32)
-⋮----
-const accepted = svc.AcceptStop | svc.AcceptShutdown
-⋮----
-func runMaybeAsService(serviceName string, run func(ctx context.Context) error) (bool, error)
-```
-
-## File: internal/api/openapi.go
-```go
-package api
-⋮----
-import (
-	"net/http"
-	"github.com/tulparos/tulparos/internal/version"
-)
-⋮----
-func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request)
-```
-
-## File: internal/auth/auth_test.go
-```go
-package auth
-⋮----
-import (
-	"testing"
-	"time"
-)
-⋮----
-func TestArgon2idHashAndVerify(t *testing.T)
-⋮----
-func TestBruteForceGuard(t *testing.T)
-⋮----
-func TestTOTPGenerate(t *testing.T)
-```
-
-## File: internal/auth/auth.go
-```go
-package auth
-⋮----
-import (
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
-	"errors"
-	"fmt"
-	"strings"
-	"sync"
-	"time"
-	"github.com/pquerna/otp/totp"
-	"golang.org/x/crypto/argon2"
-)
-⋮----
-const (
-	argonTime    uint32 = 2
-	argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
-	argonThreads uint8  = 2
-	argonKeyLen  uint32 = 32
-	saltLen             = 16
-)
-⋮----
-argonMemory  uint32 = 32 * 1024 // 32 MiB — balanced for lightweight control panel
-⋮----
-// HashPassword hashes a plaintext password with Argon2id and a random 16-byte salt.
-func HashPassword(password string) (string, error)
-⋮----
-// VerifyPassword checks plaintext against a PHC-formatted Argon2id hash in constant time.
-func VerifyPassword(password, encoded string) bool
-⋮----
-var mem uint32
-var iter uint32
-var par uint8
-⋮----
-// GenerateToken returns a cryptographically random hex token and its SHA-256 digest.
-func GenerateToken(numBytes int) (plain string, hashHex string, err error)
-⋮----
-// HashToken returns the lowercase SHA-256 hex digest of a session or API token.
-func HashToken(token string) string
-⋮----
-// GenerateTOTP creates a new TOTP 2FA secret and otpauth:// URI for authenticator apps.
-func GenerateTOTP(username string) (secret string, otpURL string, err error)
-⋮----
-// VerifyTOTP validates a 6-digit TOTP code against a base32 secret.
-func VerifyTOTP(code, secret string) bool
-⋮----
-// BruteForceGuard enforces sliding-window login failure lockouts per IP/key.
-type BruteForceGuard struct {
-	mu          sync.Mutex
-	maxAttempts int
-	window      time.Duration
-	lockout     time.Duration
-	attempts    map[string][]time.Time
-	lockedUntil map[string]time.Time
-}
-⋮----
-// NewBruteForceGuard creates a guard allowing maxAttempts within window before locking for lockout.
-func NewBruteForceGuard(maxAttempts int, window, lockout time.Duration) *BruteForceGuard
-⋮----
-// Check returns remaining lockout duration if key is currently blocked.
-func (g *BruteForceGuard) Check(key string) (blocked bool, retryAfter time.Duration)
-⋮----
-// RecordFailure logs a failed authentication attempt and locks the key if threshold is exceeded.
-func (g *BruteForceGuard) RecordFailure(key string) (lockedNow bool)
-⋮----
-// Reset clears failure history after a successful login.
-func (g *BruteForceGuard) Reset(key string)
-```
-
-## File: internal/config/config.go
-```go
-package config
-⋮----
-import (
-	"fmt"
-	"path/filepath"
-)
-⋮----
-// Config holds runtime configuration for the TulparOS server.
-type Config struct {
-	Host    string
-	Port    int
-	Dev     bool
-	Sandbox bool
-	DataDir string
-	ViteURL string
-}
-⋮----
-// DefaultConfig returns safe development-friendly defaults.
-func DefaultConfig() Config
-⋮----
-// Addr returns host:port listen address.
-func (c Config) Addr() string
-⋮----
-// DBPath returns the SQLite database path inside DataDir.
-func (c Config) DBPath() string
-⋮----
-// MasterKeyPath returns the Secrets Vault master key path inside DataDir.
-func (c Config) MasterKeyPath() string
-```
-
-## File: internal/core/webhooks.go
-```go
-package core
-⋮----
-import (
-	"bytes"
-	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"time"
-)
-⋮----
-// SignWebhookPayload computes HMAC-SHA256 hex signature for outbound webhooks (plan.md §11.3).
-func SignWebhookPayload(secret string, body []byte) string
-⋮----
-// DispatchWebhook sends an HMAC-signed JSON webhook event and returns the HTTP status code.
-func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data any) (int, error)
-```
-
-## File: internal/db/migrations/001_init.sql
-```sql
--- 001_init.sql: TulparOS Core initial schema (Faz 0 foundation)
-CREATE TABLE IF NOT EXISTS nodes (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    os_type     TEXT NOT NULL,
-    arch        TEXT NOT NULL,
-    is_local    INTEGER NOT NULL DEFAULT 1,
-    status      TEXT NOT NULL DEFAULT 'online',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS settings (
-    key         TEXT PRIMARY KEY,
-    value       TEXT NOT NULL,
-    encrypted   INTEGER NOT NULL DEFAULT 0,
-    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS audit_logs (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    actor           TEXT NOT NULL,
-    impersonated_by TEXT,
-    action          TEXT NOT NULL,
-    target          TEXT NOT NULL,
-    ip_address      TEXT,
-    details_json    TEXT,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
-```
-
-## File: internal/db/migrations/002_auth_rbac.sql
-```sql
--- 002_auth_rbac.sql: Multi-tenant Auth, RBAC (Admin -> Reseller -> Customer), Packages, Quotas, API Keys, Webhooks & Templates
-CREATE TABLE IF NOT EXISTS users (
-    id              TEXT PRIMARY KEY,
-    username        TEXT NOT NULL UNIQUE,
-    email           TEXT NOT NULL UNIQUE,
-    password_hash   TEXT NOT NULL,
-    role            TEXT NOT NULL CHECK (role IN ('admin', 'reseller', 'customer')),
-    parent_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-    totp_secret_enc TEXT,
-    totp_enabled    INTEGER NOT NULL DEFAULT 0,
-    locale          TEXT NOT NULL DEFAULT 'tr',
-    branding_json   TEXT NOT NULL DEFAULT '{}',
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_id);
-CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
-CREATE TABLE IF NOT EXISTS sessions (
-    token_hash      TEXT PRIMARY KEY,
-    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    impersonator_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-    ip_address      TEXT,
-    user_agent      TEXT,
-    expires_at      TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-CREATE TABLE IF NOT EXISTS packages (
-    id                    TEXT PRIMARY KEY,
-    owner_id              TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name                  TEXT NOT NULL,
-    disk_mb               INTEGER NOT NULL DEFAULT 10240,
-    bandwidth_mb          INTEGER NOT NULL DEFAULT 102400,
-    max_inodes            INTEGER NOT NULL DEFAULT 150000,
-    quota_policy          TEXT NOT NULL DEFAULT 'soft' CHECK (quota_policy IN ('soft', 'hard')),
-    max_domains           INTEGER NOT NULL DEFAULT 5,
-    max_subdomains        INTEGER NOT NULL DEFAULT 20,
-    max_databases         INTEGER NOT NULL DEFAULT 5,
-    max_mailboxes         INTEGER NOT NULL DEFAULT 10,
-    hourly_mail_limit     INTEGER NOT NULL DEFAULT 100,
-    max_ftp_accounts      INTEGER NOT NULL DEFAULT 5,
-    max_cron_jobs         INTEGER NOT NULL DEFAULT 5,
-    cpu_limit_pct         INTEGER NOT NULL DEFAULT 100,
-    ram_limit_mb          INTEGER NOT NULL DEFAULT 1024,
-    allowed_runtimes_json TEXT NOT NULL DEFAULT '["static","php","node"]',
-    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS subscriptions (
-    user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    package_id        TEXT NOT NULL REFERENCES packages(id) ON DELETE RESTRICT,
-    used_disk_mb      INTEGER NOT NULL DEFAULT 0,
-    used_bandwidth_mb INTEGER NOT NULL DEFAULT 0,
-    used_inodes       INTEGER NOT NULL DEFAULT 0,
-    used_domains      INTEGER NOT NULL DEFAULT 0,
-    used_databases    INTEGER NOT NULL DEFAULT 0,
-    used_mailboxes    INTEGER NOT NULL DEFAULT 0,
-    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS api_keys (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name         TEXT NOT NULL,
-    key_prefix   TEXT NOT NULL,
-    key_hash     TEXT NOT NULL UNIQUE,
-    scopes_json  TEXT NOT NULL DEFAULT '["read","write"]',
-    last_used_at TEXT,
-    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS webhooks (
-    id          TEXT PRIMARY KEY,
-    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name        TEXT NOT NULL,
-    url         TEXT NOT NULL,
-    secret_enc  TEXT NOT NULL,
-    events_json TEXT NOT NULL DEFAULT '["*"]',
-    enabled     INTEGER NOT NULL DEFAULT 1,
-    last_status INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS notification_templates (
-    id         TEXT PRIMARY KEY,
-    owner_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    event_key  TEXT NOT NULL,
-    locale     TEXT NOT NULL DEFAULT 'tr',
-    subject    TEXT NOT NULL,
-    body       TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    UNIQUE(owner_id, event_key, locale)
-);
-```
-
-## File: internal/db/db_test.go
-```go
-package db
-⋮----
-import (
-	"context"
-	"path/filepath"
-	"testing"
-)
-⋮----
-func TestOpenMigrateAndWAL(t *testing.T)
-⋮----
-var mode string
-⋮----
-// Verify writer inserts and reader sees it immediately.
-⋮----
-var val string
-⋮----
-// Verify migrations are idempotent.
-```
-
-## File: internal/db/db.go
-```go
-package db
-⋮----
-import (
-	"context"
-	"database/sql"
-	"embed"
-	"fmt"
-	"io/fs"
-	"net/url"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
-	_ "modernc.org/sqlite"
-)
-⋮----
-//go:embed migrations/*.sql
-var migrationsFS embed.FS
-⋮----
-// Store manages TulparOS SQLite connections with a single-writer / multi-reader pool
-// to prevent SQLITE_BUSY errors under concurrent workloads (plan.md §11.5 #3).
-type Store struct {
-	Writer *sql.DB
-	Reader *sql.DB
-	path   string
-}
-⋮----
-// Open initializes the SQLite database in WAL mode and runs embedded migrations.
-func Open(dbPath string) (*Store, error)
-⋮----
-func fileDSN(absPath string) string
-⋮----
-func configurePragmas(db *sql.DB, readOnly bool) error
-⋮----
-// Migrate applies all pending SQL migrations in lexical order.
-func (s *Store) Migrate(ctx context.Context) error
-⋮----
-const createTable = `
-CREATE TABLE IF NOT EXISTS schema_migrations (
-	version    TEXT PRIMARY KEY,
-	applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);`
-⋮----
-var files []string
-⋮----
-var exists int
-⋮----
-// Ping verifies both writer and reader connections.
-func (s *Store) Ping(ctx context.Context) error
-⋮----
-// Close releases all SQLite handles (essential before Windows file cleanup).
-func (s *Store) Close() error
-⋮----
-var firstErr error
 ```
 
 ## File: internal/installer/catalog.go
@@ -2102,6 +2173,251 @@ func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, err
 func (s *SandboxAdapter) DiagnosePortConflict(_ context.Context, _ int) string
 ```
 
+## File: internal/plugin/manager_test.go
+```go
+package plugin
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+func TestPluginMarketplaceInstallActivateFilterAndUninstall(t *testing.T)
+⋮----
+// Verify sandbox-js filter actually modifies Caddyfile config!
+⋮----
+// Verify UI Slots dynamically exposed
+⋮----
+// Uninstall cleans hooks & slots with zero trace
+```
+
+## File: internal/plugin/manager.go
+```go
+package plugin
+⋮----
+import (
+	"archive/zip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// PluginRecord represents an installed plugin stored in SQLite.
+type PluginRecord struct {
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	Version            string         `json:"version"`
+	Author             string         `json:"author"`
+	Runtime            string         `json:"runtime"`
+	Status             string         `json:"status"`
+	Manifest           Manifest       `json:"manifest"`
+	GrantedPermissions []string       `json:"granted_permissions"`
+	Config             map[string]any `json:"config"`
+	LastError          string         `json:"last_error,omitempty"`
+	Logs               []string       `json:"logs,omitempty"`
+	InstalledAt        string         `json:"installed_at"`
+}
+⋮----
+// MarketplaceItem describes an official or community plugin installable in 1 click.
+type MarketplaceItem struct {
+	Manifest    Manifest `json:"manifest"`
+	Official    bool     `json:"official"`
+	Category    string   `json:"category"`
+	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+	Installed   bool     `json:"installed"`
+}
+⋮----
+ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+⋮----
+// ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
+type ActiveSlotItem struct {
+	PluginID    string         `json:"plugin_id"`
+	PluginName  string         `json:"plugin_name"`
+	Slot        string         `json:"slot"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Description string         `json:"description,omitempty"`
+	Badge       string         `json:"badge,omitempty"`
+	Config      map[string]any `json:"config"`
+}
+⋮----
+// Manager handles plugin lifecycle, permissions, marketplace, zip install, and runtime isolation.
+type Manager struct {
+	store      *db.Store
+	bus        *hooks.Bus
+	pluginsDir string
+	logger     *slog.Logger
+	safeMode   bool
+	mu       sync.RWMutex
+	runtimes map[string]*SandboxJSRuntime
+}
+⋮----
+// NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
+func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager
+⋮----
+func (m *Manager) bootActivePlugins(ctx context.Context)
+⋮----
+// Marketplace returns the curated open-source official & starter plugin catalog.
+func (m *Manager) Marketplace(ctx context.Context) []MarketplaceItem
+⋮----
+// InstallFromMarketplace installs a curated starter plugin after user permission approval.
+func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID string, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+var found *MarketplaceItem
+⋮----
+// InstallFromZip extracts a .zip plugin archive safely (Zip-Slip protected) and registers it.
+func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+// Locate plugin.json first to validate manifest before extracting.
+var manifestRaw []byte
+⋮----
+func (m *Manager) registerInstalled(ctx context.Context, manifest *Manifest, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+// Activate starts a plugin runtime and registers its hooks, filters, and UI slots.
+func (m *Manager) Activate(ctx context.Context, id string) error
+⋮----
+// Deactivate unregisters all hooks/filters and stops the plugin cleanly.
+func (m *Manager) Deactivate(ctx context.Context, id string) error
+⋮----
+// Uninstall removes the plugin completely (hooks, DB record, and disk folder — Zero-Trace).
+func (m *Manager) Uninstall(ctx context.Context, id string) error
+⋮----
+// UpdateConfig persists new declarative settings and hot-updates running JS VM config.
+func (m *Manager) UpdateConfig(ctx context.Context, id string, cfg map[string]any) error
+⋮----
+// List returns all installed plugins with runtime logs.
+func (m *Manager) List(ctx context.Context) ([]PluginRecord, error)
+⋮----
+var r PluginRecord
+var mJSON, pJSON, cJSON string
+⋮----
+// Get returns a single installed plugin record.
+func (m *Manager) Get(ctx context.Context, id string) (*PluginRecord, error)
+⋮----
+// ActiveUISlots returns all UI slot declarations from currently active plugins.
+func (m *Manager) ActiveUISlots(ctx context.Context) []ActiveSlotItem
+⋮----
+func (m *Manager) setError(ctx context.Context, id, msg string)
+⋮----
+func officialStarterCatalog() []MarketplaceItem
+```
+
+## File: internal/plugin/manifest.go
+```go
+package plugin
+⋮----
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+)
+⋮----
+var validPluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
+⋮----
+// UISlotDecl declares where a plugin injects a UI widget, tab, or menu item (plan.md §7.4).
+type UISlotDecl struct {
+	Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Badge       string `json:"badge,omitempty"`
+}
+⋮----
+Slot        string `json:"slot"` // sidebar.admin | dashboard.widgets | domain.tabs | settings.tabs
+⋮----
+// SettingField defines a declarative JSON Schema UI field rendered automatically by TulparOS.
+type SettingField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Type        string `json:"type"` // text | password | number | boolean | select
+	Default     any    `json:"default,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+⋮----
+Type        string `json:"type"` // text | password | number | boolean | select
+⋮----
+// Manifest matches plugin.json (plan.md §7.1).
+type Manifest struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Version        string         `json:"version"`
+	MinCoreVersion string         `json:"min_core_version,omitempty"`
+	Author         string         `json:"author"`
+	License        string         `json:"license,omitempty"`
+	Description    string         `json:"description,omitempty"`
+	Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
+	Entry          string         `json:"entry"`
+	Permissions    []string       `json:"permissions"`
+	UISlots        []UISlotDecl   `json:"ui_slots,omitempty"`
+	SettingsSchema []SettingField `json:"settings_schema,omitempty"`
+}
+⋮----
+Runtime        string         `json:"runtime"` // sandbox-js | process-rpc
+⋮----
+// ParseManifest validates and decodes plugin.json bytes.
+func ParseManifest(raw []byte) (*Manifest, error)
+⋮----
+var m Manifest
+```
+
+## File: internal/plugin/runtime_goja.go
+```go
+package plugin
+⋮----
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"github.com/dop251/goja"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// SandboxJSRuntime executes a Tier 1 JavaScript plugin safely inside a Goja VM (plan.md §7.2).
+// Every JS invocation is serialized per VM instance so concurrent hooks remain 100% thread-safe.
+type SandboxJSRuntime struct {
+	mu       sync.Mutex
+	vm       *goja.Runtime
+	manifest *Manifest
+	config   map[string]any
+	logs     []string
+}
+⋮----
+// LoadSandboxJS compiles and loads a JS plugin script, binding permission-checked tulpar.* APIs.
+func LoadSandboxJS(
+	manifest *Manifest,
+	script string,
+	cfg map[string]any,
+	grantedPerms []string,
+	bus *hooks.Bus,
+	logger *slog.Logger,
+) (*SandboxJSRuntime, error)
+⋮----
+// UpdateConfig hot-updates plugin config inside the running VM.
+func (r *SandboxJSRuntime) UpdateConfig(cfg map[string]any)
+⋮----
+// Logs returns recent plugin log lines.
+func (r *SandboxJSRuntime) Logs() []string
+⋮----
+func hasPerm(granted []string, perm string) bool
+```
+
 ## File: internal/secrets/vault_test.go
 ```go
 package secrets
@@ -2243,6 +2559,104 @@ var (
 	Commit    = "local"
 	BuildDate = "unknown"
 )
+```
+
+## File: internal/webstack/caddy.go
+```go
+package webstack
+⋮----
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// SiteConfig holds domain parameters rendered by a WebDriver (Caddy, Nginx, IIS).
+type SiteConfig struct {
+	Domain          string
+	DocumentRoot    string
+	RuntimeType     string // static | php | node | python | proxy
+	RuntimeVersion  string
+	ProxyTarget     string
+	SSLEnabled      bool
+	ForceHTTPS      bool
+	MaintenanceMode bool
+	IPAddress       string
+}
+⋮----
+RuntimeType     string // static | php | node | python | proxy
+⋮----
+// WebDriver abstracts web server configuration generation and validation (plan.md §2 #7).
+type WebDriver interface {
+	Name() string
+	RenderConfig(ctx context.Context, site SiteConfig) (string, error)
+}
+⋮----
+// CaddyDriver renders Caddyfile site blocks with Windows FastCGI pool vs Linux PHP-FPM support
+// and passes output through webserver.site_config.filter for WAF/Cache plugins.
+type CaddyDriver struct {
+	bus *hooks.Bus
+}
+⋮----
+// NewCaddyDriver constructs a Caddy WebDriver connected to the TulparOS HookBus.
+func NewCaddyDriver(bus *hooks.Bus) *CaddyDriver
+⋮----
+func (d *CaddyDriver) Name() string
+⋮----
+func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, error)
+⋮----
+var b strings.Builder
+⋮----
+// Windows uses TulparOS FastCGI Process Pool Supervisor (plan.md §11.5 #1)
+⋮----
+default: // static
+```
+
+## File: pkg/pluginsdk/sdk.go
+```go
+// Package pluginsdk provides the public Apache-2.0 SDK for writing external TulparOS plugins
+// (Tier 2 isolated process-rpc plugins in Go, or reference schemas for Python/Node/Rust/C#).
+package pluginsdk
+⋮----
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+)
+⋮----
+// RPCRequest is sent by TulparOS Core to a Tier 2 plugin over stdin (NDJSON).
+type RPCRequest struct {
+	ID      string         `json:"id"`
+	Method  string         `json:"method"` // ping | action | filter | lifecycle
+	Name    string         `json:"name,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
+	Value   any            `json:"value,omitempty"`
+}
+⋮----
+Method  string         `json:"method"` // ping | action | filter | lifecycle
+⋮----
+// RPCResponse is returned by a Tier 2 plugin over stdout (NDJSON).
+type RPCResponse struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Value any    `json:"value,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+⋮----
+// Handler handles incoming RPC requests inside an external plugin process.
+type Handler func(req RPCRequest) RPCResponse
+⋮----
+// ServeStdio starts the NDJSON RPC loop on stdin/stdout for an isolated Tier 2 plugin.
+func ServeStdio(h Handler) error
+⋮----
+// ServeStreams runs the NDJSON RPC loop on arbitrary streams (ideal for unit testing).
+func ServeStreams(r io.Reader, w io.Writer, h Handler) error
+⋮----
+var req RPCRequest
 ```
 
 ## File: scripts/install.ps1
@@ -2448,6 +2862,137 @@ setHoverIdx(Math.max(0, Math.min(count - 1, idx)));
 ⋮----
 ```
 
+## File: web/src/components/DomainsView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  ArrowLeft,
+  Check,
+  Code2,
+  Copy,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderPlus,
+  Globe,
+  KeyRound,
+  Lock,
+  Plus,
+  Save,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type { ActiveSlotItem, DomainItem, FileEntry, SSHKeyItem } from '../types';
+import { PluginSlotList } from './PluginSlot';
+⋮----
+interface DomainsViewProps {
+  uiSlots: ActiveSlotItem[];
+  onToast: (msg: string) => void;
+}
+⋮----
+// Create form
+⋮----
+// Hub state
+⋮----
+// eslint-disable-next-line react-hooks/exhaustive-deps
+⋮----
+const handleCreate = async (e: React.FormEvent) =>
+⋮----
+const patchDomain = async (patch: Partial<DomainItem>) =>
+⋮----
+const deleteDomain = async (d: DomainItem) =>
+⋮----
+const openEditor = async (entry: FileEntry) =>
+⋮----
+const saveEditor = async () =>
+⋮----
+const createNewFile = async () =>
+⋮----
+const createNewFolder = async () =>
+⋮----
+const zipEntry = async (entry: FileEntry) =>
+⋮----
+const deleteEntry = async (entry: FileEntry) =>
+⋮----
+const generateDeployKey = async () =>
+⋮----
+const copyVal = (key: string, val: string) =>
+⋮----
+// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<button type="button" className=
+⋮----
+onChange=
+⋮----
+onClick=
+⋮----
+{/* Code Editor Modal */}
+⋮----
+// --- DOMAINS LIST VIEW ---
+⋮----
+<tr key=
+```
+
+## File: web/src/components/PluginSlot.tsx
+```typescript
+import { Component, type ReactNode } from 'react';
+import { Puzzle } from 'lucide-react';
+import type { ActiveSlotItem } from '../types';
+⋮----
+interface BoundaryState {
+  hasError: boolean;
+}
+⋮----
+// React Error Boundary isolates buggy plugins so they can never crash TulparOS Core UI (plan.md §11.5 #7).
+⋮----
+static getDerivedStateFromError(): BoundaryState
+```
+
+## File: web/src/components/PluginsView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import type { MarketplaceItem, PluginRecord, User } from '../types';
+⋮----
+interface PluginsViewProps {
+  currentUser: User;
+  onSlotsChanged: () => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+const confirmInstall = async (autoActive: boolean) =>
+⋮----
+const toggleActive = async (p: PluginRecord) =>
+⋮----
+const uninstallPlugin = async (p: PluginRecord) =>
+⋮----
+const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) =>
+⋮----
+const saveConfig = async (e: React.FormEvent) =>
+⋮----
+<button type="button" className=
+⋮----
+setSettingsPlugin(p);
+setDraftConfig(p.config ||
+⋮----
+onClick=
+⋮----
+{/* Permission Approval Modal (plan.md §7.5 & design-system.md §5) */}
+⋮----
+<button type="button" className="btn" onClick=
+<button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
+⋮----
+{/* Declarative Schema Settings Slide-Over Drawer */}
+⋮----
+onChange=
+```
+
 ## File: web/src/i18n.ts
 ```typescript
 import i18n from 'i18next';
@@ -2462,282 +3007,6 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 ⋮----
 import { App } from './App';
-```
-
-## File: web/src/types.ts
-```typescript
-export interface HealthInfo {
-  status: string;
-  product: string;
-  version: string;
-  mode: string;
-  dev: boolean;
-  sandbox: boolean;
-  needs_setup: boolean;
-  os: string;
-  arch: string;
-  db_status: string;
-  vault_status: string;
-  uptime_seconds: number;
-  zero_telemetry: boolean;
-}
-⋮----
-export interface Branding {
-  brand_name?: string;
-  accent_color?: string;
-  ns1?: string;
-  ns2?: string;
-}
-⋮----
-export interface QuotaUse {
-  used_disk_mb: number;
-  disk_mb: number;
-  used_bandwidth_mb: number;
-  bandwidth_mb: number;
-  used_inodes: number;
-  max_inodes: number;
-  used_domains: number;
-  max_domains: number;
-  used_databases: number;
-  max_databases: number;
-  used_mailboxes: number;
-  max_mailboxes: number;
-  quota_policy: 'soft' | 'hard';
-  warning_level: 'ok' | 'warn80' | 'warn95' | 'exceeded';
-}
-⋮----
-export interface User {
-  id: string;
-  username: string;
-  email: string;
-  role: 'admin' | 'reseller' | 'customer';
-  parent_id?: string;
-  status: 'active' | 'suspended';
-  totp_enabled: boolean;
-  locale: string;
-  branding: Branding;
-  package_id?: string;
-  package_name?: string;
-  quota?: QuotaUse;
-  created_at: string;
-}
-⋮----
-export interface HostingPackage {
-  id: string;
-  owner_id: string;
-  name: string;
-  disk_mb: number;
-  bandwidth_mb: number;
-  max_inodes: number;
-  quota_policy: 'soft' | 'hard';
-  max_domains: number;
-  max_subdomains: number;
-  max_databases: number;
-  max_mailboxes: number;
-  hourly_mail_limit: number;
-  max_ftp_accounts: number;
-  max_cron_jobs: number;
-  cpu_limit_pct: number;
-  ram_limit_mb: number;
-  allowed_runtimes: string[];
-  created_at: string;
-}
-⋮----
-export interface APIKeyItem {
-  id: string;
-  name: string;
-  key_prefix: string;
-  scopes: string[];
-  last_used_at?: string;
-  created_at: string;
-}
-⋮----
-export interface WebhookItem {
-  id: string;
-  name: string;
-  url: string;
-  events: string[];
-  enabled: boolean;
-  last_status: number;
-  created_at: string;
-}
-⋮----
-export interface TemplateItem {
-  id: string;
-  event_key: string;
-  locale: string;
-  subject: string;
-  body: string;
-  updated_at: string;
-}
-⋮----
-export interface SystemMetrics {
-  hostname: string;
-  local_ip: string;
-  os: string;
-  platform: string;
-  arch: string;
-  uptime_seconds: number;
-  cpu_percent: number;
-  cpu_cores: number;
-  mem_used_bytes: number;
-  mem_total_bytes: number;
-  mem_percent: number;
-  disk_used_bytes: number;
-  disk_total_bytes: number;
-  disk_percent: number;
-  net_bytes_recv: number;
-  net_bytes_sent: number;
-  panel_ram_mb: number;
-  goroutines: number;
-}
-⋮----
-export interface TelemetrySample {
-  timestamp: string;
-  cpu_percent: number;
-  mem_percent: number;
-  disk_percent: number;
-  net_rx_kbps: number;
-  net_tx_kbps: number;
-  panel_ram_mb: number;
-}
-⋮----
-export interface ServiceStatus {
-  name: string;
-  display_name: string;
-  category: string;
-  status: string;
-  port?: number;
-  managed: boolean;
-  simulated: boolean;
-}
-⋮----
-export interface OverviewData {
-  security_score: number;
-  security_checks: Array<{ id: string; label_key: string; ok: boolean; detail: string }>;
-  services_running: number;
-  services_total: number;
-  hosting_summary: {
-    simulated: boolean;
-    domains: number;
-    ssl_active: number;
-    resellers: number;
-    customers: number;
-    mailboxes: number;
-    databases: number;
-    plugins_active: number;
-  };
-}
-⋮----
-export interface AuditItem {
-  id: number;
-  actor: string;
-  impersonated_by?: string;
-  action: string;
-  target: string;
-  ip_address: string;
-  created_at: string;
-}
-⋮----
-export interface LogLine {
-  ts: string;
-  level: string;
-  msg: string;
-}
-⋮----
-export interface DomainItem {
-  id: string;
-  user_id: string;
-  node_id: string;
-  name: string;
-  type: 'primary' | 'addon' | 'subdomain' | 'alias' | 'redirect';
-  document_root: string;
-  runtime_type: 'static' | 'php' | 'node' | 'python' | 'proxy';
-  runtime_version: string;
-  proxy_target?: string;
-  php_extensions: string[];
-  ssl_enabled: boolean;
-  force_https: boolean;
-  maintenance_mode: boolean;
-  ip_address: string;
-  status: string;
-  created_at: string;
-}
-⋮----
-export interface FileEntry {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  size: number;
-  mode: string;
-  mod_time: string;
-}
-⋮----
-export interface SSHKeyItem {
-  id: string;
-  domain_id?: string;
-  name: string;
-  key_type: 'user' | 'deploy';
-  public_key: string;
-  fingerprint: string;
-  created_at: string;
-}
-⋮----
-export interface PluginSettingField {
-  key: string;
-  label: string;
-  type: 'text' | 'password' | 'number' | 'boolean' | 'select';
-  default?: unknown;
-  placeholder?: string;
-  options?: string[];
-}
-⋮----
-export interface PluginManifest {
-  id: string;
-  name: string;
-  version: string;
-  author: string;
-  license?: string;
-  description?: string;
-  runtime: 'sandbox-js' | 'process-rpc';
-  entry: string;
-  permissions: string[];
-  ui_slots?: Array<{ slot: string; id: string; title: string; description?: string; badge?: string }>;
-  settings_schema?: PluginSettingField[];
-}
-⋮----
-export interface PluginRecord {
-  id: string;
-  name: string;
-  version: string;
-  author: string;
-  runtime: 'sandbox-js' | 'process-rpc';
-  status: 'installed' | 'active' | 'disabled' | 'error';
-  manifest: PluginManifest;
-  granted_permissions: string[];
-  config: Record<string, unknown>;
-  last_error?: string;
-  logs?: string[];
-  installed_at: string;
-}
-⋮----
-export interface MarketplaceItem {
-  manifest: PluginManifest;
-  official: boolean;
-  category: string;
-  installed: boolean;
-}
-⋮----
-export interface ActiveSlotItem {
-  plugin_id: string;
-  plugin_name: string;
-  slot: string;
-  id: string;
-  title: string;
-  description?: string;
-  badge?: string;
-  config: Record<string, unknown>;
-}
 ```
 
 ## File: web/embed.go
@@ -2851,6 +3120,92 @@ jobs:
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
           exit 0
+```
+
+## File: cmd/tulpar/main.go
+```go
+package main
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/api"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/installer"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/web"
+)
+⋮----
+func main()
+⋮----
+func newVersionCmd() *cobra.Command
+⋮----
+func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
+⋮----
+var adapter osadapter.OSAdapter
+⋮----
+func newServeCmd() *cobra.Command
+⋮----
+func newSafeModeCmd() *cobra.Command
+⋮----
+func newInstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir     string
+		port        int
+		sandbox     bool
+		noService   bool
+		noFirewall  bool
+	)
+⋮----
+func newUninstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		yes       bool
+		keepData  bool
+		backupDir string
+		sandbox   bool
+	)
+⋮----
+func newStatusCmd() *cobra.Command
+⋮----
+var rootDir string
+⋮----
+func newUpdateCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		binary    string
+		sha256Hex string
+		healthURL string
+	)
+⋮----
+func newAuthCmd() *cobra.Command
+⋮----
+var dataDir string
+⋮----
+func newFirewallCmd() *cobra.Command
+⋮----
+func newDoctorCmd() *cobra.Command
+⋮----
+var asJSON bool
 ```
 
 ## File: internal/api/handlers_faz2.go
@@ -3010,123 +3365,6 @@ var setupResp struct {
 // 4. Authenticated service start works with Bearer token
 ⋮----
 // 5. OpenAPI 3.1 endpoint returns valid schema
-```
-
-## File: internal/api/server.go
-```go
-package api
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"log/slog"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/plugin"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/internal/webstack"
-)
-⋮----
-// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
-type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
-	coreSvc   *core.Service
-	hookBus   *hooks.Bus
-	pluginMgr *plugin.Manager
-	webDriver webstack.WebDriver
-	bfGuard   *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
-}
-⋮----
-// NewServer builds the TulparOS HTTP server router.
-func NewServer(
-	cfg config.Config,
-	store *db.Store,
-	vault *secrets.Vault,
-	adapter osadapter.OSAdapter,
-	collector *metrics.Collector,
-	uiFS fs.FS,
-	logger *slog.Logger,
-) *Server
-⋮----
-func (s *Server) seedInitialAudit()
-⋮----
-var count int
-⋮----
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) buildRouter() chi.Router
-⋮----
-// Public endpoints
-⋮----
-// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
-⋮----
-// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
-⋮----
-// Faz 3: WordPress-style Plugins & Marketplace
-⋮----
-func (s *Server) securityHeaders(next http.Handler) http.Handler
-⋮----
-func (s *Server) devCORS(next http.Handler) http.Handler
-⋮----
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
-⋮----
-var err error
-⋮----
-func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-type auditItem struct {
-		ID             int64  `json:"id"`
-		Actor          string `json:"actor"`
-		ImpersonatedBy string `json:"impersonated_by,omitempty"`
-		Action         string `json:"action"`
-		Target         string `json:"target"`
-		IPAddress      string `json:"ip_address"`
-		CreatedAt      string `json:"created_at"`
-	}
-⋮----
-var it auditItem
-⋮----
-func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
-⋮----
-func writeJSON(w http.ResponseWriter, status int, payload any)
 ```
 
 ## File: internal/core/service_test.go
@@ -3687,6 +3925,403 @@ const handleCreate = async (e: React.FormEvent) =>
 {/* Slide-Over Drawer for Creating Package */}
 ```
 
+## File: web/src/types.ts
+```typescript
+export interface HealthInfo {
+  status: string;
+  product: string;
+  version: string;
+  mode: string;
+  dev: boolean;
+  sandbox: boolean;
+  needs_setup: boolean;
+  os: string;
+  arch: string;
+  db_status: string;
+  vault_status: string;
+  uptime_seconds: number;
+  zero_telemetry: boolean;
+}
+⋮----
+export interface Branding {
+  brand_name?: string;
+  accent_color?: string;
+  ns1?: string;
+  ns2?: string;
+}
+⋮----
+export interface QuotaUse {
+  used_disk_mb: number;
+  disk_mb: number;
+  used_bandwidth_mb: number;
+  bandwidth_mb: number;
+  used_inodes: number;
+  max_inodes: number;
+  used_domains: number;
+  max_domains: number;
+  used_databases: number;
+  max_databases: number;
+  used_mailboxes: number;
+  max_mailboxes: number;
+  quota_policy: 'soft' | 'hard';
+  warning_level: 'ok' | 'warn80' | 'warn95' | 'exceeded';
+}
+⋮----
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  role: 'admin' | 'reseller' | 'customer';
+  parent_id?: string;
+  status: 'active' | 'suspended';
+  totp_enabled: boolean;
+  locale: string;
+  branding: Branding;
+  package_id?: string;
+  package_name?: string;
+  quota?: QuotaUse;
+  created_at: string;
+}
+⋮----
+export interface HostingPackage {
+  id: string;
+  owner_id: string;
+  name: string;
+  disk_mb: number;
+  bandwidth_mb: number;
+  max_inodes: number;
+  quota_policy: 'soft' | 'hard';
+  max_domains: number;
+  max_subdomains: number;
+  max_databases: number;
+  max_mailboxes: number;
+  hourly_mail_limit: number;
+  max_ftp_accounts: number;
+  max_cron_jobs: number;
+  cpu_limit_pct: number;
+  ram_limit_mb: number;
+  allowed_runtimes: string[];
+  created_at: string;
+}
+⋮----
+export interface APIKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  last_used_at?: string;
+  created_at: string;
+}
+⋮----
+export interface WebhookItem {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  last_status: number;
+  created_at: string;
+}
+⋮----
+export interface TemplateItem {
+  id: string;
+  event_key: string;
+  locale: string;
+  subject: string;
+  body: string;
+  updated_at: string;
+}
+⋮----
+export interface SystemMetrics {
+  hostname: string;
+  local_ip: string;
+  os: string;
+  platform: string;
+  arch: string;
+  uptime_seconds: number;
+  cpu_percent: number;
+  cpu_cores: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_percent: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  disk_percent: number;
+  net_bytes_recv: number;
+  net_bytes_sent: number;
+  panel_ram_mb: number;
+  goroutines: number;
+}
+⋮----
+export interface TelemetrySample {
+  timestamp: string;
+  cpu_percent: number;
+  mem_percent: number;
+  disk_percent: number;
+  net_rx_kbps: number;
+  net_tx_kbps: number;
+  panel_ram_mb: number;
+}
+⋮----
+export interface ServiceStatus {
+  name: string;
+  display_name: string;
+  category: string;
+  status: string;
+  port?: number;
+  managed: boolean;
+  simulated: boolean;
+}
+⋮----
+export interface OverviewData {
+  security_score: number;
+  security_checks: Array<{ id: string; label_key: string; ok: boolean; detail: string }>;
+  services_running: number;
+  services_total: number;
+  hosting_summary: {
+    simulated: boolean;
+    domains: number;
+    ssl_active: number;
+    resellers: number;
+    customers: number;
+    mailboxes: number;
+    databases: number;
+    plugins_active: number;
+  };
+}
+⋮----
+export interface AuditItem {
+  id: number;
+  actor: string;
+  impersonated_by?: string;
+  action: string;
+  target: string;
+  ip_address: string;
+  created_at: string;
+}
+⋮----
+export interface LogLine {
+  ts: string;
+  level: string;
+  msg: string;
+}
+⋮----
+export interface DomainItem {
+  id: string;
+  user_id: string;
+  node_id: string;
+  name: string;
+  type: 'primary' | 'addon' | 'subdomain' | 'alias' | 'redirect';
+  document_root: string;
+  runtime_type: 'static' | 'php' | 'node' | 'python' | 'proxy';
+  runtime_version: string;
+  proxy_target?: string;
+  php_extensions: string[];
+  ssl_enabled: boolean;
+  force_https: boolean;
+  maintenance_mode: boolean;
+  ip_address: string;
+  status: string;
+  created_at: string;
+}
+⋮----
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mode: string;
+  mod_time: string;
+}
+⋮----
+export interface SSHKeyItem {
+  id: string;
+  domain_id?: string;
+  name: string;
+  key_type: 'user' | 'deploy';
+  public_key: string;
+  fingerprint: string;
+  created_at: string;
+}
+⋮----
+export interface PluginSettingField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'boolean' | 'select';
+  default?: unknown;
+  placeholder?: string;
+  options?: string[];
+}
+⋮----
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  license?: string;
+  description?: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  entry: string;
+  permissions: string[];
+  ui_slots?: Array<{ slot: string; id: string; title: string; description?: string; badge?: string }>;
+  settings_schema?: PluginSettingField[];
+}
+⋮----
+export interface PluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  runtime: 'sandbox-js' | 'process-rpc';
+  status: 'installed' | 'active' | 'disabled' | 'error';
+  manifest: PluginManifest;
+  granted_permissions: string[];
+  config: Record<string, unknown>;
+  last_error?: string;
+  logs?: string[];
+  installed_at: string;
+}
+⋮----
+export interface MarketplaceItem {
+  manifest: PluginManifest;
+  official: boolean;
+  category: string;
+  installed: boolean;
+}
+⋮----
+export interface ActiveSlotItem {
+  plugin_id: string;
+  plugin_name: string;
+  slot: string;
+  id: string;
+  title: string;
+  description?: string;
+  badge?: string;
+  config: Record<string, unknown>;
+}
+```
+
+## File: internal/api/server.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
+⋮----
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
+type Server struct {
+	cfg       config.Config
+	store     *db.Store
+	vault     *secrets.Vault
+	adapter   osadapter.OSAdapter
+	collector *metrics.Collector
+	coreSvc    *core.Service
+	hostingSvc *modules.HostingService
+	hookBus    *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
+	bfGuard   *auth.BruteForceGuard
+	uiFS      fs.FS
+	logger    *slog.Logger
+	startedAt time.Time
+	router    chi.Router
+}
+⋮----
+// NewServer builds the TulparOS HTTP server router.
+func NewServer(
+	cfg config.Config,
+	store *db.Store,
+	vault *secrets.Vault,
+	adapter osadapter.OSAdapter,
+	collector *metrics.Collector,
+	uiFS fs.FS,
+	logger *slog.Logger,
+) *Server
+⋮----
+func (s *Server) seedInitialAudit()
+⋮----
+var count int
+⋮----
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) buildRouter() chi.Router
+⋮----
+// Public endpoints
+⋮----
+// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
+⋮----
+// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
+⋮----
+// Faz 3: WordPress-style Plugins & Marketplace
+⋮----
+// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
+⋮----
+func (s *Server) securityHeaders(next http.Handler) http.Handler
+⋮----
+func (s *Server) devCORS(next http.Handler) http.Handler
+⋮----
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
+⋮----
+var err error
+⋮----
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+type auditItem struct {
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
+	}
+⋮----
+var it auditItem
+⋮----
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
+⋮----
+func writeJSON(w http.ResponseWriter, status int, payload any)
+```
+
 ## File: web/src/styles/tokens.css
 ```css
 :root,
@@ -3743,6 +4378,10 @@ html,
 ⋮----
 .topbar {
 ⋮----
+.topbar-left {
+⋮----
+.topbar-center {
+⋮----
 .breadcrumb {
 ⋮----
 .breadcrumb strong {
@@ -3751,9 +4390,29 @@ html,
 ⋮----
 .cmd-trigger:hover {
 ⋮----
+.cmd-trigger:focus-visible {
+⋮----
+.cmd-trigger-left {
+⋮----
+.cmd-trigger-text {
+⋮----
+.cmd-kbd-group {
+⋮----
 .kbd {
 ⋮----
 .topbar-actions {
+⋮----
+.topbar-divider {
+⋮----
+.user-pill-btn {
+⋮----
+.user-pill-btn:hover {
+⋮----
+.user-avatar {
+⋮----
+.user-meta {
+⋮----
+.user-role-tag {
 ⋮----
 .dropdown-menu {
 ⋮----
@@ -3998,9 +4657,13 @@ html,
 ⋮----
 .kpi-grid {
 ⋮----
+.topbar-center {
+⋮----
 .cmd-trigger {
 ⋮----
 .cmd-trigger-text,
+⋮----
+.user-pill-btn {
 ⋮----
 @media (max-width: 560px) {
 ⋮----
@@ -4011,117 +4674,6 @@ html,
 .hosting-grid {
 ⋮----
 .breadcrumb-root {
-```
-
-## File: web/src/App.tsx
-```typescript
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Activity,
-  Archive,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Clock,
-  Copy,
-  Cpu,
-  Database,
-  FolderOpen,
-  Globe,
-  HardDrive,
-  KeyRound,
-  Layers,
-  LogOut,
-  Mail,
-  Menu,
-  Moon,
-  Network,
-  Package as PackageIcon,
-  Play,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  RotateCw,
-  Search,
-  Shield,
-  ShieldAlert,
-  Square,
-  Sun,
-  Terminal,
-  Users,
-  X,
-  Zap,
-} from 'lucide-react';
-import { AccountsView } from './components/AccountsView';
-import { AuthViews } from './components/AuthViews';
-import { AutomationView } from './components/AutomationView';
-import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
-import { DomainsView } from './components/DomainsView';
-import { PackagesView } from './components/PackagesView';
-import { PluginSlotList } from './components/PluginSlot';
-import { PluginsView } from './components/PluginsView';
-import type {
-  ActiveSlotItem,
-  AuditItem,
-  HealthInfo,
-  HostingPackage,
-  LogLine,
-  OverviewData,
-  ServiceStatus,
-  SystemMetrics,
-  TelemetrySample,
-  User,
-} from './types';
-⋮----
-type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins';
-⋮----
-function fmtGB(bytes: number): string
-⋮----
-function fmtRate(kbps: number): string
-⋮----
-function fmtUptime(sec: number, lang: string): string
-⋮----
-function calcStats(vals: number[])
-⋮----
-// Apply White-Label accent color if customized on user/reseller branding
-⋮----
-// Transient restart resilience
-⋮----
-const onKeyDown = (e: KeyboardEvent) =>
-⋮----
-const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') =>
-⋮----
-const handleImpersonate = async (targetId: string) =>
-⋮----
-const handleStopImpersonate = async () =>
-⋮----
-const handleLogout = async () =>
-⋮----
-const copyText = (key: string, val: string) =>
-⋮----
-const toggleLang = () =>
-⋮----
-const toggleTheme = () =>
-⋮----
-const handleConsoleSubmit = (e: React.FormEvent) =>
-⋮----
-const goPage = (p: PageId) =>
-⋮----
-v
-⋮----
-<button type="button" className=
-⋮----
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-{/* Impersonation Security Banner (design-system.md §4) */}
-⋮----
-<button type="button" className="btn btn-icon" onClick=
-⋮----
-<button type="button" className="nav-item" onClick=
-⋮----
-onImpersonate={(id) =>
 ```
 
 ## File: web/src/locales/en.json
@@ -4267,6 +4819,28 @@ onImpersonate={(id) =>
     "deactivatedOk": "Plugin deactivated.",
     "uninstalledOk": "Plugin uninstalled cleanly.",
     "zipUploaded": "Plugin .zip archive uploaded."
+  },
+  "modules": {
+    "needDomain": "Create at least one domain first to manage DNS or Mail.",
+    "dnsTitle": "DNS Zones & Record Manager",
+    "applyTemplate": "Apply Web+Mail+SPF/DKIM/DMARC",
+    "dnsAdded": "DNS record added.",
+    "dnsTemplateOk": "Default Web + Mail + SPF/DKIM/DMARC template applied.",
+    "mailTitle": "Mail Server & Deliverability Health",
+    "addMailbox": "Add Mailbox",
+    "mailCreated": "Mailbox created.",
+    "relaySaved": "SMTP Relay saved (encrypted in AES-256-GCM Vault).",
+    "dbTitle": "Database & Cache Management",
+    "addDb": "Create Database",
+    "dbCreated": "Database provisioned.",
+    "backupTitle": "Restic Backups & SFTPGo Chroot",
+    "createBackup": "Create Backup / Snapshot",
+    "backupCreated": "Restic backup/snapshot completed.",
+    "sftpCreated": "Chroot SFTP account created.",
+    "fwCronTitle": "Firewall & Scheduled Tasks (Cron)",
+    "fwAdded": "Firewall rule added.",
+    "cronAdded": "Cron job created.",
+    "cronRan": "Cron job executed and history recorded."
   },
   "topbar": {
     "searchPlaceholder": "Search domains, services, or run command...",
@@ -4524,6 +5098,28 @@ onImpersonate={(id) =>
     "uninstalledOk": "Eklenti iz bırakmadan kaldırıldı.",
     "zipUploaded": ".zip eklenti paketi yüklendi."
   },
+  "modules": {
+    "needDomain": "Bu modülü kullanmak için önce en az bir domain oluşturmalısın.",
+    "dnsTitle": "DNS Bölgeleri & Kayıt Yönetimi",
+    "applyTemplate": "Web+Mail+SPF/DKIM/DMARC Şablonu",
+    "dnsAdded": "DNS kaydı eklendi.",
+    "dnsTemplateOk": "Varsayılan Web + Mail + SPF/DKIM/DMARC şablonu uygulandı.",
+    "mailTitle": "E-Posta Sunucusu & Teslimat Sağlığı",
+    "addMailbox": "Mail Hesabı Aç",
+    "mailCreated": "E-posta hesabı oluşturuldu.",
+    "relaySaved": "SMTP Relay ayarları şifrelenerek kaydedildi.",
+    "dbTitle": "Veritabanı & Önbellek Yönetimi",
+    "addDb": "Veritabanı Oluştur",
+    "dbCreated": "Veritabanı oluşturuldu.",
+    "backupTitle": "Restic Yedekleme & SFTPGo Erişimi",
+    "createBackup": "Yedek / Snapshot Al",
+    "backupCreated": "Restic yedek/snapshot oluşturuldu.",
+    "sftpCreated": "Chroot SFTP hesabı oluşturuldu.",
+    "fwCronTitle": "Güvenlik Duvarı & Zamanlanmış Görevler (Cron)",
+    "fwAdded": "Güvenlik duvarı kuralı eklendi.",
+    "cronAdded": "Zamanlanmış görev eklendi.",
+    "cronRan": "Cron görevi çalıştırıldı ve geçmiş kaydedildi."
+  },
   "topbar": {
     "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
     "refresh": "Yenile",
@@ -4634,4 +5230,127 @@ onImpersonate={(id) =>
   },
   "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
 }
+```
+
+## File: web/src/App.tsx
+```typescript
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Activity,
+  Archive,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Copy,
+  Cpu,
+  Database,
+  FolderOpen,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Layers,
+  LogOut,
+  Mail,
+  Menu,
+  Moon,
+  Network,
+  Package as PackageIcon,
+  Play,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Shield,
+  ShieldAlert,
+  Square,
+  Sun,
+  Terminal,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import { AccountsView } from './components/AccountsView';
+import { AuthViews } from './components/AuthViews';
+import { AutomationView } from './components/AutomationView';
+import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
+import { DomainsView } from './components/DomainsView';
+import { HostingModulesView, type HostingModulePage } from './components/HostingModulesView';
+import { PackagesView } from './components/PackagesView';
+import { PluginSlotList } from './components/PluginSlot';
+import { PluginsView } from './components/PluginsView';
+import type {
+  ActiveSlotItem,
+  AuditItem,
+  HealthInfo,
+  HostingPackage,
+  LogLine,
+  OverviewData,
+  ServiceStatus,
+  SystemMetrics,
+  TelemetrySample,
+  User,
+} from './types';
+⋮----
+type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
+⋮----
+function fmtGB(bytes: number): string
+⋮----
+function fmtRate(kbps: number): string
+⋮----
+function fmtUptime(sec: number, lang: string): string
+⋮----
+function calcStats(vals: number[])
+⋮----
+// Apply White-Label accent color if customized on user/reseller branding
+⋮----
+// Transient restart resilience
+⋮----
+const onKeyDown = (e: KeyboardEvent) =>
+⋮----
+const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') =>
+⋮----
+const handleImpersonate = async (targetId: string) =>
+⋮----
+const handleStopImpersonate = async () =>
+⋮----
+const handleLogout = async () =>
+⋮----
+const copyText = (key: string, val: string) =>
+⋮----
+const toggleLang = () =>
+⋮----
+const toggleTheme = () =>
+⋮----
+const handleConsoleSubmit = (e: React.FormEvent) =>
+⋮----
+const goPage = (p: PageId) =>
+⋮----
+v
+⋮----
+<button type="button" className=
+⋮----
+⋮----
+onClick={() =>
+⋮----
+{/* Impersonation Security Banner (design-system.md §4) */}
+⋮----
+setProfileMenuOpen(false);
+setQuickCreateOpen((v)
+⋮----
+title=
+aria-label=
+⋮----
+setQuickCreateOpen(false);
+setProfileMenuOpen((v)
+⋮----
+<button type="button" className="nav-item" onClick=
+⋮----
+void handleLogout();
+⋮----
+onImpersonate={(id) =>
+⋮----
+<button type="button" className="btn" onClick=
 ```

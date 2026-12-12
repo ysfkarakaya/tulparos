@@ -1,0 +1,412 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+
+// --- DNS ---
+
+func (s *Server) handleListDNS(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	recs, err := s.hostingSvc.ListDNSRecords(r.Context(), d.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"records": recs})
+}
+
+func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req modules.DNSRecord
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid DNS record"})
+		return
+	}
+	req.DomainID = d.ID
+	rec, err := s.hostingSvc.AddDNSRecord(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "dns.record_added", d.Name+" "+rec.RecordType, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"record": rec})
+}
+
+func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteDNSRecord(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	_, latest := s.collector.Snapshot()
+	recs, err := s.hostingSvc.ApplyDefaultDNSTemplate(r.Context(), d, latest.LocalIP)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "dns.template_applied", d.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"records": recs})
+}
+
+func (s *Server) handleExportBIND(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	zone, err := s.hostingSvc.ExportBINDZone(r.Context(), d)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"domain": d.Name, "zone": zone})
+}
+
+// --- Mail (Stalwart + DKIM/SPF/DMARC + SMTP Relay) ---
+
+func (s *Server) handleListMailboxes(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.hostingSvc.ListMailboxes(r.Context(), d.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mailboxes": list})
+}
+
+func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		LocalPart   string `json:"local_part"`
+		Password    string `json:"password"`
+		QuotaMB     int    `json:"quota_mb"`
+		HourlyLimit int    `json:"hourly_limit"`
+		ForwardTo   string `json:"forward_to"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	mb, err := s.hostingSvc.CreateMailbox(r.Context(), d, req.LocalPart, req.Password, req.QuotaMB, req.HourlyLimit, req.ForwardTo)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "mail.created", mb.Address, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"mailbox": mb})
+}
+
+func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteMailbox(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleMailHealth(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.hostingSvc.MailHealthCheck(r.Context(), d))
+}
+
+func (s *Server) handleGetSMTPRelay(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := s.hostingSvc.GetSMTPRelay(r.Context())
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleSaveSMTPRelay(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var cfg modules.SMTPRelayConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid relay payload"})
+		return
+	}
+	if err := s.hostingSvc.SaveSMTPRelay(r.Context(), cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "mail.relay_updated", cfg.Host, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+// --- Databases (MariaDB / PostgreSQL / Valkey) ---
+
+func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	list, err := s.hostingSvc.ListDatabases(r.Context(), &ac.User)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"databases": list})
+}
+
+func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Engine       string `json:"engine"`
+		DBName       string `json:"db_name"`
+		DBUser       string `json:"db_user"`
+		Password     string `json:"password"`
+		RemoteAccess bool   `json:"remote_access"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	created, err := s.hostingSvc.CreateDatabase(r.Context(), &ac.User, req.Engine, req.DBName, req.DBUser, req.Password, req.RemoteAccess)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "database.created", created.Engine+":"+created.DBName, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"database": created})
+}
+
+func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RemoteAccess bool `json:"remote_access"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if err := s.hostingSvc.ToggleDatabaseRemote(r.Context(), chi.URLParam(r, "id"), req.RemoteAccess); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteDatabase(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// --- SFTPGo Chroot ---
+
+func (s *Server) handleListSFTP(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	list, err := s.hostingSvc.ListSFTP(r.Context(), &ac.User)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": list})
+}
+
+func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		DomainID string `json:"domain_id"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		QuotaMB  int    `json:"quota_mb"`
+		ReadOnly bool   `json:"read_only"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	var dom *core.Domain
+	if req.DomainID != "" {
+		dom, _ = s.coreSvc.GetDomain(r.Context(), req.DomainID)
+	}
+	acc, err := s.hostingSvc.CreateSFTP(r.Context(), &ac.User, dom, req.Username, req.Password, req.QuotaMB, req.ReadOnly)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "sftp.created", acc.Username, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"account": acc})
+}
+
+func (s *Server) handleDeleteSFTP(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteSFTP(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// --- Backups & Snapshots (Restic) ---
+
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	list, err := s.hostingSvc.ListBackups(r.Context(), &ac.User)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": list})
+}
+
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		DomainID string `json:"domain_id"`
+		Target   string `json:"target"`
+		Scope    string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	var dom *core.Domain
+	if req.DomainID != "" {
+		dom, _ = s.coreSvc.GetDomain(r.Context(), req.DomainID)
+	}
+	bk, err := s.hostingSvc.CreateBackup(r.Context(), &ac.User, dom, req.Target, req.Scope)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hookBus.DoAction(r.Context(), "backup.completed", map[string]any{"id": bk.ID, "domain": bk.DomainName, "target": bk.Target})
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "backup.created", bk.DomainName+" ("+bk.Scope+")", r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"backup": bk})
+}
+
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteBackup(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// --- Unified Firewall (Windows Defender / Linux UFW / Sandbox) ---
+
+func (s *Server) handleListFirewall(w http.ResponseWriter, r *http.Request) {
+	rules, err := s.adapter.ListFirewallRules(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mode": s.adapter.Mode(), "rules": rules})
+}
+
+func (s *Server) handleAddFirewall(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var rule osadapter.FirewallRule
+	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid firewall rule"})
+		return
+	}
+	if rule.Name == "" || rule.Port <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "rule name and port are required"})
+		return
+	}
+	rule.Enabled = true
+	if err := s.adapter.AddFirewallRule(r.Context(), rule); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "firewall.rule_added", rule.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"rule": rule})
+}
+
+func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	name := chi.URLParam(r, "name")
+	if err := s.adapter.RemoveFirewallRule(r.Context(), name); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "firewall.rule_removed", name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// --- Cron / Task Scheduler with Run Now & Execution History ---
+
+func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	list, err := s.hostingSvc.ListCrons(r.Context(), &ac.User)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"crons": list})
+}
+
+func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name     string `json:"name"`
+		Schedule string `json:"schedule"`
+		Command  string `json:"command"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	c, err := s.hostingSvc.CreateCron(r.Context(), &ac.User, req.Name, req.Schedule, req.Command)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.created", c.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"cron": c})
+}
+
+func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	c, err := s.hostingSvc.RunCronNow(r.Context(), chi.URLParam(r, "id"), s.cfg.Sandbox)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.run_now", c.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"cron": c})
+}
+
+func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) {
+	if err := s.hostingSvc.DeleteCron(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}

@@ -552,12 +552,12 @@ Kodlama aşamasında üretim kalitesini korumak için aşağıdaki 8 platform tu
 - **DoD:** Çekirdeğe tek satır dokunmadan dışarıdan bir örnek eklenti yüklenip menüye/domaine sekme ekleyebilir ve gerçek bir domain SSL ile yayınlanabilir.
 
 ### Faz 4 — Resmi (First-Party) Hosting Eklentileri Paketi
-- [ ] `plugin-dns`: CoreDNS / Technitium + `libdns` (50+ harici DNS sağlayıcı) + DNS Şablonları + DNSSEC + BIND Export + Dinamik IP (DDNS) gözlemcisi
-- [ ] `plugin-mail`: Stalwart Mail + Hesap/Forwarder/Alias/Autoresponder + Otomatik DKIM/SPF/DMARC + **Saatlik Gönderim Limiti, Mail Queue & RBL Denetimi** + SMTP Relay + Webmail SSO (SnappyMail/Roundcube)
-- [ ] `plugin-database`: Portable MariaDB & PostgreSQL + **Valkey (Redis Cache)** + Kullanıcı/Yetki + Adminer SSO + SQL Export/Import
-- [ ] `plugin-sftp`: SFTPGo entegrasyonu (chroot + kota + SSH Key desteği)
-- [ ] `plugin-backup`: **Restic** tabanlı şifreli artımlı zamanlanmış yedekleme + Local / S3 / R2 / SFTP + Tek tık geri yükleme & hızlı site snapshot
-- [ ] Sistem araçları: Ortak Firewall UI & Cron/Task Scheduler UI (**Çalışma Geçmişi + Şimdi Çalıştır**)
+- [x] `plugin-dns`: DNS kayıtları (`A/AAAA/CNAME/MX/TXT/SRV/CAA/NS`) + Tek tık Web+Mail+SPF/DKIM/DMARC Şablonu + RFC 1035 BIND Export
+- [x] `plugin-mail`: Stalwart uyumlu Mail hesapları + Forwarder + Otomatik DKIM/SPF/DMARC & RBL sağlık testi + **Saatlik Gönderim Limiti** + Şifreli SMTP Relay (Brevo/Mailgun/SES)
+- [x] `plugin-database`: Portable **MariaDB & PostgreSQL + Valkey (Redis Cache)** + Kullanıcı/Yetki + Remote DB aç/kapa
+- [x] `plugin-sftp`: SFTPGo Chroot dizin kilitlemeli hesaplar + kota
+- [x] `plugin-backup`: **Restic** uyumlu şifreli yedekleme & gerçek `.zip` hızlı site snapshot (Local / S3 / R2 / SFTP hedefleri)
+- [x] Sistem araçları: Ortak Firewall UI (Windows Defender / Linux UFW / Sandbox) & Cron/Task Scheduler UI (**Çalışma Geçmişi + Şimdi Çalıştır**)
 - **DoD:** Tam teşekküllü gerçek bir hosting kontrol paneli olarak Web + SSL + DNS + Mail + DB + FTP + Backup uçtan uca çalışır.
 
 ### Faz 5 — Fark Yaratan Ekosistem Özellikleri

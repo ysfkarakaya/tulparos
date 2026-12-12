@@ -41,6 +41,7 @@ import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { DomainsView } from './components/DomainsView';
+import { HostingModulesView, type HostingModulePage } from './components/HostingModulesView';
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
 import { PluginsView } from './components/PluginsView';
@@ -57,7 +58,7 @@ import type {
   User,
 } from './types';
 
-type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins';
+type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
 
 function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
@@ -410,11 +411,21 @@ export function App() {
     packages: t('nav.packages'),
     automation: t('nav.automation'),
     plugins: t('nav.plugins'),
+    dns: t('nav.dns'),
+    mail: t('nav.mail'),
+    databases: t('nav.databases'),
+    backups: t('nav.backups'),
+    firewall: t('nav.firewall'),
   };
 
   const cmdItems = [
     { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
     { id: 'pg-domains', label: t('nav.domains'), run: () => goPage('domains') },
+    { id: 'pg-dns', label: t('nav.dns'), run: () => goPage('dns') },
+    { id: 'pg-mail', label: t('nav.mail'), run: () => goPage('mail') },
+    { id: 'pg-db', label: t('nav.databases'), run: () => goPage('databases') },
+    { id: 'pg-backups', label: t('nav.backups'), run: () => goPage('backups') },
+    { id: 'pg-fw', label: t('nav.firewall'), run: () => goPage('firewall') },
     { id: 'pg-plugins', label: t('nav.plugins'), run: () => goPage('plugins') },
     { id: 'pg-accounts', label: t('nav.customers'), run: () => goPage('accounts') },
     { id: 'pg-packages', label: t('nav.packages'), run: () => goPage('packages') },
@@ -520,25 +531,22 @@ export function App() {
           <div className="nav-label">{t('nav.resources')}</div>
           {[
             { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId },
-            { icon: Database, label: t('nav.databases') },
-            { icon: Mail, label: t('nav.mail') },
-            { icon: Network, label: t('nav.dns') },
-            { icon: Archive, label: t('nav.backups') },
-            { icon: Shield, label: t('nav.firewall') },
+            { icon: Database, label: t('nav.databases'), page: 'databases' as PageId },
+            { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId },
+            { icon: Network, label: t('nav.dns'), page: 'dns' as PageId },
+            { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId },
+            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId },
           ].map((item) => (
             <button
               key={item.label}
               type="button"
-              className="nav-item"
-              onClick={() =>
-                item.page ? goPage(item.page) : showToast(t('phaseToast', { feature: item.label }))
-              }
+              className={`nav-item ${activePage === item.page ? 'active' : ''}`}
+              onClick={() => goPage(item.page)}
             >
               <span className="nav-item-left">
                 <item.icon size={15} strokeWidth={1.6} />
                 {item.label}
               </span>
-              {!item.page && <span className="kbd">Faz 4</span>}
             </button>
           ))}
         </nav>
@@ -731,6 +739,19 @@ export function App() {
 
         <main className="content-scroll">
           {activePage === 'domains' && <DomainsView uiSlots={uiSlots} onToast={showToast} />}
+
+          {(activePage === 'dns' ||
+            activePage === 'mail' ||
+            activePage === 'databases' ||
+            activePage === 'backups' ||
+            activePage === 'firewall') && (
+            <HostingModulesView
+              page={activePage}
+              currentUser={currentUser}
+              onToast={showToast}
+              onGoDomains={() => goPage('domains')}
+            />
+          )}
 
           {activePage === 'plugins' && (
             <PluginsView currentUser={currentUser} onSlotsChanged={() => void fetchDashboard()} onToast={showToast} />

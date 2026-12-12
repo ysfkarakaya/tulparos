@@ -140,6 +140,28 @@
     "uninstalledOk": "Plugin uninstalled cleanly.",
     "zipUploaded": "Plugin .zip archive uploaded."
   },
+  "modules": {
+    "needDomain": "Create at least one domain first to manage DNS or Mail.",
+    "dnsTitle": "DNS Zones & Record Manager",
+    "applyTemplate": "Apply Web+Mail+SPF/DKIM/DMARC",
+    "dnsAdded": "DNS record added.",
+    "dnsTemplateOk": "Default Web + Mail + SPF/DKIM/DMARC template applied.",
+    "mailTitle": "Mail Server & Deliverability Health",
+    "addMailbox": "Add Mailbox",
+    "mailCreated": "Mailbox created.",
+    "relaySaved": "SMTP Relay saved (encrypted in AES-256-GCM Vault).",
+    "dbTitle": "Database & Cache Management",
+    "addDb": "Create Database",
+    "dbCreated": "Database provisioned.",
+    "backupTitle": "Restic Backups & SFTPGo Chroot",
+    "createBackup": "Create Backup / Snapshot",
+    "backupCreated": "Restic backup/snapshot completed.",
+    "sftpCreated": "Chroot SFTP account created.",
+    "fwCronTitle": "Firewall & Scheduled Tasks (Cron)",
+    "fwAdded": "Firewall rule added.",
+    "cronAdded": "Cron job created.",
+    "cronRan": "Cron job executed and history recorded."
+  },
   "topbar": {
     "searchPlaceholder": "Search domains, services, or run command...",
     "refresh": "Refresh",

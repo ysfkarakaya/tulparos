@@ -24,6 +24,7 @@ import (
 	"github.com/tulparos/tulparos/internal/db"
 	"github.com/tulparos/tulparos/internal/hooks"
 	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/modules"
 	"github.com/tulparos/tulparos/internal/osadapter"
 	"github.com/tulparos/tulparos/internal/plugin"
 	"github.com/tulparos/tulparos/internal/secrets"
@@ -38,8 +39,9 @@ type Server struct {
 	vault     *secrets.Vault
 	adapter   osadapter.OSAdapter
 	collector *metrics.Collector
-	coreSvc   *core.Service
-	hookBus   *hooks.Bus
+	coreSvc    *core.Service
+	hostingSvc *modules.HostingService
+	hookBus    *hooks.Bus
 	pluginMgr *plugin.Manager
 	webDriver webstack.WebDriver
 	bfGuard   *auth.BruteForceGuard
@@ -70,8 +72,9 @@ func NewServer(
 		vault:     vault,
 		adapter:   adapter,
 		collector: collector,
-		coreSvc:   core.NewService(store, vault),
-		hookBus:   bus,
+		coreSvc:    core.NewService(store, vault),
+		hostingSvc: modules.NewHostingService(store, vault, filepath.Join(cfg.DataDir, "backups")),
+		hookBus:    bus,
 		pluginMgr: plugin.NewManager(store, bus, pluginsDir, false, logger),
 		webDriver: webstack.NewCaddyDriver(bus),
 		bfGuard:   auth.NewBruteForceGuard(5, 5*time.Minute, 10*time.Minute),
@@ -188,6 +191,42 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/plugins/{id}/deactivate", s.handleActivatePlugin(false))
 			r.Put("/plugins/{id}/config", s.handleUpdatePluginConfig)
 			r.Delete("/plugins/{id}", s.handleUninstallPlugin)
+
+			// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
+			r.Get("/domains/{id}/dns", s.handleListDNS)
+			r.Post("/domains/{id}/dns", s.handleAddDNS)
+			r.Post("/domains/{id}/dns/apply-template", s.handleApplyDNSTemplate)
+			r.Get("/domains/{id}/dns/bind", s.handleExportBIND)
+			r.Delete("/dns/{id}", s.handleDeleteDNS)
+
+			r.Get("/domains/{id}/mailboxes", s.handleListMailboxes)
+			r.Post("/domains/{id}/mailboxes", s.handleCreateMailbox)
+			r.Get("/domains/{id}/mail/health", s.handleMailHealth)
+			r.Delete("/mailboxes/{id}", s.handleDeleteMailbox)
+			r.Get("/mail/relay", s.handleGetSMTPRelay)
+			r.Put("/mail/relay", s.handleSaveSMTPRelay)
+
+			r.Get("/databases", s.handleListDatabases)
+			r.Post("/databases", s.handleCreateDatabase)
+			r.Patch("/databases/{id}", s.handleToggleDBRemote)
+			r.Delete("/databases/{id}", s.handleDeleteDatabase)
+
+			r.Get("/sftp", s.handleListSFTP)
+			r.Post("/sftp", s.handleCreateSFTP)
+			r.Delete("/sftp/{id}", s.handleDeleteSFTP)
+
+			r.Get("/backups", s.handleListBackups)
+			r.Post("/backups", s.handleCreateBackup)
+			r.Delete("/backups/{id}", s.handleDeleteBackup)
+
+			r.Get("/firewall", s.handleListFirewall)
+			r.Post("/firewall", s.handleAddFirewall)
+			r.Delete("/firewall/{name}", s.handleDeleteFirewall)
+
+			r.Get("/crons", s.handleListCrons)
+			r.Post("/crons", s.handleCreateCron)
+			r.Post("/crons/{id}/run", s.handleRunCronNow)
+			r.Delete("/crons/{id}", s.handleDeleteCron)
 
 			r.Get("/system/metrics", s.handleMetrics)
 			r.Get("/system/timeseries", s.handleTimeSeries)
@@ -342,6 +381,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	mailboxCount, dbCount := s.hostingSvc.Counts(r.Context())
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"security_score":   score,
 		"security_checks":  checks,
@@ -354,8 +395,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"ssl_active":     sslActive,
 			"resellers":      resellers,
 			"customers":      customers,
-			"mailboxes":      28,
-			"databases":      9,
+			"mailboxes":      mailboxCount,
+			"databases":      dbCount,
 			"plugins_active": activePlugins,
 		},
 	})

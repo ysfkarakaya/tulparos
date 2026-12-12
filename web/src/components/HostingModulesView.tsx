@@ -1,0 +1,812 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Database,
+  Mail,
+  Network,
+  Play,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react';
+import type { DomainItem, User } from '../types';
+
+export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
+
+interface DNSRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number;
+}
+
+interface Mailbox {
+  id: string;
+  address: string;
+  quota_mb: number;
+  used_mb: number;
+  forward_to: string;
+  hourly_limit: number;
+  status: string;
+}
+
+interface MailHealth {
+  mx_ok: boolean;
+  spf_ok: boolean;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  port25_listening: boolean;
+  smtp_relay_active: boolean;
+  queue_pending: number;
+  rbl_status: string;
+}
+
+interface HostedDB {
+  id: string;
+  engine: string;
+  db_name: string;
+  db_user: string;
+  remote_access: boolean;
+  size_mb: number;
+}
+
+interface SFTPAcc {
+  id: string;
+  username: string;
+  home_dir: string;
+  quota_mb: number;
+  read_only: boolean;
+}
+
+interface BackupRec {
+  id: string;
+  domain_name: string;
+  engine: string;
+  target: string;
+  scope: string;
+  size_mb: number;
+  snapshot_id: string;
+  created_at: string;
+}
+
+interface FWRule {
+  name: string;
+  port: number;
+  protocol: string;
+  action: string;
+  enabled: boolean;
+}
+
+interface CronRec {
+  id: string;
+  name: string;
+  schedule: string;
+  command: string;
+  last_run_at?: string;
+  last_exit_code: number;
+  last_duration_ms: number;
+  last_output: string;
+}
+
+interface Props {
+  page: HostingModulePage;
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onGoDomains: () => void;
+}
+
+export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: Props) {
+  const { t } = useTranslation();
+  const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [domainId, setDomainId] = useState('');
+
+  // DNS
+  const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
+  const [bindModal, setBindModal] = useState<string | null>(null);
+  const [dnsType, setDnsType] = useState('A');
+  const [dnsName, setDnsName] = useState('');
+  const [dnsVal, setDnsVal] = useState('');
+  const [dnsPrio, setDnsPrio] = useState(10);
+
+  // Mail
+  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [mailHealth, setMailHealth] = useState<MailHealth | null>(null);
+  const [mbPrefix, setMbPrefix] = useState('');
+  const [mbPass, setMbPass] = useState('');
+  const [mbQuota, setMbQuota] = useState(1024);
+  const [mbHourly, setMbHourly] = useState(100);
+  const [mbForward, setMbForward] = useState('');
+  const [relayOpen, setRelayOpen] = useState(false);
+  const [relay, setRelay] = useState({ enabled: false, host: '', port: 587, username: '', password: '' });
+
+  // Databases
+  const [dbs, setDbs] = useState<HostedDB[]>([]);
+  const [dbEngine, setDbEngine] = useState<'mariadb' | 'postgresql' | 'valkey'>('mariadb');
+  const [dbName, setDbName] = useState('');
+  const [dbUser, setDbUser] = useState('');
+  const [dbPass, setDbPass] = useState('');
+
+  // Backups & SFTP
+  const [bkTab, setBkTab] = useState<'backups' | 'sftp'>('backups');
+  const [backups, setBackups] = useState<BackupRec[]>([]);
+  const [bkTarget, setBkTarget] = useState<'local' | 's3' | 'r2' | 'sftp'>('local');
+  const [bkScope, setBkScope] = useState<'full' | 'snapshot' | 'files' | 'database'>('snapshot');
+  const [sftps, setSftps] = useState<SFTPAcc[]>([]);
+  const [sftpUser, setSftpUser] = useState('');
+  const [sftpPass, setSftpPass] = useState('');
+
+  // Firewall & Cron
+  const [fwTab, setFwTab] = useState<'firewall' | 'cron'>('firewall');
+  const [fwRules, setFwRules] = useState<FWRule[]>([]);
+  const [fwName, setFwName] = useState('');
+  const [fwPort, setFwPort] = useState(8080);
+  const [fwProto, setFwProto] = useState<'tcp' | 'udp'>('tcp');
+  const [crons, setCrons] = useState<CronRec[]>([]);
+  const [cronName, setCronName] = useState('');
+  const [cronSched, setCronSched] = useState('*/15 * * * *');
+  const [cronCmd, setCronCmd] = useState('');
+
+  const loadDomains = useCallback(async () => {
+    const res = await fetch('/api/v1/domains');
+    if (res.ok) {
+      const list = ((await res.json()) as { domains: DomainItem[] }).domains || [];
+      setDomains(list);
+      if (list.length > 0 && !domainId) setDomainId(list[0].id);
+    }
+  }, [domainId]);
+
+  const loadModuleData = useCallback(async () => {
+    if (page === 'dns' && domainId) {
+      const r = await fetch(`/api/v1/domains/${domainId}/dns`);
+      if (r.ok) setDnsRecords(((await r.json()) as { records: DNSRecord[] }).records || []);
+    } else if (page === 'mail' && domainId) {
+      const [mRes, hRes, rRes] = await Promise.all([
+        fetch(`/api/v1/domains/${domainId}/mailboxes`),
+        fetch(`/api/v1/domains/${domainId}/mail/health`),
+        fetch('/api/v1/mail/relay'),
+      ]);
+      if (mRes.ok) setMailboxes(((await mRes.json()) as { mailboxes: Mailbox[] }).mailboxes || []);
+      if (hRes.ok) setMailHealth((await hRes.json()) as MailHealth);
+      if (rRes.ok) {
+        const rd = (await rRes.json()) as { enabled: boolean; host: string; port: number; username: string };
+        setRelay({ ...rd, password: '' });
+      }
+    } else if (page === 'databases') {
+      const r = await fetch('/api/v1/databases');
+      if (r.ok) setDbs(((await r.json()) as { databases: HostedDB[] }).databases || []);
+    } else if (page === 'backups') {
+      const [bRes, sRes] = await Promise.all([fetch('/api/v1/backups'), fetch('/api/v1/sftp')]);
+      if (bRes.ok) setBackups(((await bRes.json()) as { backups: BackupRec[] }).backups || []);
+      if (sRes.ok) setSftps(((await sRes.json()) as { accounts: SFTPAcc[] }).accounts || []);
+    } else if (page === 'firewall') {
+      const [fRes, cRes] = await Promise.all([fetch('/api/v1/firewall'), fetch('/api/v1/crons')]);
+      if (fRes.ok) setFwRules(((await fRes.json()) as { rules: FWRule[] }).rules || []);
+      if (cRes.ok) setCrons(((await cRes.json()) as { crons: CronRec[] }).crons || []);
+    }
+  }, [page, domainId]);
+
+  useEffect(() => {
+    void loadDomains();
+  }, [loadDomains]);
+
+  useEffect(() => {
+    void loadModuleData();
+  }, [loadModuleData]);
+
+  const needDomainBanner = (page === 'dns' || page === 'mail') && domains.length === 0;
+  if (needDomainBanner) {
+    return (
+      <section className="card" style={{ textAlign: 'center', padding: 32 }}>
+        <Network size={22} color="var(--text-muted)" />
+        <div style={{ marginTop: 8, fontWeight: 500 }}>{t('modules.needDomain')}</div>
+        <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={onGoDomains}>
+          {t('domains.newDomain')}
+        </button>
+      </section>
+    );
+  }
+
+  // --- DNS VIEW ---
+  if (page === 'dns') {
+    const addRecord = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch(`/api/v1/domains/${domainId}/dns`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ record_type: dnsType, name: dnsName, value: dnsVal, ttl: 3600, priority: dnsPrio }),
+      });
+      if (res.ok) {
+        setDnsName('');
+        setDnsVal('');
+        onToast(t('modules.dnsAdded'));
+        void loadModuleData();
+      } else {
+        onToast(((await res.json()) as { error?: string }).error || 'Error');
+      }
+    };
+
+    const applyTemplate = async () => {
+      const res = await fetch(`/api/v1/domains/${domainId}/dns/apply-template`, { method: 'POST' });
+      if (res.ok) {
+        onToast(t('modules.dnsTemplateOk'));
+        void loadModuleData();
+      }
+    };
+
+    const openBind = async () => {
+      const res = await fetch(`/api/v1/domains/${domainId}/dns/bind`);
+      if (res.ok) setBindModal(((await res.json()) as { zone: string }).zone);
+    };
+
+    return (
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="section-head" style={{ marginBottom: 0 }}>
+          <div>
+            <h2 className="section-title">{t('modules.dnsTitle')}</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>CoreDNS / Technitium / libdns · RFC 1035</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <select className="input mono" style={{ width: 'auto' }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
+              {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+            <button type="button" className="btn btn-primary" onClick={() => void applyTemplate()}>
+              <Wand2 size={13} /> {t('modules.applyTemplate')}
+            </button>
+            <button type="button" className="btn" onClick={() => void openBind()}>
+              <Code2 size={13} /> BIND Export
+            </button>
+          </div>
+        </div>
+
+        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={addRecord}>
+          <select className="input mono" style={{ width: 96 }} value={dnsType} onChange={(e) => setDnsType(e.target.value)}>
+            {['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS'].map((rt) => <option key={rt} value={rt}>{rt}</option>)}
+          </select>
+          <input className="input mono" style={{ width: 150 }} placeholder="@ / www / mail" value={dnsName} onChange={(e) => setDnsName(e.target.value)} required />
+          <input className="input mono" style={{ flex: 1, minWidth: 200 }} placeholder="Value (IP, hostname, SPF...)" value={dnsVal} onChange={(e) => setDnsVal(e.target.value)} required />
+          {dnsType === 'MX' && (
+            <input className="input mono" style={{ width: 76 }} type="number" value={dnsPrio} onChange={(e) => setDnsPrio(Number(e.target.value))} />
+          )}
+          <button type="submit" className="btn btn-primary"><Plus size={13} /> Add</button>
+        </form>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Type</th><th>Name</th><th>Value</th><th>TTL</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+            </thead>
+            <tbody>
+              {dnsRecords.map((r) => (
+                <tr key={r.id}>
+                  <td><span className="badge badge-accent mono">{r.record_type}</span></td>
+                  <td className="mono">{r.name}</td>
+                  <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>{r.priority ? `${r.priority} ` : ''}{r.value}</td>
+                  <td className="mono tabular">{r.ttl}s</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/dns/${r.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                      <Trash2 size={12} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {bindModal && (
+          <div className="modal-backdrop" onClick={() => setBindModal(null)}>
+            <div className="cmd-modal" style={{ width: 680, padding: 18 }} onClick={(e) => e.stopPropagation()}>
+              <div className="section-head">
+                <h3 className="section-title">BIND Zone File (RFC 1035)</h3>
+                <button type="button" className="btn btn-icon" onClick={() => setBindModal(null)}><X size={14} /></button>
+              </div>
+              <pre className="log-box mono" style={{ margin: 0, maxHeight: 380, overflow: 'auto' }}>{bindModal}</pre>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // --- MAIL VIEW ---
+  if (page === 'mail') {
+    const activeDom = domains.find((d) => d.id === domainId);
+    const createMb = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch(`/api/v1/domains/${domainId}/mailboxes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ local_part: mbPrefix, password: mbPass, quota_mb: mbQuota, hourly_limit: mbHourly, forward_to: mbForward }),
+      });
+      if (res.ok) {
+        setMbPrefix('');
+        setMbPass('');
+        setMbForward('');
+        onToast(t('modules.mailCreated'));
+        void loadModuleData();
+      } else {
+        onToast(((await res.json()) as { error?: string }).error || 'Error');
+      }
+    };
+
+    const saveRelay = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch('/api/v1/mail/relay', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(relay),
+      });
+      if (res.ok) {
+        setRelayOpen(false);
+        onToast(t('modules.relaySaved'));
+        void loadModuleData();
+      }
+    };
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <section className="card">
+          <div className="section-head">
+            <div>
+              <h2 className="section-title">{t('modules.mailTitle')}</h2>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Stalwart Mail · DKIM/SPF/DMARC · Outbound Rate Limit · SMTP Relay</div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <select className="input mono" style={{ width: 'auto' }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
+                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+              {currentUser.role === 'admin' && (
+                <button type="button" className="btn" onClick={() => setRelayOpen(true)}>
+                  <Mail size={13} /> SMTP Relay
+                </button>
+              )}
+            </div>
+          </div>
+
+          {mailHealth && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+              {[
+                { label: 'MX', ok: mailHealth.mx_ok },
+                { label: 'SPF', ok: mailHealth.spf_ok },
+                { label: 'DKIM', ok: mailHealth.dkim_ok },
+                { label: 'DMARC', ok: mailHealth.dmarc_ok },
+                { label: 'SMTP Relay', ok: mailHealth.smtp_relay_active },
+                { label: `RBL: ${mailHealth.rbl_status}`, ok: mailHealth.rbl_status === 'clean' },
+              ].map((c) => (
+                <span key={c.label} className={`badge mono ${c.ok ? 'badge-ok' : 'badge-spark'}`}>
+                  {c.ok ? <CheckCircle2 size={11} /> : <ShieldAlert size={11} />}
+                  {c.label}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }} onSubmit={createMb}>
+            <input className="input mono" style={{ width: 150 }} placeholder="info" value={mbPrefix} onChange={(e) => setMbPrefix(e.target.value)} required />
+            <span className="mono" style={{ alignSelf: 'center', color: 'var(--text-muted)' }}>@{activeDom?.name}</span>
+            <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
+            <input className="input mono" style={{ width: 100 }} type="number" value={mbQuota} onChange={(e) => setMbQuota(Number(e.target.value))} title="Quota MB" />
+            <input className="input mono" style={{ width: 90 }} type="number" value={mbHourly} onChange={(e) => setMbHourly(Number(e.target.value))} title="Hourly limit" />
+            <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Forward to (optional)" value={mbForward} onChange={(e) => setMbForward(e.target.value)} />
+            <button type="submit" className="btn btn-primary"><Plus size={13} /> {t('modules.addMailbox')}</button>
+          </form>
+
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>Address</th><th>Quota</th><th>Hourly Limit</th><th>Forwarder</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+              </thead>
+              <tbody>
+                {mailboxes.map((m) => (
+                  <tr key={m.id}>
+                    <td className="mono"><strong>{m.address}</strong></td>
+                    <td className="mono tabular">{m.used_mb} / {m.quota_mb} MB</td>
+                    <td className="mono tabular">{m.hourly_limit}/h</td>
+                    <td className="mono" style={{ color: 'var(--text-muted)' }}>{m.forward_to || '—'}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/mailboxes/${m.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                        <Trash2 size={12} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {relayOpen && (
+          <div className="backdrop" onClick={() => setRelayOpen(false)}>
+            <div className="drawer" onClick={(e) => e.stopPropagation()}>
+              <div className="section-head" style={{ marginBottom: 0 }}>
+                <h3 style={{ margin: 0 }}>SMTP Relay (Brevo / Mailgun / AWS SES)</h3>
+                <button type="button" className="btn btn-icon" onClick={() => setRelayOpen(false)}><X size={14} /></button>
+              </div>
+              <form className="form-stack" onSubmit={saveRelay}>
+                <label className="check-box">
+                  <input type="checkbox" checked={relay.enabled} onChange={(e) => setRelay({ ...relay, enabled: e.target.checked })} />
+                  <span>Enable Outbound SMTP Relay (Port-25 bypass)</span>
+                </label>
+                <label className="field"><span>SMTP Host</span><input className="input mono" placeholder="smtp-relay.brevo.com" value={relay.host} onChange={(e) => setRelay({ ...relay, host: e.target.value })} /></label>
+                <label className="field"><span>Port</span><input className="input mono" type="number" value={relay.port} onChange={(e) => setRelay({ ...relay, port: Number(e.target.value) })} /></label>
+                <label className="field"><span>Username</span><input className="input mono" value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} /></label>
+                <label className="field"><span>Password / API Key (AES-256-GCM Encrypted)</span><input className="input" type="password" value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} /></label>
+                <button type="submit" className="btn btn-primary">{t('packages.save')}</button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- DATABASES VIEW ---
+  if (page === 'databases') {
+    const createDB = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch('/api/v1/databases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: dbEngine, db_name: dbName, db_user: dbUser, password: dbPass, remote_access: false }),
+      });
+      if (res.ok) {
+        setDbName('');
+        setDbUser('');
+        setDbPass('');
+        onToast(t('modules.dbCreated'));
+        void loadModuleData();
+      } else {
+        onToast(((await res.json()) as { error?: string }).error || 'Error');
+      }
+    };
+
+    return (
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="section-head" style={{ marginBottom: 0 }}>
+          <div>
+            <h2 className="section-title">{t('modules.dbTitle')}</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Portable MariaDB · PostgreSQL · Valkey (Redis)</div>
+          </div>
+          <span className="badge badge-ok mono"><Database size={11} /> {dbs.length}</span>
+        </div>
+
+        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createDB}>
+          <select className="input mono" style={{ width: 135 }} value={dbEngine} onChange={(e) => setDbEngine(e.target.value as 'mariadb' | 'postgresql' | 'valkey')}>
+            <option value="mariadb">MariaDB</option>
+            <option value="postgresql">PostgreSQL</option>
+            <option value="valkey">Valkey Cache</option>
+          </select>
+          <input className="input mono" style={{ width: 170 }} placeholder="app_prod" value={dbName} onChange={(e) => setDbName(e.target.value)} required />
+          <input className="input mono" style={{ width: 160 }} placeholder="app_user" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required />
+          <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required />
+          <button type="submit" className="btn btn-primary"><Plus size={13} /> {t('modules.addDb')}</button>
+        </form>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Engine</th><th>Database</th><th>User</th><th>Remote DB</th><th>Size</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+            </thead>
+            <tbody>
+              {dbs.map((d) => (
+                <tr key={d.id}>
+                  <td><span className="badge badge-accent mono">{d.engine}</span></td>
+                  <td className="mono"><strong>{d.db_name}</strong></td>
+                  <td className="mono">{d.db_user}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className={`btn mono ${d.remote_access ? 'btn-primary' : ''}`}
+                      style={{ padding: '2px 8px', fontSize: 11 }}
+                      onClick={async () => {
+                        await fetch(`/api/v1/databases/${d.id}`, {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ remote_access: !d.remote_access }),
+                        });
+                        void loadModuleData();
+                      }}
+                    >
+                      {d.remote_access ? 'REMOTE ON' : 'LOCAL ONLY'}
+                    </button>
+                  </td>
+                  <td className="mono tabular">{d.size_mb.toFixed(1)} MB</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/databases/${d.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                      <Trash2 size={12} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+  }
+
+  // --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+  if (page === 'backups') {
+    const createBk = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch('/api/v1/backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain_id: domainId, target: bkTarget, scope: bkScope }),
+      });
+      if (res.ok) {
+        onToast(t('modules.backupCreated'));
+        void loadModuleData();
+      }
+    };
+
+    const createSftp = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const res = await fetch('/api/v1/sftp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain_id: domainId, username: sftpUser, password: sftpPass, quota_mb: 5120 }),
+      });
+      if (res.ok) {
+        setSftpUser('');
+        setSftpPass('');
+        onToast(t('modules.sftpCreated'));
+        void loadModuleData();
+      } else {
+        onToast(((await res.json()) as { error?: string }).error || 'Error');
+      }
+    };
+
+    return (
+      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="section-head" style={{ marginBottom: 0 }}>
+          <div>
+            <h2 className="section-title">{t('modules.backupTitle')}</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Restic Encrypted Snapshots (Local/S3/R2/SFTP) & SFTPGo Chroot</div>
+          </div>
+          <div className="tabs">
+            <button type="button" className={`tab-btn ${bkTab === 'backups' ? 'active' : ''}`} onClick={() => setBkTab('backups')}>
+              Restic Backups ({backups.length})
+            </button>
+            <button type="button" className={`tab-btn ${bkTab === 'sftp' ? 'active' : ''}`} onClick={() => setBkTab('sftp')}>
+              SFTPGo Chroot ({sftps.length})
+            </button>
+          </div>
+        </div>
+
+        {bkTab === 'backups' ? (
+          <>
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createBk}>
+              <select className="input mono" style={{ width: 190 }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
+                <option value="">All Panel Data</option>
+                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+              <select className="input mono" style={{ width: 120 }} value={bkScope} onChange={(e) => setBkScope(e.target.value as 'full' | 'snapshot' | 'files' | 'database')}>
+                <option value="snapshot">Snapshot</option>
+                <option value="full">Full Backup</option>
+                <option value="files">Files Only</option>
+                <option value="database">DB Only</option>
+              </select>
+              <select className="input mono" style={{ width: 110 }} value={bkTarget} onChange={(e) => setBkTarget(e.target.value as 'local' | 's3' | 'r2' | 'sftp')}>
+                <option value="local">Local</option>
+                <option value="s3">AWS S3</option>
+                <option value="r2">Cloudflare R2</option>
+                <option value="sftp">Remote SFTP</option>
+              </select>
+              <button type="submit" className="btn btn-primary"><Archive size={13} /> {t('modules.createBackup')}</button>
+            </form>
+
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>Snapshot</th><th>Domain</th><th>Scope / Target</th><th>Size</th><th>Date</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+                </thead>
+                <tbody>
+                  {backups.map((b) => (
+                    <tr key={b.id}>
+                      <td className="mono"><strong>#{b.snapshot_id}</strong></td>
+                      <td className="mono">{b.domain_name}</td>
+                      <td><span className="badge badge-accent mono">{b.scope} → {b.target}</span></td>
+                      <td className="mono tabular">{b.size_mb.toFixed(2)} MB</td>
+                      <td className="mono tabular">{b.created_at.replace('T', ' ').slice(0, 19)}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/backups/${b.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <>
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createSftp}>
+              <select className="input mono" style={{ width: 190 }} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
+                <option value="">Account Home</option>
+                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+              <input className="input mono" style={{ width: 160 }} placeholder="sftp_site1" value={sftpUser} onChange={(e) => setSftpUser(e.target.value)} required />
+              <input className="input" style={{ width: 170 }} type="password" minLength={8} placeholder="Password (8+)" value={sftpPass} onChange={(e) => setSftpPass(e.target.value)} required />
+              <button type="submit" className="btn btn-primary"><Plus size={13} /> Add SFTP</button>
+            </form>
+
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>Username</th><th>Chroot Home</th><th>Quota</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+                </thead>
+                <tbody>
+                  {sftps.map((s) => (
+                    <tr key={s.id}>
+                      <td className="mono"><strong>{s.username}</strong></td>
+                      <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{s.home_dir}</td>
+                      <td className="mono tabular">{s.quota_mb} MB</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/sftp/${s.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+    );
+  }
+
+  // --- FIREWALL & CRON VIEW ---
+  const addFW = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/firewall', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: fwName.startsWith('TulparOS-') ? fwName : `TulparOS-${fwName}`, port: fwPort, protocol: fwProto, action: 'allow' }),
+    });
+    if (res.ok) {
+      setFwName('');
+      onToast(t('modules.fwAdded'));
+      void loadModuleData();
+    } else {
+      onToast(((await res.json()) as { error?: string }).error || 'Error');
+    }
+  };
+
+  const addCron = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/v1/crons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cronName, schedule: cronSched, command: cronCmd }),
+    });
+    if (res.ok) {
+      setCronName('');
+      setCronCmd('');
+      onToast(t('modules.cronAdded'));
+      void loadModuleData();
+    }
+  };
+
+  const runCron = async (id: string) => {
+    const res = await fetch(`/api/v1/crons/${id}/run`, { method: 'POST' });
+    if (res.ok) {
+      onToast(t('modules.cronRan'));
+      void loadModuleData();
+    }
+  };
+
+  return (
+    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="section-head" style={{ marginBottom: 0 }}>
+        <div>
+          <h2 className="section-title">{t('modules.fwCronTitle')}</h2>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Windows Defender / Linux UFW + Task Scheduler / Cron (Run Now & History)</div>
+        </div>
+        <div className="tabs">
+          <button type="button" className={`tab-btn ${fwTab === 'firewall' ? 'active' : ''}`} onClick={() => setFwTab('firewall')}>
+            <Shield size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} /> Firewall ({fwRules.length})
+          </button>
+          <button type="button" className={`tab-btn ${fwTab === 'cron' ? 'active' : ''}`} onClick={() => setFwTab('cron')}>
+            <Clock size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} /> Cron Jobs ({crons.length})
+          </button>
+        </div>
+      </div>
+
+      {fwTab === 'firewall' ? (
+        <>
+          {currentUser.role === 'admin' && (
+            <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={addFW}>
+              <input className="input mono" style={{ width: 200 }} placeholder="App-8080" value={fwName} onChange={(e) => setFwName(e.target.value)} required />
+              <input className="input mono" style={{ width: 100 }} type="number" value={fwPort} onChange={(e) => setFwPort(Number(e.target.value))} required />
+              <select className="input mono" style={{ width: 90 }} value={fwProto} onChange={(e) => setFwProto(e.target.value as 'tcp' | 'udp')}>
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+              <button type="submit" className="btn btn-primary"><Plus size={13} /> Add Rule</button>
+            </form>
+          )}
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Rule</th><th>Port</th><th>Protocol</th><th>Action</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr></thead>
+              <tbody>
+                {fwRules.map((r) => (
+                  <tr key={r.name}>
+                    <td className="mono"><strong>{r.name}</strong></td>
+                    <td className="mono tabular">:{r.port}</td>
+                    <td className="mono">{r.protocol.toUpperCase()}</td>
+                    <td><span className="badge badge-ok mono">{r.action}</span></td>
+                    <td style={{ textAlign: 'right' }}>
+                      {currentUser.role === 'admin' && (
+                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/firewall/${encodeURIComponent(r.name)}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <>
+          <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={addCron}>
+            <input className="input" style={{ width: 170 }} placeholder="WP Cron / Backup" value={cronName} onChange={(e) => setCronName(e.target.value)} required />
+            <input className="input mono" style={{ width: 140 }} placeholder="*/15 * * * *" value={cronSched} onChange={(e) => setCronSched(e.target.value)} required />
+            <input className="input mono" style={{ flex: 1, minWidth: 220 }} placeholder="php artisan schedule:run" value={cronCmd} onChange={(e) => setCronCmd(e.target.value)} required />
+            <button type="submit" className="btn btn-primary"><Plus size={13} /> Add Cron</button>
+          </form>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Task</th><th>Schedule</th><th>Last Run & Output</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr></thead>
+              <tbody>
+                {crons.map((c) => (
+                  <tr key={c.id}>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{c.name}</div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.command}</div>
+                    </td>
+                    <td className="mono">{c.schedule}</td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>
+                      {c.last_run_at ? (
+                        <div>
+                          <span className="badge badge-ok">exit {c.last_exit_code} · {c.last_duration_ms}ms</span>
+                          <div style={{ color: 'var(--text-muted)', marginTop: 3 }}>{c.last_output}</div>
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Never run</span>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <button type="button" className="btn btn-primary" onClick={() => void runCron(c.id)}>
+                          <Play size={12} /> Run Now
+                        </button>
+                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/crons/${c.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

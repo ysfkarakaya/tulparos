@@ -140,6 +140,28 @@
     "uninstalledOk": "Eklenti iz bırakmadan kaldırıldı.",
     "zipUploaded": ".zip eklenti paketi yüklendi."
   },
+  "modules": {
+    "needDomain": "Bu modülü kullanmak için önce en az bir domain oluşturmalısın.",
+    "dnsTitle": "DNS Bölgeleri & Kayıt Yönetimi",
+    "applyTemplate": "Web+Mail+SPF/DKIM/DMARC Şablonu",
+    "dnsAdded": "DNS kaydı eklendi.",
+    "dnsTemplateOk": "Varsayılan Web + Mail + SPF/DKIM/DMARC şablonu uygulandı.",
+    "mailTitle": "E-Posta Sunucusu & Teslimat Sağlığı",
+    "addMailbox": "Mail Hesabı Aç",
+    "mailCreated": "E-posta hesabı oluşturuldu.",
+    "relaySaved": "SMTP Relay ayarları şifrelenerek kaydedildi.",
+    "dbTitle": "Veritabanı & Önbellek Yönetimi",
+    "addDb": "Veritabanı Oluştur",
+    "dbCreated": "Veritabanı oluşturuldu.",
+    "backupTitle": "Restic Yedekleme & SFTPGo Erişimi",
+    "createBackup": "Yedek / Snapshot Al",
+    "backupCreated": "Restic yedek/snapshot oluşturuldu.",
+    "sftpCreated": "Chroot SFTP hesabı oluşturuldu.",
+    "fwCronTitle": "Güvenlik Duvarı & Zamanlanmış Görevler (Cron)",
+    "fwAdded": "Güvenlik duvarı kuralı eklendi.",
+    "cronAdded": "Zamanlanmış görev eklendi.",
+    "cronRan": "Cron görevi çalıştırıldı ve geçmiş kaydedildi."
+  },
   "topbar": {
     "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
     "refresh": "Yenile",
