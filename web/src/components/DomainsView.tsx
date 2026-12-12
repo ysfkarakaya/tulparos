@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
-import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
@@ -50,6 +50,7 @@ export function DomainsView({
     return 'web';
   });
   const [createOpen, setCreateOpen] = useState(false);
+  const [confirmDelDom, setConfirmDelDom] = useState<DomainItem | null>(null);
 
   // Create form
   const [newName, setNewName] = useState('');
@@ -238,9 +239,18 @@ export function DomainsView({
   const deleteDomain = async (d: DomainItem) => {
     const res = await fetch(`/api/v1/domains/${d.id}`, { method: 'DELETE' });
     if (res.ok) {
-      closeDomain();
+      setConfirmDelDom(null);
+      if (selected?.id === d.id) closeDomain();
       onToast(t('domains.deletedOk'));
       void loadDomains();
+    }
+  };
+
+  const deleteSSHKey = async (id: string) => {
+    const res = await fetch(`/api/v1/ssh-keys/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      onToast(t('common.deletedOk'));
+      void loadSSHKeys();
     }
   };
 
@@ -374,7 +384,7 @@ export function DomainsView({
                 {t('domains.maintenance')}
               </button>
               <InfoTip text={t('tips.maintenanceMode')} />
-              <button type="button" className="btn" onClick={() => void deleteDomain(selected)}>
+              <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => setConfirmDelDom(selected)} title={t('common.delete')}>
                 <Trash2 size={12} />
               </button>
             </div>
@@ -609,6 +619,7 @@ export function DomainsView({
                     <th>Name</th>
                     <th>Type</th>
                     <th>Fingerprint</th>
+                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -617,6 +628,11 @@ export function DomainsView({
                       <td><strong>{k.name}</strong></td>
                       <td><span className="badge mono">{k.key_type}</span></td>
                       <td className="mono" style={{ fontSize: 11.5 }}>{k.fingerprint}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteSSHKey(k.id)} title={t('common.delete')}>
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -661,6 +677,12 @@ export function DomainsView({
             />
           )}
         </Modal>
+        <ConfirmModal
+          open={Boolean(confirmDelDom)}
+          message={confirmDelDom ? t('common.confirmDeleteMsg', { name: confirmDelDom.name }) : ''}
+          onCancel={() => setConfirmDelDom(null)}
+          onConfirm={() => confirmDelDom && void deleteDomain(confirmDelDom)}
+        />
       </div>
     );
   }
@@ -710,10 +732,20 @@ export function DomainsView({
                     </span>
                   </td>
                   <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{d.document_root}</td>
-                  <td style={{ textAlign: 'right' }}>
-                    <button type="button" className="btn" onClick={() => openDomain(d)}>
-                      {t('domains.openHub')}
-                    </button>
+                  <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'inline-flex', gap: 5 }}>
+                      <button type="button" className="btn" onClick={() => openDomain(d)}>
+                        {t('domains.openHub')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-icon btn-danger-ghost"
+                        title={t('common.delete')}
+                        onClick={() => setConfirmDelDom(d)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -831,6 +863,12 @@ export function DomainsView({
           </div>
         </form>
       </Modal>
+      <ConfirmModal
+        open={Boolean(confirmDelDom)}
+        message={confirmDelDom ? t('common.confirmDeleteMsg', { name: confirmDelDom.name }) : ''}
+        onCancel={() => setConfirmDelDom(null)}
+        onConfirm={() => confirmDelDom && void deleteDomain(confirmDelDom)}
+      />
     </section>
   );
 }

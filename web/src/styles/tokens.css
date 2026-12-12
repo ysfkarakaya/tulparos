@@ -2078,3 +2078,19 @@ textarea.input {
   color: var(--text-muted);
 }
 
+.btn-danger {
+  background: var(--status-danger);
+  border-color: var(--status-danger);
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+}
+

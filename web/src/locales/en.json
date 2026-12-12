@@ -137,6 +137,8 @@
   "common": {
     "cancel": "Cancel",
     "save": "Save",
+    "edit": "Edit",
+    "delete": "Delete",
     "close": "Close",
     "default": "Default",
     "installed": "Installed",
@@ -144,7 +146,11 @@
     "updateAvailable": "Update Available",
     "selectPlaceholder": "Select...",
     "searchOptions": "Search options...",
-    "noOptions": "No matching options found."
+    "noOptions": "No matching options found.",
+    "confirmDeleteTitle": "Confirm Deletion",
+    "confirmDeleteMsg": "Are you sure you want to permanently delete '{{name}}'?",
+    "updatedOk": "Changes saved successfully.",
+    "deletedOk": "Item deleted successfully."
   },
   "runtimes": {
     "title": "PHP & Runtime Version Manager",

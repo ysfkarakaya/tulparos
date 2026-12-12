@@ -55,6 +55,7 @@ cmd/
     service_windows.go
 internal/
   api/
+    handlers_crud.go
     handlers_faz2.go
     handlers_faz3.go
     handlers_faz4.go
@@ -70,6 +71,7 @@ internal/
     config.go
   core/
     domains_ssh.go
+    service_crud.go
     service_test.go
     service.go
     webhooks.go
@@ -100,6 +102,7 @@ internal/
   metrics/
     collector.go
   modules/
+    crud_updates.go
     ecosystem_test.go
     ecosystem.go
     hosting_test.go
@@ -165,6 +168,205 @@ web/
 
 # Files
 
+## File: internal/api/handlers_crud.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
+)
+⋮----
+// --- Packages & Users & Webhooks CRUD ---
+⋮----
+func (s *Server) handleUpdatePackage(w http.ResponseWriter, r *http.Request)
+⋮----
+var req core.Package
+⋮----
+func (s *Server) handleDeletePackage(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		Role      string `json:"role"`
+		PackageID string `json:"package_id"`
+	}
+⋮----
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		Enabled bool   `json:"enabled"`
+	}
+⋮----
+// --- Hosting Modules (DNS, Mail, DB, SFTP, Cron) Update Handlers ---
+⋮----
+func (s *Server) handleUpdateDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req modules.DNSRecord
+⋮----
+func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		QuotaMB     int    `json:"quota_mb"`
+		HourlyLimit int    `json:"hourly_limit"`
+		ForwardTo   string `json:"forward_to"`
+		Password    string `json:"password"`
+	}
+⋮----
+func (s *Server) handleUpdateDatabase(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		RemoteAccess bool   `json:"remote_access"`
+		Password     string `json:"password"`
+	}
+⋮----
+func (s *Server) handleUpdateSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		QuotaMB  int    `json:"quota_mb"`
+		ReadOnly bool   `json:"read_only"`
+		Password string `json:"password"`
+	}
+⋮----
+func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name     string `json:"name"`
+		Schedule string `json:"schedule"`
+		Command  string `json:"command"`
+		Enabled  bool   `json:"enabled"`
+	}
+⋮----
+// --- Faz 5 Ecosystem Update / Delete Handlers ---
+⋮----
+func (s *Server) handleUpdateTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name           string `json:"name"`
+		PublicHostname string `json:"public_hostname"`
+		LocalTarget    string `json:"local_target"`
+		Token          string `json:"token"`
+	}
+⋮----
+func (s *Server) handleUpdateGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		RepoURL  string `json:"repo_url"`
+		Branch   string `json:"branch"`
+		BuildCmd string `json:"build_cmd"`
+	}
+⋮----
+func (s *Server) handleUpdateAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name    string `json:"name"`
+		Target  string `json:"target"`
+		Events  string `json:"events"`
+		Secret  string `json:"secret"`
+		Enabled bool   `json:"enabled"`
+	}
+⋮----
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name string `json:"name"`
+		Host string `json:"host"`
+		Port int    `json:"port"`
+	}
+⋮----
+func (s *Server) handleDeleteMigration(w http.ResponseWriter, r *http.Request)
+```
+
+## File: internal/core/service_crud.go
+```go
+package core
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"github.com/tulparos/tulparos/internal/auth"
+)
+⋮----
+// UpdatePackage modifies an existing hosting package owned by the actor (or any package for admins).
+func (s *Service) UpdatePackage(ctx context.Context, actor *User, id string, p Package) (*Package, error)
+⋮----
+var ownerID string
+⋮----
+// DeletePackage deletes a hosting package if no active accounts are assigned to it.
+func (s *Service) DeletePackage(ctx context.Context, actor *User, id string) error
+⋮----
+var assigned int
+⋮----
+// UpdateUser updates an account's email, optional password, role (admin only), and assigned package.
+func (s *Service) UpdateUser(ctx context.Context, actor *User, targetID, email, newPassword, role, packageID string) (*User, error)
+⋮----
+var pkgExists int
+⋮----
+var subCount int
+⋮----
+// DeleteUser removes a managed reseller or customer account (never self or root admin).
+func (s *Service) DeleteUser(ctx context.Context, actor *User, targetID string) error
+⋮----
+// UpdateWebhook updates an outbound webhook's name, target URL, and enabled flag.
+func (s *Service) UpdateWebhook(ctx context.Context, userID, id, name, targetURL string, enabled bool) error
+```
+
+## File: internal/modules/crud_updates.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"errors"
+	"strings"
+	"github.com/tulparos/tulparos/internal/auth"
+)
+⋮----
+// UpdateDNSRecord updates an existing DNS zone entry.
+func (h *HostingService) UpdateDNSRecord(ctx context.Context, id string, rec DNSRecord) error
+⋮----
+// UpdateMailbox updates mailbox quota, hourly outbound limit, forwarder, and optional password.
+func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, hourlyLimit int, forwardTo, newPassword string) error
+⋮----
+// UpdateDatabase updates remote_access flag and optionally rotates the database password.
+func (h *HostingService) UpdateDatabase(ctx context.Context, id string, remoteAccess bool, newPassword string) error
+⋮----
+var err error
+⋮----
+// UpdateSFTPAccount updates quota, read_only mode, and optional password for an SFTPGo account.
+func (h *HostingService) UpdateSFTPAccount(ctx context.Context, id string, quotaMB int, readOnly bool, newPassword string) error
+⋮----
+// UpdateCronJob edits name, schedule, command, and enabled state of a scheduled task.
+func (h *HostingService) UpdateCronJob(ctx context.Context, id, name, schedule, command string, enabled bool) error
+⋮----
+// UpdateTunnel edits tunnel name, public hostname, local target, and optional encrypted token.
+func (h *HostingService) UpdateTunnel(ctx context.Context, id, name, hostname, localTarget, newToken string) error
+⋮----
+// UpdateGitDeploy edits repository URL, branch, and build command.
+func (h *HostingService) UpdateGitDeploy(ctx context.Context, id, repoURL, branch, buildCmd string) error
+⋮----
+// UpdateAlertChannel edits an alert channel's name, target, events, enabled flag, and optional secret.
+func (h *HostingService) UpdateAlertChannel(ctx context.Context, id, name, target, events, newSecret string, enabled bool) error
+⋮----
+// UpdateRemoteNode edits a remote node's display name, host, and agent port.
+func (h *HostingService) UpdateRemoteNode(ctx context.Context, id, name, host string, port int) error
+⋮----
+// DeleteMigration removes a historical migration job record.
+func (h *HostingService) DeleteMigration(ctx context.Context, id string) error
+```
+
 ## File: cmd/tulpar/agent.go
 ```go
 package main
@@ -184,820 +386,6 @@ var controller string
 var token string
 var interval int
 var once bool
-```
-
-## File: internal/api/handlers_faz5.go
-```go
-package api
-⋮----
-import (
-	"encoding/json"
-	"io"
-	"net/http"
-	"github.com/go-chi/chi/v5"
-	"github.com/tulparos/tulparos/internal/core"
-)
-⋮----
-func impName(ac *core.AuthContext) string
-⋮----
-// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
-⋮----
-func (s *Server) handleListTunnels(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID       string `json:"domain_id"`
-		Provider       string `json:"provider"`
-		Name           string `json:"name"`
-		PublicHostname string `json:"public_hostname"`
-		LocalTarget    string `json:"local_target"`
-		Token          string `json:"token"`
-	}
-⋮----
-func (s *Server) handleToggleTunnel(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleDeleteTunnel(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 2. WordPress Toolkit & Staging ---
-⋮----
-func (s *Server) handleListWordPress(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleInstallWordPress(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID   string `json:"domain_id"`
-		SiteTitle  string `json:"site_title"`
-		AdminUser  string `json:"admin_user"`
-		AdminEmail string `json:"admin_email"`
-	}
-⋮----
-func (s *Server) handleCloneWordPressStaging(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handlePushWordPressLive(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DebugMode  bool `json:"debug_mode"`
-		AutoUpdate bool `json:"auto_update"`
-	}
-⋮----
-func (s *Server) handleDeleteWordPress(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 3. Git Auto-Deploy ---
-⋮----
-func (s *Server) handleListGitDeploys(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID string `json:"domain_id"`
-		RepoURL  string `json:"repo_url"`
-		Branch   string `json:"branch"`
-		BuildCmd string `json:"build_cmd"`
-	}
-⋮----
-func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleDeleteGitDeploy(w http.ResponseWriter, r *http.Request)
-⋮----
-// Public inbound webhook endpoint for GitHub (X-Hub-Signature-256) / GitLab (X-Gitlab-Token).
-func (s *Server) handlePublicGitWebhook(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 4. cPanel / Plesk Migration Importer ---
-⋮----
-func (s *Server) handleListMigrations(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request)
-⋮----
-var sourcePanel, archiveName, targetDomain string
-var zipBytes []byte
-⋮----
-var req struct {
-			SourcePanel  string `json:"source_panel"`
-			ArchiveName  string `json:"archive_name"`
-			TargetDomain string `json:"target_domain"`
-		}
-⋮----
-// --- 5. Security Advisor & Alert Channels ---
-⋮----
-func (s *Server) handleSecurityAdvisor(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleApplySecurityFix(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateAlertChannel(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Provider string `json:"provider"`
-		Name     string `json:"name"`
-		Target   string `json:"target"`
-		Secret   string `json:"secret"`
-		Events   string `json:"events"`
-	}
-⋮----
-func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
-⋮----
-func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Name   string `json:"name"`
-		Host   string `json:"host"`
-		Port   int    `json:"port"`
-		OSType string `json:"os_type"`
-		Arch   string `json:"arch"`
-	}
-⋮----
-func (s *Server) handlePingNode(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		CPUPct  float64 `json:"cpu_pct"`
-		MemPct  float64 `json:"mem_pct"`
-		DiskPct float64 `json:"disk_pct"`
-	}
-⋮----
-func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleApplyResourceLimit(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		UserID      string `json:"user_id"`
-		CPUQuotaPct int    `json:"cpu_quota_pct"`
-		RAMLimitMB  int    `json:"ram_limit_mb"`
-		IOWeight    int    `json:"io_weight"`
-		MaxProcs    int    `json:"max_procs"`
-	}
-```
-
-## File: internal/db/migrations/006_faz5_ecosystem.sql
-```sql
--- Faz 5: Ecosystem Modules (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migrations, Security Advisor, Alerts, Multi-Server Nodes)
-CREATE TABLE IF NOT EXISTS tunnels (
-    id              TEXT PRIMARY KEY,
-    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id       TEXT DEFAULT '',
-    provider        TEXT NOT NULL CHECK (provider IN ('cloudflare', 'tailscale')),
-    name            TEXT NOT NULL,
-    public_hostname TEXT NOT NULL,
-    local_target    TEXT NOT NULL DEFAULT 'http://127.0.0.1:80',
-    token_enc       TEXT NOT NULL DEFAULT '',
-    status          TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'stopped')),
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS wordpress_sites (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id     TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
-    site_title    TEXT NOT NULL,
-    site_url      TEXT NOT NULL,
-    install_path  TEXT NOT NULL,
-    admin_user    TEXT NOT NULL,
-    admin_email   TEXT NOT NULL,
-    wp_version    TEXT NOT NULL DEFAULT '6.7.2',
-    db_name       TEXT NOT NULL,
-    is_staging    INTEGER NOT NULL DEFAULT 0,
-    parent_wp_id  TEXT DEFAULT '',
-    debug_mode    INTEGER NOT NULL DEFAULT 0,
-    auto_update   INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS git_deploys (
-    id                  TEXT PRIMARY KEY,
-    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id           TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
-    repo_url            TEXT NOT NULL,
-    branch              TEXT NOT NULL DEFAULT 'main',
-    build_cmd           TEXT NOT NULL DEFAULT '',
-    webhook_token       TEXT NOT NULL UNIQUE,
-    webhook_secret_enc  TEXT NOT NULL DEFAULT '',
-    last_commit         TEXT NOT NULL DEFAULT '',
-    last_status         TEXT NOT NULL DEFAULT 'idle',
-    last_log            TEXT NOT NULL DEFAULT '',
-    last_deployed_at    TEXT,
-    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS migration_jobs (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    source_panel  TEXT NOT NULL CHECK (source_panel IN ('cpanel', 'plesk')),
-    archive_name  TEXT NOT NULL,
-    target_domain TEXT NOT NULL,
-    status        TEXT NOT NULL DEFAULT 'completed',
-    files_count   INTEGER NOT NULL DEFAULT 0,
-    dbs_count     INTEGER NOT NULL DEFAULT 0,
-    dns_count     INTEGER NOT NULL DEFAULT 0,
-    log_text      TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS security_fixes (
-    check_id  TEXT PRIMARY KEY,
-    fixed_by  TEXT NOT NULL,
-    detail    TEXT NOT NULL DEFAULT '',
-    fixed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS alert_channels (
-    id         TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    provider   TEXT NOT NULL CHECK (provider IN ('telegram', 'discord', 'webhook', 'email')),
-    name       TEXT NOT NULL,
-    target     TEXT NOT NULL,
-    secret_enc TEXT NOT NULL DEFAULT '',
-    events     TEXT NOT NULL DEFAULT 'uptime,security,backup',
-    enabled    INTEGER NOT NULL DEFAULT 1,
-    last_sent  TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS remote_nodes (
-    id            TEXT PRIMARY KEY,
-    name          TEXT NOT NULL UNIQUE,
-    host          TEXT NOT NULL,
-    port          INTEGER NOT NULL DEFAULT 8443,
-    os_type       TEXT NOT NULL CHECK (os_type IN ('windows', 'linux')),
-    arch          TEXT NOT NULL DEFAULT 'amd64',
-    token_enc     TEXT NOT NULL DEFAULT '',
-    status        TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'offline', 'degraded')),
-    cpu_pct       REAL NOT NULL DEFAULT 0,
-    mem_pct       REAL NOT NULL DEFAULT 0,
-    disk_pct      REAL NOT NULL DEFAULT 0,
-    domains_count INTEGER NOT NULL DEFAULT 0,
-    is_local      INTEGER NOT NULL DEFAULT 0,
-    last_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS resource_limits (
-    user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    engine        TEXT NOT NULL DEFAULT 'sandbox',
-    cpu_quota_pct INTEGER NOT NULL DEFAULT 100,
-    ram_limit_mb  INTEGER NOT NULL DEFAULT 1024,
-    io_weight     INTEGER NOT NULL DEFAULT 100,
-    max_procs     INTEGER NOT NULL DEFAULT 64,
-    enforced      INTEGER NOT NULL DEFAULT 1,
-    updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-```
-
-## File: internal/modules/ecosystem_test.go
-```go
-package modules
-⋮----
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"path/filepath"
-	"testing"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-)
-⋮----
-func TestFaz5EcosystemEndToEnd(t *testing.T)
-⋮----
-// 1. Tunnel (Cloudflare + encrypted token + toggle)
-⋮----
-// 2. WordPress Toolkit: Install -> Clone Staging -> Push to Live
-⋮----
-// 3. Git Auto-Deploy + HMAC-SHA256 webhook verification
-⋮----
-// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection)
-var zbuf bytes.Buffer
-⋮----
-// 5. Security Advisor 0-100 + 1-Click Fix + Alert Channel
-⋮----
-// 6. Multi-Server RemoteAgent & Resource Isolation
-```
-
-## File: internal/modules/ecosystem.go
-```go
-package modules
-⋮----
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/tulparos/tulparos/internal/osadapter"
-)
-⋮----
-// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
-⋮----
-type TunnelItem struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	DomainID       string `json:"domain_id"`
-	Provider       string `json:"provider"` // cloudflare | tailscale
-	Name           string `json:"name"`
-	PublicHostname string `json:"public_hostname"`
-	LocalTarget    string `json:"local_target"`
-	Status         string `json:"status"` // running | stopped
-	HasToken       bool   `json:"has_token"`
-	CreatedAt      string `json:"created_at"`
-}
-⋮----
-Provider       string `json:"provider"` // cloudflare | tailscale
-⋮----
-Status         string `json:"status"` // running | stopped
-⋮----
-func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin bool) ([]TunnelItem, error)
-⋮----
-var args []any
-⋮----
-var it TunnelItem
-var enc string
-⋮----
-func (h *HostingService) CreateTunnel(ctx context.Context, userID, domainID, provider, name, hostname, localTarget, rawToken string) (*TunnelItem, error)
-⋮----
-var err error
-⋮----
-func (h *HostingService) ToggleTunnel(ctx context.Context, id string) (string, error)
-⋮----
-var cur string
-⋮----
-func (h *HostingService) DeleteTunnel(ctx context.Context, id string) error
-⋮----
-// --- 2. WordPress Toolkit & Staging ---
-⋮----
-type WordPressSite struct {
-	ID          string `json:"id"`
-	UserID      string `json:"user_id"`
-	DomainID    string `json:"domain_id"`
-	SiteTitle   string `json:"site_title"`
-	SiteURL     string `json:"site_url"`
-	InstallPath string `json:"install_path"`
-	AdminUser   string `json:"admin_user"`
-	AdminEmail  string `json:"admin_email"`
-	WPVersion   string `json:"wp_version"`
-	DBName      string `json:"db_name"`
-	IsStaging   bool   `json:"is_staging"`
-	ParentWPID  string `json:"parent_wp_id"`
-	DebugMode   bool   `json:"debug_mode"`
-	AutoUpdate  bool   `json:"auto_update"`
-	CreatedAt   string `json:"created_at"`
-}
-⋮----
-func (h *HostingService) ListWordPress(ctx context.Context, userID string, isAdmin bool) ([]WordPressSite, error)
-⋮----
-var w WordPressSite
-var stg, dbg, auto int
-⋮----
-func (h *HostingService) InstallWordPress(ctx context.Context, userID, domainID, siteTitle, adminUser, adminEmail string) (*WordPressSite, error)
-⋮----
-var domName, docRoot string
-⋮----
-// Provision companion database metadata
-⋮----
-func (h *HostingService) CloneWordPressStaging(ctx context.Context, wpID string) (*WordPressSite, error)
-⋮----
-var p WordPressSite
-⋮----
-func (h *HostingService) PushStagingToLive(ctx context.Context, stagingID string) (string, error)
-⋮----
-var stagingPath, parentID string
-var isStaging int
-⋮----
-var livePath, liveURL string
-⋮----
-func (h *HostingService) PatchWordPress(ctx context.Context, id string, debugMode, autoUpdate bool) error
-⋮----
-func (h *HostingService) DeleteWordPress(ctx context.Context, id string) error
-⋮----
-// --- 3. Git Auto-Deploy (GitHub / GitLab HMAC Webhooks) ---
-⋮----
-type GitDeployItem struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	DomainID       string `json:"domain_id"`
-	DomainName     string `json:"domain_name"`
-	RepoURL        string `json:"repo_url"`
-	Branch         string `json:"branch"`
-	BuildCmd       string `json:"build_cmd"`
-	WebhookToken   string `json:"webhook_token"`
-	WebhookURL     string `json:"webhook_url"`
-	LastCommit     string `json:"last_commit"`
-	LastStatus     string `json:"last_status"`
-	LastLog        string `json:"last_log"`
-	LastDeployedAt string `json:"last_deployed_at,omitempty"`
-	CreatedAt      string `json:"created_at"`
-}
-⋮----
-func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAdmin bool) ([]GitDeployItem, error)
-⋮----
-var it GitDeployItem
-⋮----
-func (h *HostingService) CreateGitDeploy(ctx context.Context, userID, domainID, repoURL, branch, buildCmd string) (*GitDeployItem, string, error)
-⋮----
-var domName string
-⋮----
-func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource string) (*GitDeployItem, error)
-⋮----
-var domainID, repoURL, branch, buildCmd, docRoot string
-⋮----
-var logBuf bytes.Buffer
-⋮----
-func (h *HostingService) VerifyAndTriggerGitWebhook(ctx context.Context, token, ghSig256, glToken string, body []byte) (*GitDeployItem, error)
-⋮----
-var id, encSecret string
-⋮----
-// Verify GitHub HMAC-SHA256 or GitLab secret token if supplied
-⋮----
-func (h *HostingService) DeleteGitDeploy(ctx context.Context, id string) error
-⋮----
-// --- 4. cPanel / Plesk Migration Importer ---
-⋮----
-type MigrationJob struct {
-	ID           string `json:"id"`
-	UserID       string `json:"user_id"`
-	SourcePanel  string `json:"source_panel"` // cpanel | plesk
-	ArchiveName  string `json:"archive_name"`
-	TargetDomain string `json:"target_domain"`
-	Status       string `json:"status"`
-	FilesCount   int    `json:"files_count"`
-	DBsCount     int    `json:"dbs_count"`
-	DNSCount     int    `json:"dns_count"`
-	LogText      string `json:"log_text"`
-	CreatedAt    string `json:"created_at"`
-}
-⋮----
-SourcePanel  string `json:"source_panel"` // cpanel | plesk
-⋮----
-func (h *HostingService) ListMigrations(ctx context.Context, userID string, isAdmin bool) ([]MigrationJob, error)
-⋮----
-var m MigrationJob
-⋮----
-func (h *HostingService) RunMigrationImport(ctx context.Context, userID, sourcePanel, archiveName, targetDomain string, zipBytes []byte) (*MigrationJob, error)
-⋮----
-// Strict Zip-Slip guard
-⋮----
-// Dry-run / archive metadata migration in sandbox
-⋮----
-// --- 5. Security Advisor (0-100 Score + 1-Click Fix) & Alert Channels ---
-⋮----
-type AdvisorCheck struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Severity    string `json:"severity"` // high | medium | low
-	Weight      int    `json:"weight"`
-	Passed      bool   `json:"passed"`
-	Fixable     bool   `json:"fixable"`
-	FixedAt     string `json:"fixed_at,omitempty"`
-}
-⋮----
-Severity    string `json:"severity"` // high | medium | low
-⋮----
-type SecurityAdvisorReport struct {
-	Score  int            `json:"score"`
-	Grade  string         `json:"grade"`
-	Checks []AdvisorCheck `json:"checks"`
-}
-⋮----
-type AlertChannel struct {
-	ID        string `json:"id"`
-	UserID    string `json:"user_id"`
-	Provider  string `json:"provider"` // telegram | discord | webhook | email
-	Name      string `json:"name"`
-	Target    string `json:"target"`
-	Events    string `json:"events"`
-	Enabled   bool   `json:"enabled"`
-	HasSecret bool   `json:"has_secret"`
-	LastSent  string `json:"last_sent,omitempty"`
-	CreatedAt string `json:"created_at"`
-}
-⋮----
-Provider  string `json:"provider"` // telegram | discord | webhook | email
-⋮----
-func (h *HostingService) GetSecurityAdvisor(ctx context.Context, hasVault, hasAdmin2FA bool, fwRuleCount int) (*SecurityAdvisorReport, error)
-⋮----
-var cid, fat string
-⋮----
-func (h *HostingService) ApplySecurityFix(ctx context.Context, checkID, actor string) error
-⋮----
-func (h *HostingService) ListAlertChannels(ctx context.Context, userID string, isAdmin bool) ([]AlertChannel, error)
-⋮----
-var a AlertChannel
-⋮----
-var en int
-⋮----
-func (h *HostingService) CreateAlertChannel(ctx context.Context, userID, provider, name, target, rawSecret, events string) (*AlertChannel, error)
-⋮----
-func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (string, error)
-⋮----
-func (h *HostingService) DeleteAlertChannel(ctx context.Context, id string) error
-⋮----
-// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
-⋮----
-type RemoteNode struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Host         string  `json:"host"`
-	Port         int     `json:"port"`
-	OSType       string  `json:"os_type"` // windows | linux
-	Arch         string  `json:"arch"`
-	Status       string  `json:"status"`
-	CPUPct       float64 `json:"cpu_pct"`
-	MemPct       float64 `json:"mem_pct"`
-	DiskPct      float64 `json:"disk_pct"`
-	DomainsCount int     `json:"domains_count"`
-	IsLocal      bool    `json:"is_local"`
-	LastSeenAt   string  `json:"last_seen_at"`
-	CreatedAt    string  `json:"created_at"`
-}
-⋮----
-OSType       string  `json:"os_type"` // windows | linux
-⋮----
-type ResourceLimitRecord struct {
-	UserID      string `json:"user_id"`
-	Username    string `json:"username"`
-	Engine      string `json:"engine"`
-	CPUQuotaPct int    `json:"cpu_quota_pct"`
-	RAMLimitMB  int    `json:"ram_limit_mb"`
-	IOWeight    int    `json:"io_weight"`
-	MaxProcs    int    `json:"max_procs"`
-	Enforced    bool   `json:"enforced"`
-	UpdatedAt   string `json:"updated_at"`
-}
-⋮----
-func (h *HostingService) EnsureLocalNode(ctx context.Context, hostname, localIP string, cpuPct, memPct, diskPct float64)
-⋮----
-var domCount int
-⋮----
-func (h *HostingService) ListNodes(ctx context.Context) ([]RemoteNode, error)
-⋮----
-var n RemoteNode
-var loc int
-⋮----
-func (h *HostingService) AddRemoteNode(ctx context.Context, name, host string, port int, osType, arch string) (*RemoteNode, string, error)
-⋮----
-func (h *HostingService) PingNode(ctx context.Context, id string, cpuPct, memPct, diskPct float64) (*RemoteNode, error)
-⋮----
-func (h *HostingService) DeleteNode(ctx context.Context, id string) error
-⋮----
-func (h *HostingService) ListResourceLimits(ctx context.Context) ([]ResourceLimitRecord, error)
-⋮----
-var r ResourceLimitRecord
-var enf int
-⋮----
-func (h *HostingService) ApplyUserResourceLimit(ctx context.Context, adapter osadapter.OSAdapter, userID string, cpuPct, ramMB, ioWeight, maxProcs int) (*ResourceLimitRecord, error)
-⋮----
-var username string
-⋮----
-// --- Helpers ---
-⋮----
-func newModID(prefix string) string
-⋮----
-func sanitizeIdent(s string) string
-⋮----
-var b strings.Builder
-⋮----
-func randHex(nBytes int) string
-⋮----
-func copyDirContents(src, dst string) error
-```
-
-## File: web/src/components/EcosystemView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Activity,
-  Bell,
-  Boxes,
-  CheckCircle2,
-  Cloud,
-  Copy,
-  GitBranch,
-  Layers,
-  Play,
-  Plus,
-  Power,
-  RefreshCw,
-  Rocket,
-  Server,
-  ShieldAlert,
-  ShieldCheck,
-  Sliders,
-  Trash2,
-  Upload,
-  Wand2,
-} from 'lucide-react';
-import { api } from '../api';
-import type { DomainItem, User } from '../types';
-import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
-⋮----
-export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
-⋮----
-interface TunnelItem {
-  id: string;
-  provider: 'cloudflare' | 'tailscale';
-  name: string;
-  public_hostname: string;
-  local_target: string;
-  status: 'running' | 'stopped';
-  has_token: boolean;
-  created_at: string;
-}
-⋮----
-interface GitDeployItem {
-  id: string;
-  domain_id: string;
-  domain_name: string;
-  repo_url: string;
-  branch: string;
-  build_cmd: string;
-  webhook_url: string;
-  last_commit: string;
-  last_status: string;
-  last_log: string;
-  last_deployed_at?: string;
-}
-⋮----
-interface WordPressSite {
-  id: string;
-  domain_id: string;
-  site_title: string;
-  site_url: string;
-  admin_user: string;
-  admin_email: string;
-  wp_version: string;
-  db_name: string;
-  is_staging: boolean;
-  debug_mode: boolean;
-  auto_update: boolean;
-}
-⋮----
-interface MigrationJob {
-  id: string;
-  source_panel: 'cpanel' | 'plesk';
-  archive_name: string;
-  target_domain: string;
-  status: string;
-  files_count: number;
-  dbs_count: number;
-  dns_count: number;
-  log_text: string;
-  created_at: string;
-}
-⋮----
-interface AdvisorCheck {
-  id: string;
-  title: string;
-  description: string;
-  severity: string;
-  weight: number;
-  passed: boolean;
-  fixable: boolean;
-  fixed_at?: string;
-}
-⋮----
-interface AdvisorReport {
-  score: number;
-  grade: string;
-  checks: AdvisorCheck[];
-}
-⋮----
-interface AlertChannel {
-  id: string;
-  provider: string;
-  name: string;
-  target: string;
-  events: string;
-  enabled: boolean;
-  last_sent?: string;
-}
-⋮----
-interface RemoteNode {
-  id: string;
-  name: string;
-  host: string;
-  port: number;
-  os_type: 'windows' | 'linux';
-  arch: string;
-  status: string;
-  cpu_pct: number;
-  mem_pct: number;
-  disk_pct: number;
-  domains_count: number;
-  is_local: boolean;
-  last_seen_at: string;
-}
-⋮----
-interface ResourceLimitRec {
-  user_id: string;
-  username: string;
-  engine: string;
-  cpu_quota_pct: number;
-  ram_limit_mb: number;
-  io_weight: number;
-  max_procs: number;
-  enforced: boolean;
-}
-⋮----
-interface Props {
-  page: EcosystemPage;
-  currentUser: User;
-  routeTab?: string;
-  onTabChange?: (tab?: string) => void;
-  onToast: (msg: string) => void;
-}
-⋮----
-// 1. Tunnels & Git
-⋮----
-// 2. WordPress & Migration
-⋮----
-// 3. Security Advisor & Alerts
-⋮----
-// 4. Multi-Server Nodes & Resource Limits
-⋮----
-const copy = (text: string) =>
-⋮----
-// =========================================================================
-// 1. TUNNELS & GIT AUTO-DEPLOY
-// =========================================================================
-⋮----
-const createTunnel = async (e: React.FormEvent) =>
-⋮----
-const createGit = async (e: React.FormEvent) =>
-⋮----
-onClick=
-⋮----
-<button type="button" className="btn btn-primary" disabled=
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-await api(`/api/v1/tunnels/$
-void loadData();
-⋮----
-await api(`/api/v1/git-deploys/$
-onToast(t('eco.gitDeployed'));
-⋮----
-onClick={async () =>
-⋮----
-{/* New Tunnel Modal */}
-⋮----
-{/* New Git Deploy Modal */}
-⋮----
-<Modal open=
-⋮----
-// =========================================================================
-// 2. WORDPRESS TOOLKIT & CPANEL/PLESK MIGRATION
-// =========================================================================
-⋮----
-<button type="button" className=
-⋮----
-onChange={async (next) =>
-⋮----
-await api(`/api/v1/wordpress/$
-onToast(t('eco.wpCloned'));
-⋮----
-onToast(t('eco.wpPushed'));
-⋮----
-<input type="file" accept=".zip" hidden onChange=
-⋮----
-title=
-⋮----
-// =========================================================================
-// 3. SECURITY ADVISOR & UPTIME ALERTS
-// =========================================================================
-⋮----
-onToast(t('eco.secFixed'));
-⋮----
-await api(`/api/v1/alerts/channels/$
-onToast(t('eco.alertTested'));
-⋮----
-// =========================================================================
-// 4. MULTI-SERVER REMOTE AGENT & RESOURCE ISOLATION
-// =========================================================================
-⋮----
-<button type="button" className={`tab-btn ${nodeTab === 'limits' ? 'active' : ''}`} onClick={() =>
-⋮----
-await api(`/api/v1/nodes/$
-⋮----
-open=
-⋮----
-subtitle=
-⋮----
-<button type="submit" form="limit-form" className="btn btn-primary">
 ```
 
 ## File: cmd/tulpar/plugin.go
@@ -1292,6 +680,155 @@ var req struct {
 func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request)
 ⋮----
 func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request)
+```
+
+## File: internal/api/handlers_faz5.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+)
+⋮----
+func impName(ac *core.AuthContext) string
+⋮----
+// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
+⋮----
+func (s *Server) handleListTunnels(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID       string `json:"domain_id"`
+		Provider       string `json:"provider"`
+		Name           string `json:"name"`
+		PublicHostname string `json:"public_hostname"`
+		LocalTarget    string `json:"local_target"`
+		Token          string `json:"token"`
+	}
+⋮----
+func (s *Server) handleToggleTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 2. WordPress Toolkit & Staging ---
+⋮----
+func (s *Server) handleListWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleInstallWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID   string `json:"domain_id"`
+		SiteTitle  string `json:"site_title"`
+		AdminUser  string `json:"admin_user"`
+		AdminEmail string `json:"admin_email"`
+	}
+⋮----
+func (s *Server) handleCloneWordPressStaging(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePushWordPressLive(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DebugMode  bool `json:"debug_mode"`
+		AutoUpdate bool `json:"auto_update"`
+	}
+⋮----
+func (s *Server) handleDeleteWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 3. Git Auto-Deploy ---
+⋮----
+func (s *Server) handleListGitDeploys(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		RepoURL  string `json:"repo_url"`
+		Branch   string `json:"branch"`
+		BuildCmd string `json:"build_cmd"`
+	}
+⋮----
+func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+// Public inbound webhook endpoint for GitHub (X-Hub-Signature-256) / GitLab (X-Gitlab-Token).
+func (s *Server) handlePublicGitWebhook(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 4. cPanel / Plesk Migration Importer ---
+⋮----
+func (s *Server) handleListMigrations(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request)
+⋮----
+var sourcePanel, archiveName, targetDomain string
+var zipBytes []byte
+⋮----
+var req struct {
+			SourcePanel  string `json:"source_panel"`
+			ArchiveName  string `json:"archive_name"`
+			TargetDomain string `json:"target_domain"`
+		}
+⋮----
+// --- 5. Security Advisor & Alert Channels ---
+⋮----
+func (s *Server) handleSecurityAdvisor(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplySecurityFix(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Provider string `json:"provider"`
+		Name     string `json:"name"`
+		Target   string `json:"target"`
+		Secret   string `json:"secret"`
+		Events   string `json:"events"`
+	}
+⋮----
+func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
+⋮----
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name   string `json:"name"`
+		Host   string `json:"host"`
+		Port   int    `json:"port"`
+		OSType string `json:"os_type"`
+		Arch   string `json:"arch"`
+	}
+⋮----
+func (s *Server) handlePingNode(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		CPUPct  float64 `json:"cpu_pct"`
+		MemPct  float64 `json:"mem_pct"`
+		DiskPct float64 `json:"disk_pct"`
+	}
+⋮----
+func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplyResourceLimit(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		UserID      string `json:"user_id"`
+		CPUQuotaPct int    `json:"cpu_quota_pct"`
+		RAMLimitMB  int    `json:"ram_limit_mb"`
+		IOWeight    int    `json:"io_weight"`
+		MaxProcs    int    `json:"max_procs"`
+	}
 ```
 
 ## File: internal/api/handlers_runtimes.go
@@ -1875,6 +1412,113 @@ CREATE TABLE IF NOT EXISTS runtimes (
 CREATE INDEX IF NOT EXISTS idx_runtimes_engine ON runtimes(engine);
 ```
 
+## File: internal/db/migrations/006_faz5_ecosystem.sql
+```sql
+-- Faz 5: Ecosystem Modules (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migrations, Security Advisor, Alerts, Multi-Server Nodes)
+CREATE TABLE IF NOT EXISTS tunnels (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id       TEXT DEFAULT '',
+    provider        TEXT NOT NULL CHECK (provider IN ('cloudflare', 'tailscale')),
+    name            TEXT NOT NULL,
+    public_hostname TEXT NOT NULL,
+    local_target    TEXT NOT NULL DEFAULT 'http://127.0.0.1:80',
+    token_enc       TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'stopped')),
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS wordpress_sites (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id     TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    site_title    TEXT NOT NULL,
+    site_url      TEXT NOT NULL,
+    install_path  TEXT NOT NULL,
+    admin_user    TEXT NOT NULL,
+    admin_email   TEXT NOT NULL,
+    wp_version    TEXT NOT NULL DEFAULT '6.7.2',
+    db_name       TEXT NOT NULL,
+    is_staging    INTEGER NOT NULL DEFAULT 0,
+    parent_wp_id  TEXT DEFAULT '',
+    debug_mode    INTEGER NOT NULL DEFAULT 0,
+    auto_update   INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS git_deploys (
+    id                  TEXT PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id           TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    repo_url            TEXT NOT NULL,
+    branch              TEXT NOT NULL DEFAULT 'main',
+    build_cmd           TEXT NOT NULL DEFAULT '',
+    webhook_token       TEXT NOT NULL UNIQUE,
+    webhook_secret_enc  TEXT NOT NULL DEFAULT '',
+    last_commit         TEXT NOT NULL DEFAULT '',
+    last_status         TEXT NOT NULL DEFAULT 'idle',
+    last_log            TEXT NOT NULL DEFAULT '',
+    last_deployed_at    TEXT,
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS migration_jobs (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_panel  TEXT NOT NULL CHECK (source_panel IN ('cpanel', 'plesk')),
+    archive_name  TEXT NOT NULL,
+    target_domain TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'completed',
+    files_count   INTEGER NOT NULL DEFAULT 0,
+    dbs_count     INTEGER NOT NULL DEFAULT 0,
+    dns_count     INTEGER NOT NULL DEFAULT 0,
+    log_text      TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS security_fixes (
+    check_id  TEXT PRIMARY KEY,
+    fixed_by  TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    fixed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS alert_channels (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider   TEXT NOT NULL CHECK (provider IN ('telegram', 'discord', 'webhook', 'email')),
+    name       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    secret_enc TEXT NOT NULL DEFAULT '',
+    events     TEXT NOT NULL DEFAULT 'uptime,security,backup',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    last_sent  TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS remote_nodes (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL DEFAULT 8443,
+    os_type       TEXT NOT NULL CHECK (os_type IN ('windows', 'linux')),
+    arch          TEXT NOT NULL DEFAULT 'amd64',
+    token_enc     TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'offline', 'degraded')),
+    cpu_pct       REAL NOT NULL DEFAULT 0,
+    mem_pct       REAL NOT NULL DEFAULT 0,
+    disk_pct      REAL NOT NULL DEFAULT 0,
+    domains_count INTEGER NOT NULL DEFAULT 0,
+    is_local      INTEGER NOT NULL DEFAULT 0,
+    last_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS resource_limits (
+    user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    engine        TEXT NOT NULL DEFAULT 'sandbox',
+    cpu_quota_pct INTEGER NOT NULL DEFAULT 100,
+    ram_limit_mb  INTEGER NOT NULL DEFAULT 1024,
+    io_weight     INTEGER NOT NULL DEFAULT 100,
+    max_procs     INTEGER NOT NULL DEFAULT 64,
+    enforced      INTEGER NOT NULL DEFAULT 1,
+    updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+```
+
 ## File: internal/db/db_test.go
 ```go
 package db
@@ -2397,6 +2041,339 @@ func clamp(v, minV, maxV float64) float64
 func round1(v float64) float64
 ```
 
+## File: internal/modules/ecosystem_test.go
+```go
+package modules
+⋮----
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
+	"testing"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestFaz5EcosystemEndToEnd(t *testing.T)
+⋮----
+// 1. Tunnel (Cloudflare + encrypted token + toggle)
+⋮----
+// 2. WordPress Toolkit: Install -> Clone Staging -> Push to Live
+⋮----
+// 3. Git Auto-Deploy + HMAC-SHA256 webhook verification
+⋮----
+// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection)
+var zbuf bytes.Buffer
+⋮----
+// 5. Security Advisor 0-100 + 1-Click Fix + Alert Channel
+⋮----
+// 6. Multi-Server RemoteAgent & Resource Isolation
+```
+
+## File: internal/modules/ecosystem.go
+```go
+package modules
+⋮----
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
+⋮----
+type TunnelItem struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id"`
+	Provider       string `json:"provider"` // cloudflare | tailscale
+	Name           string `json:"name"`
+	PublicHostname string `json:"public_hostname"`
+	LocalTarget    string `json:"local_target"`
+	Status         string `json:"status"` // running | stopped
+	HasToken       bool   `json:"has_token"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+Provider       string `json:"provider"` // cloudflare | tailscale
+⋮----
+Status         string `json:"status"` // running | stopped
+⋮----
+func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin bool) ([]TunnelItem, error)
+⋮----
+var args []any
+⋮----
+var it TunnelItem
+var enc string
+⋮----
+func (h *HostingService) CreateTunnel(ctx context.Context, userID, domainID, provider, name, hostname, localTarget, rawToken string) (*TunnelItem, error)
+⋮----
+var err error
+⋮----
+func (h *HostingService) ToggleTunnel(ctx context.Context, id string) (string, error)
+⋮----
+var cur string
+⋮----
+func (h *HostingService) DeleteTunnel(ctx context.Context, id string) error
+⋮----
+// --- 2. WordPress Toolkit & Staging ---
+⋮----
+type WordPressSite struct {
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	DomainID    string `json:"domain_id"`
+	SiteTitle   string `json:"site_title"`
+	SiteURL     string `json:"site_url"`
+	InstallPath string `json:"install_path"`
+	AdminUser   string `json:"admin_user"`
+	AdminEmail  string `json:"admin_email"`
+	WPVersion   string `json:"wp_version"`
+	DBName      string `json:"db_name"`
+	IsStaging   bool   `json:"is_staging"`
+	ParentWPID  string `json:"parent_wp_id"`
+	DebugMode   bool   `json:"debug_mode"`
+	AutoUpdate  bool   `json:"auto_update"`
+	CreatedAt   string `json:"created_at"`
+}
+⋮----
+func (h *HostingService) ListWordPress(ctx context.Context, userID string, isAdmin bool) ([]WordPressSite, error)
+⋮----
+var w WordPressSite
+var stg, dbg, auto int
+⋮----
+func (h *HostingService) InstallWordPress(ctx context.Context, userID, domainID, siteTitle, adminUser, adminEmail string) (*WordPressSite, error)
+⋮----
+var domName, docRoot string
+⋮----
+// Provision companion database metadata
+⋮----
+func (h *HostingService) CloneWordPressStaging(ctx context.Context, wpID string) (*WordPressSite, error)
+⋮----
+var p WordPressSite
+⋮----
+func (h *HostingService) PushStagingToLive(ctx context.Context, stagingID string) (string, error)
+⋮----
+var stagingPath, parentID string
+var isStaging int
+⋮----
+var livePath, liveURL string
+⋮----
+func (h *HostingService) PatchWordPress(ctx context.Context, id string, debugMode, autoUpdate bool) error
+⋮----
+func (h *HostingService) DeleteWordPress(ctx context.Context, id string) error
+⋮----
+// --- 3. Git Auto-Deploy (GitHub / GitLab HMAC Webhooks) ---
+⋮----
+type GitDeployItem struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id"`
+	DomainName     string `json:"domain_name"`
+	RepoURL        string `json:"repo_url"`
+	Branch         string `json:"branch"`
+	BuildCmd       string `json:"build_cmd"`
+	WebhookToken   string `json:"webhook_token"`
+	WebhookURL     string `json:"webhook_url"`
+	LastCommit     string `json:"last_commit"`
+	LastStatus     string `json:"last_status"`
+	LastLog        string `json:"last_log"`
+	LastDeployedAt string `json:"last_deployed_at,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAdmin bool) ([]GitDeployItem, error)
+⋮----
+var it GitDeployItem
+⋮----
+func (h *HostingService) CreateGitDeploy(ctx context.Context, userID, domainID, repoURL, branch, buildCmd string) (*GitDeployItem, string, error)
+⋮----
+var domName string
+⋮----
+func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource string) (*GitDeployItem, error)
+⋮----
+var domainID, repoURL, branch, buildCmd, docRoot string
+⋮----
+var logBuf bytes.Buffer
+⋮----
+func (h *HostingService) VerifyAndTriggerGitWebhook(ctx context.Context, token, ghSig256, glToken string, body []byte) (*GitDeployItem, error)
+⋮----
+var id, encSecret string
+⋮----
+// Verify GitHub HMAC-SHA256 or GitLab secret token if supplied
+⋮----
+func (h *HostingService) DeleteGitDeploy(ctx context.Context, id string) error
+⋮----
+// --- 4. cPanel / Plesk Migration Importer ---
+⋮----
+type MigrationJob struct {
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	SourcePanel  string `json:"source_panel"` // cpanel | plesk
+	ArchiveName  string `json:"archive_name"`
+	TargetDomain string `json:"target_domain"`
+	Status       string `json:"status"`
+	FilesCount   int    `json:"files_count"`
+	DBsCount     int    `json:"dbs_count"`
+	DNSCount     int    `json:"dns_count"`
+	LogText      string `json:"log_text"`
+	CreatedAt    string `json:"created_at"`
+}
+⋮----
+SourcePanel  string `json:"source_panel"` // cpanel | plesk
+⋮----
+func (h *HostingService) ListMigrations(ctx context.Context, userID string, isAdmin bool) ([]MigrationJob, error)
+⋮----
+var m MigrationJob
+⋮----
+func (h *HostingService) RunMigrationImport(ctx context.Context, userID, sourcePanel, archiveName, targetDomain string, zipBytes []byte) (*MigrationJob, error)
+⋮----
+// Strict Zip-Slip guard
+⋮----
+// Dry-run / archive metadata migration in sandbox
+⋮----
+// --- 5. Security Advisor (0-100 Score + 1-Click Fix) & Alert Channels ---
+⋮----
+type AdvisorCheck struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"` // high | medium | low
+	Weight      int    `json:"weight"`
+	Passed      bool   `json:"passed"`
+	Fixable     bool   `json:"fixable"`
+	FixedAt     string `json:"fixed_at,omitempty"`
+}
+⋮----
+Severity    string `json:"severity"` // high | medium | low
+⋮----
+type SecurityAdvisorReport struct {
+	Score  int            `json:"score"`
+	Grade  string         `json:"grade"`
+	Checks []AdvisorCheck `json:"checks"`
+}
+⋮----
+type AlertChannel struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	Provider  string `json:"provider"` // telegram | discord | webhook | email
+	Name      string `json:"name"`
+	Target    string `json:"target"`
+	Events    string `json:"events"`
+	Enabled   bool   `json:"enabled"`
+	HasSecret bool   `json:"has_secret"`
+	LastSent  string `json:"last_sent,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+⋮----
+Provider  string `json:"provider"` // telegram | discord | webhook | email
+⋮----
+func (h *HostingService) GetSecurityAdvisor(ctx context.Context, hasVault, hasAdmin2FA bool, fwRuleCount int) (*SecurityAdvisorReport, error)
+⋮----
+var cid, fat string
+⋮----
+func (h *HostingService) ApplySecurityFix(ctx context.Context, checkID, actor string) error
+⋮----
+func (h *HostingService) ListAlertChannels(ctx context.Context, userID string, isAdmin bool) ([]AlertChannel, error)
+⋮----
+var a AlertChannel
+⋮----
+var en int
+⋮----
+func (h *HostingService) CreateAlertChannel(ctx context.Context, userID, provider, name, target, rawSecret, events string) (*AlertChannel, error)
+⋮----
+func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (string, error)
+⋮----
+func (h *HostingService) DeleteAlertChannel(ctx context.Context, id string) error
+⋮----
+// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
+⋮----
+type RemoteNode struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Host         string  `json:"host"`
+	Port         int     `json:"port"`
+	OSType       string  `json:"os_type"` // windows | linux
+	Arch         string  `json:"arch"`
+	Status       string  `json:"status"`
+	CPUPct       float64 `json:"cpu_pct"`
+	MemPct       float64 `json:"mem_pct"`
+	DiskPct      float64 `json:"disk_pct"`
+	DomainsCount int     `json:"domains_count"`
+	IsLocal      bool    `json:"is_local"`
+	LastSeenAt   string  `json:"last_seen_at"`
+	CreatedAt    string  `json:"created_at"`
+}
+⋮----
+OSType       string  `json:"os_type"` // windows | linux
+⋮----
+type ResourceLimitRecord struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	Engine      string `json:"engine"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	RAMLimitMB  int    `json:"ram_limit_mb"`
+	IOWeight    int    `json:"io_weight"`
+	MaxProcs    int    `json:"max_procs"`
+	Enforced    bool   `json:"enforced"`
+	UpdatedAt   string `json:"updated_at"`
+}
+⋮----
+func (h *HostingService) EnsureLocalNode(ctx context.Context, hostname, localIP string, cpuPct, memPct, diskPct float64)
+⋮----
+var domCount int
+⋮----
+func (h *HostingService) ListNodes(ctx context.Context) ([]RemoteNode, error)
+⋮----
+var n RemoteNode
+var loc int
+⋮----
+func (h *HostingService) AddRemoteNode(ctx context.Context, name, host string, port int, osType, arch string) (*RemoteNode, string, error)
+⋮----
+func (h *HostingService) PingNode(ctx context.Context, id string, cpuPct, memPct, diskPct float64) (*RemoteNode, error)
+⋮----
+func (h *HostingService) DeleteNode(ctx context.Context, id string) error
+⋮----
+func (h *HostingService) ListResourceLimits(ctx context.Context) ([]ResourceLimitRecord, error)
+⋮----
+var r ResourceLimitRecord
+var enf int
+⋮----
+func (h *HostingService) ApplyUserResourceLimit(ctx context.Context, adapter osadapter.OSAdapter, userID string, cpuPct, ramMB, ioWeight, maxProcs int) (*ResourceLimitRecord, error)
+⋮----
+var username string
+⋮----
+// --- Helpers ---
+⋮----
+func newModID(prefix string) string
+⋮----
+func sanitizeIdent(s string) string
+⋮----
+var b strings.Builder
+⋮----
+func randHex(nBytes int) string
+⋮----
+func copyDirContents(src, dst string) error
+```
+
 ## File: internal/modules/hosting_test.go
 ```go
 package modules
@@ -2776,217 +2753,6 @@ import (
 func TestSandboxServiceLifecycle(t *testing.T)
 ```
 
-## File: internal/osadapter/adapter.go
-```go
-package osadapter
-⋮----
-import (
-	"context"
-	"net"
-	"runtime"
-	"time"
-	"github.com/shirou/gopsutil/v4/cpu"
-	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/host"
-	"github.com/shirou/gopsutil/v4/mem"
-	gnet "github.com/shirou/gopsutil/v4/net"
-)
-⋮----
-// ServiceSpec describes a managed OS service to register under Windows SCM or Linux systemd.
-type ServiceSpec struct {
-	Name        string
-	DisplayName string
-	Description string
-	ExecPath    string
-	Args        []string
-	WorkDir     string
-	Category    string
-	Port        int
-}
-⋮----
-// ServiceStatus represents the runtime state of a managed TulparOS service.
-type ServiceStatus struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	Category    string `json:"category"` // core | web | dns | mail | database | sftp
-	Status      string `json:"status"`   // running | stopped | degraded | not_installed
-	Port        int    `json:"port,omitempty"`
-	Managed     bool   `json:"managed"`
-	Simulated   bool   `json:"simulated"`
-}
-⋮----
-Category    string `json:"category"` // core | web | dns | mail | database | sftp
-Status      string `json:"status"`   // running | stopped | degraded | not_installed
-⋮----
-// FirewallRule represents a managed port/IP rule.
-type FirewallRule struct {
-	Name     string `json:"name"`
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol"` // tcp | udp
-	Action   string `json:"action"`   // allow | deny
-	Enabled  bool   `json:"enabled"`
-}
-⋮----
-Protocol string `json:"protocol"` // tcp | udp
-Action   string `json:"action"`   // allow | deny
-⋮----
-// SystemMetrics holds read-only host and TulparOS runtime telemetry.
-type SystemMetrics struct {
-	Hostname       string  `json:"hostname"`
-	LocalIP        string  `json:"local_ip"`
-	OS             string  `json:"os"`
-	Platform       string  `json:"platform"`
-	Arch           string  `json:"arch"`
-	UptimeSeconds  uint64  `json:"uptime_seconds"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	CPUCores       int     `json:"cpu_cores"`
-	MemUsedBytes   uint64  `json:"mem_used_bytes"`
-	MemTotalBytes  uint64  `json:"mem_total_bytes"`
-	MemPercent     float64 `json:"mem_percent"`
-	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
-	DiskTotalBytes uint64  `json:"disk_total_bytes"`
-	DiskPercent    float64 `json:"disk_percent"`
-	NetBytesRecv   uint64  `json:"net_bytes_recv"`
-	NetBytesSent   uint64  `json:"net_bytes_sent"`
-	PanelRAMMB     float64 `json:"panel_ram_mb"`
-	Goroutines     int     `json:"goroutines"`
-}
-⋮----
-// DoctorPortCheck reports port availability and conflict hints (e.g., HTTP.sys / systemd-resolved).
-type DoctorPortCheck struct {
-	Port      int    `json:"port"`
-	Role      string `json:"role"`
-	Available bool   `json:"available"`
-	Hint      string `json:"hint,omitempty"`
-}
-⋮----
-// ResourceLimitSpec defines per-tenant CPU/RAM/IO/Process isolation ceilings (plan.md §10).
-type ResourceLimitSpec struct {
-	Tenant      string `json:"tenant"`
-	CPUQuotaPct int    `json:"cpu_quota_pct"`
-	RAMLimitMB  int    `json:"ram_limit_mb"`
-	IOWeight    int    `json:"io_weight"`
-	MaxProcs    int    `json:"max_procs"`
-}
-⋮----
-// OSAdapter abstracts all operating-system specific operations (plan.md §10).
-type OSAdapter interface {
-	Mode() string // sandbox | windows | linux
-	DefaultRootDir() string
-	IsElevated() bool
-	// ServiceManager
-	InstallService(ctx context.Context, spec ServiceSpec) error
-	UninstallService(ctx context.Context, name string) error
-	ListServices(ctx context.Context) ([]ServiceStatus, error)
-	StartService(ctx context.Context, name string) error
-	StopService(ctx context.Context, name string) error
-	RestartService(ctx context.Context, name string) error
-	// FirewallManager
-	AddFirewallRule(ctx context.Context, rule FirewallRule) error
-	RemoveFirewallRule(ctx context.Context, name string) error
-	ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
-	UnbanIP(ctx context.Context, ip string) error
-	// UserIsolator
-	EnsureUser(ctx context.Context, username string) error
-	RemoveUser(ctx context.Context, username string) error
-	// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
-	ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (engine string, err error)
-	// Diagnostics & Metrics
-	CollectMetrics(ctx context.Context) (SystemMetrics, error)
-	DiagnosePortConflict(ctx context.Context, port int) string
-}
-⋮----
-Mode() string // sandbox | windows | linux
-⋮----
-// ServiceManager
-⋮----
-// FirewallManager
-⋮----
-// UserIsolator
-⋮----
-// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
-⋮----
-// Diagnostics & Metrics
-⋮----
-// CollectHostMetrics gathers read-only host metrics safely via gopsutil (works on Windows & Linux).
-func CollectHostMetrics(ctx context.Context, diskPath string) (SystemMetrics, error)
-⋮----
-var ms runtime.MemStats
-⋮----
-func detectLocalIP() string
-```
-
-## File: internal/osadapter/linux.go
-```go
-//go:build linux
-⋮----
-package osadapter
-⋮----
-import (
-	"context"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"strings"
-)
-⋮----
-// NativeAdapter implements OSAdapter for Ubuntu/Debian Linux using systemd and ufw.
-type NativeAdapter struct{}
-⋮----
-// NewNative returns the platform-native OSAdapter for Linux.
-func NewNative() OSAdapter
-⋮----
-func (l *NativeAdapter) Mode() string
-func (l *NativeAdapter) DefaultRootDir() string
-func (l *NativeAdapter) IsElevated() bool
-⋮----
-func (l *NativeAdapter) unitPath(name string) string
-⋮----
-func (l *NativeAdapter) InstallService(ctx context.Context, spec ServiceSpec) error
-⋮----
-func (l *NativeAdapter) UninstallService(ctx context.Context, name string) error
-⋮----
-func (l *NativeAdapter) ListServices(ctx context.Context) ([]ServiceStatus, error)
-⋮----
-func (l *NativeAdapter) StartService(ctx context.Context, name string) error
-⋮----
-func (l *NativeAdapter) StopService(ctx context.Context, name string) error
-⋮----
-func (l *NativeAdapter) RestartService(ctx context.Context, name string) error
-⋮----
-func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
-⋮----
-return nil // ufw not installed on host; skip gracefully
-⋮----
-func (l *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
-⋮----
-// Find rule numbers tagged with comment=<name> in reverse order.
-⋮----
-var nums []string
-⋮----
-func (l *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
-⋮----
-var rules []FirewallRule
-⋮----
-func (l *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
-⋮----
-func (l *NativeAdapter) EnsureUser(ctx context.Context, username string) error
-⋮----
-func (l *NativeAdapter) RemoveUser(ctx context.Context, username string) error
-⋮----
-// ApplyResourceLimit configures Linux cgroups v2 systemd slice ceilings (plan.md §10).
-func (l *NativeAdapter) ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (string, error)
-⋮----
-func (l *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
-⋮----
-// DiagnosePortConflict detects Ubuntu systemd-resolved Port 53 conflicts (plan.md §11.5 #4).
-func (l *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
-⋮----
-func inferCategory(serviceName string) string
-```
-
 ## File: internal/osadapter/other.go
 ```go
 //go:build !windows && !linux
@@ -2995,65 +2761,6 @@ package osadapter
 ⋮----
 // NewNative falls back to SandboxAdapter on unsupported host operating systems.
 func NewNative() OSAdapter
-```
-
-## File: internal/osadapter/sandbox.go
-```go
-package osadapter
-⋮----
-import (
-	"context"
-	"fmt"
-	"sync"
-)
-⋮----
-// SandboxAdapter simulates OS services, firewall rules, and users strictly in memory
-// so developers can build & test TulparOS without touching host services or ports.
-type SandboxAdapter struct {
-	mu       sync.RWMutex
-	services map[string]*ServiceStatus
-	order    []string
-	rules    map[string]FirewallRule
-	users    map[string]bool
-	banned   map[string]bool
-}
-⋮----
-// NewSandbox creates a pre-populated in-memory SandboxAdapter.
-func NewSandbox() *SandboxAdapter
-⋮----
-func (s *SandboxAdapter) Mode() string
-func (s *SandboxAdapter) DefaultRootDir() string
-func (s *SandboxAdapter) IsElevated() bool
-⋮----
-func (s *SandboxAdapter) InstallService(_ context.Context, spec ServiceSpec) error
-⋮----
-func (s *SandboxAdapter) UninstallService(_ context.Context, name string) error
-⋮----
-func (s *SandboxAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
-⋮----
-func (s *SandboxAdapter) StartService(_ context.Context, name string) error
-⋮----
-func (s *SandboxAdapter) StopService(_ context.Context, name string) error
-⋮----
-func (s *SandboxAdapter) RestartService(_ context.Context, name string) error
-⋮----
-func (s *SandboxAdapter) AddFirewallRule(_ context.Context, rule FirewallRule) error
-⋮----
-func (s *SandboxAdapter) RemoveFirewallRule(_ context.Context, name string) error
-⋮----
-func (s *SandboxAdapter) ListFirewallRules(_ context.Context) ([]FirewallRule, error)
-⋮----
-func (s *SandboxAdapter) UnbanIP(_ context.Context, ip string) error
-⋮----
-func (s *SandboxAdapter) EnsureUser(_ context.Context, username string) error
-⋮----
-func (s *SandboxAdapter) RemoveUser(_ context.Context, username string) error
-⋮----
-func (s *SandboxAdapter) ApplyResourceLimit(_ context.Context, _ ResourceLimitSpec) (string, error)
-⋮----
-func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
-⋮----
-func (s *SandboxAdapter) DiagnosePortConflict(_ context.Context, _ int) string
 ```
 
 ## File: internal/plugin/manager_test.go
@@ -3076,126 +2783,6 @@ func TestPluginMarketplaceInstallActivateFilterAndUninstall(t *testing.T)
 // Verify UI Slots dynamically exposed
 ⋮----
 // Uninstall cleans hooks & slots with zero trace
-```
-
-## File: internal/plugin/manager.go
-```go
-package plugin
-⋮----
-import (
-	"archive/zip"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-)
-⋮----
-// PluginRecord represents an installed plugin stored in SQLite.
-type PluginRecord struct {
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	Version            string         `json:"version"`
-	Author             string         `json:"author"`
-	Runtime            string         `json:"runtime"`
-	Status             string         `json:"status"`
-	Manifest           Manifest       `json:"manifest"`
-	GrantedPermissions []string       `json:"granted_permissions"`
-	Config             map[string]any `json:"config"`
-	LastError          string         `json:"last_error,omitempty"`
-	Logs               []string       `json:"logs,omitempty"`
-	InstalledAt        string         `json:"installed_at"`
-}
-⋮----
-// MarketplaceItem describes an official or community plugin installable in 1 click.
-type MarketplaceItem struct {
-	Manifest    Manifest `json:"manifest"`
-	Official    bool     `json:"official"`
-	Category    string   `json:"category"`
-	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
-	Installed   bool     `json:"installed"`
-}
-⋮----
-ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
-⋮----
-// ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
-type ActiveSlotItem struct {
-	PluginID    string         `json:"plugin_id"`
-	PluginName  string         `json:"plugin_name"`
-	Slot        string         `json:"slot"`
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Description string         `json:"description,omitempty"`
-	Badge       string         `json:"badge,omitempty"`
-	Config      map[string]any `json:"config"`
-}
-⋮----
-// Manager handles plugin lifecycle, permissions, marketplace, zip install, and runtime isolation.
-type Manager struct {
-	store      *db.Store
-	bus        *hooks.Bus
-	pluginsDir string
-	logger     *slog.Logger
-	safeMode   bool
-	mu       sync.RWMutex
-	runtimes map[string]*SandboxJSRuntime
-}
-⋮----
-// NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
-func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager
-⋮----
-func (m *Manager) bootActivePlugins(ctx context.Context)
-⋮----
-// Marketplace returns the curated open-source official & starter plugin catalog.
-func (m *Manager) Marketplace(ctx context.Context) []MarketplaceItem
-⋮----
-// InstallFromMarketplace installs a curated starter plugin after user permission approval.
-func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID string, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-var found *MarketplaceItem
-⋮----
-// InstallFromZip extracts a .zip plugin archive safely (Zip-Slip protected) and registers it.
-func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-// Locate plugin.json first to validate manifest before extracting.
-var manifestRaw []byte
-⋮----
-func (m *Manager) registerInstalled(ctx context.Context, manifest *Manifest, approvedPermissions []string) (*PluginRecord, error)
-⋮----
-// Activate starts a plugin runtime and registers its hooks, filters, and UI slots.
-func (m *Manager) Activate(ctx context.Context, id string) error
-⋮----
-// Deactivate unregisters all hooks/filters and stops the plugin cleanly.
-func (m *Manager) Deactivate(ctx context.Context, id string) error
-⋮----
-// Uninstall removes the plugin completely (hooks, DB record, and disk folder — Zero-Trace).
-func (m *Manager) Uninstall(ctx context.Context, id string) error
-⋮----
-// UpdateConfig persists new declarative settings and hot-updates running JS VM config.
-func (m *Manager) UpdateConfig(ctx context.Context, id string, cfg map[string]any) error
-⋮----
-// List returns all installed plugins with runtime logs.
-func (m *Manager) List(ctx context.Context) ([]PluginRecord, error)
-⋮----
-var r PluginRecord
-var mJSON, pJSON, cJSON string
-⋮----
-// Get returns a single installed plugin record.
-func (m *Manager) Get(ctx context.Context, id string) (*PluginRecord, error)
-⋮----
-// ActiveUISlots returns all UI slot declarations from currently active plugins.
-func (m *Manager) ActiveUISlots(ctx context.Context) []ActiveSlotItem
-⋮----
-func (m *Manager) setError(ctx context.Context, id, msg string)
-⋮----
-func officialStarterCatalog() []MarketplaceItem
 ```
 
 ## File: internal/plugin/manifest.go
@@ -3687,6 +3274,259 @@ setHoverIdx(Math.max(0, Math.min(count - 1, idx)));
 ⋮----
 ```
 
+## File: web/src/components/EcosystemView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Activity,
+  Bell,
+  Boxes,
+  CheckCircle2,
+  Cloud,
+  Copy,
+  GitBranch,
+  Layers,
+  Pencil,
+  Play,
+  Plus,
+  Power,
+  RefreshCw,
+  Rocket,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import { api } from '../api';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+⋮----
+export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
+⋮----
+interface TunnelItem {
+  id: string;
+  provider: 'cloudflare' | 'tailscale';
+  name: string;
+  public_hostname: string;
+  local_target: string;
+  status: 'running' | 'stopped';
+  has_token: boolean;
+  created_at: string;
+}
+⋮----
+interface GitDeployItem {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  repo_url: string;
+  branch: string;
+  build_cmd: string;
+  webhook_url: string;
+  last_commit: string;
+  last_status: string;
+  last_log: string;
+  last_deployed_at?: string;
+}
+⋮----
+interface WordPressSite {
+  id: string;
+  domain_id: string;
+  site_title: string;
+  site_url: string;
+  admin_user: string;
+  admin_email: string;
+  wp_version: string;
+  db_name: string;
+  is_staging: boolean;
+  debug_mode: boolean;
+  auto_update: boolean;
+}
+⋮----
+interface MigrationJob {
+  id: string;
+  source_panel: 'cpanel' | 'plesk';
+  archive_name: string;
+  target_domain: string;
+  status: string;
+  files_count: number;
+  dbs_count: number;
+  dns_count: number;
+  log_text: string;
+  created_at: string;
+}
+⋮----
+interface AdvisorCheck {
+  id: string;
+  title: string;
+  description: string;
+  severity: string;
+  weight: number;
+  passed: boolean;
+  fixable: boolean;
+  fixed_at?: string;
+}
+⋮----
+interface AdvisorReport {
+  score: number;
+  grade: string;
+  checks: AdvisorCheck[];
+}
+⋮----
+interface AlertChannel {
+  id: string;
+  provider: string;
+  name: string;
+  target: string;
+  events: string;
+  enabled: boolean;
+  last_sent?: string;
+}
+⋮----
+interface RemoteNode {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  os_type: 'windows' | 'linux';
+  arch: string;
+  status: string;
+  cpu_pct: number;
+  mem_pct: number;
+  disk_pct: number;
+  domains_count: number;
+  is_local: boolean;
+  last_seen_at: string;
+}
+⋮----
+interface ResourceLimitRec {
+  user_id: string;
+  username: string;
+  engine: string;
+  cpu_quota_pct: number;
+  ram_limit_mb: number;
+  io_weight: number;
+  max_procs: number;
+  enforced: boolean;
+}
+⋮----
+interface Props {
+  page: EcosystemPage;
+  currentUser: User;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+// 1. Tunnels & Git
+⋮----
+// 2. WordPress & Migration
+⋮----
+// 3. Security Advisor & Alerts
+⋮----
+// 4. Multi-Server Nodes & Resource Limits
+⋮----
+const copy = (text: string) =>
+⋮----
+// =========================================================================
+// 1. TUNNELS & GIT AUTO-DEPLOY
+// =========================================================================
+⋮----
+const createTunnel = async (e: React.FormEvent) =>
+⋮----
+const createGit = async (e: React.FormEvent) =>
+⋮----
+onClick=
+⋮----
+<button type="button" className="btn btn-primary" disabled=
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+title=
+⋮----
+await api(`/api/v1/tunnels/$
+void loadData();
+⋮----
+onClick={async () =>
+⋮----
+await api(`/api/v1/git-deploys/$
+onToast(t('eco.gitDeployed'));
+⋮----
+onToast(t('common.deletedOk'));
+⋮----
+{/* New Tunnel Modal */}
+⋮----
+{/* New Git Deploy Modal */}
+⋮----
+open=
+⋮----
+e.preventDefault();
+⋮----
+setEditTun(null);
+onToast(t('common.updatedOk'));
+⋮----
+<button type="submit" form="edit-git-form" className="btn btn-primary">
+⋮----
+await api(`/api/v1/git-deploys/${editGit.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ repo_url: editGit.repo_url, branch: editGit.branch, build_cmd: editGit.build_cmd }),
+                });
+setEditGit(null);
+⋮----
+<Modal open=
+⋮----
+// =========================================================================
+// 2. WORDPRESS TOOLKIT & CPANEL/PLESK MIGRATION
+// =========================================================================
+⋮----
+const installWP = async (e: React.FormEvent) =>
+⋮----
+<button type="button" className=
+⋮----
+onChange={async (next) =>
+⋮----
+await api(`/api/v1/wordpress/$
+onToast(t('eco.wpCloned'));
+⋮----
+onToast(t('eco.wpPushed'));
+⋮----
+<input type="file" accept=".zip" hidden onChange=
+⋮----
+// =========================================================================
+// 3. SECURITY ADVISOR & UPTIME ALERTS
+// =========================================================================
+⋮----
+onToast(t('eco.secFixed'));
+⋮----
+await api(`/api/v1/alerts/channels/$
+onToast(t('eco.alertTested'));
+⋮----
+<button type="submit" form="edit-alert-form" className="btn btn-primary">
+⋮----
+setEditAlert(null);
+⋮----
+// =========================================================================
+// 4. MULTI-SERVER REMOTE AGENT & RESOURCE ISOLATION
+// =========================================================================
+⋮----
+<button type="button" className={`tab-btn ${nodeTab === 'limits' ? 'active' : ''}`} onClick={() =>
+⋮----
+await api(`/api/v1/nodes/$
+⋮----
+await api(`/api/v1/nodes/${editNode.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ name: editNode.name, host: editNode.host, port: editNode.port }),
+              });
+setEditNode(null);
+⋮----
+subtitle=
+⋮----
+<button type="submit" form="limit-form" className="btn btn-primary">
+```
+
 ## File: web/src/components/PluginSlot.tsx
 ```typescript
 import { Component, type ReactNode } from 'react';
@@ -3721,45 +3561,6 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 ⋮----
 import { App } from './App';
-```
-
-## File: web/src/router.ts
-```typescript
-export type AppPageId =
-  | 'overview'
-  | 'domains'
-  | 'runtimes'
-  | 'accounts'
-  | 'packages'
-  | 'automation'
-  | 'plugins'
-  | 'dns'
-  | 'mail'
-  | 'databases'
-  | 'backups'
-  | 'firewall'
-  | 'tunnels'
-  | 'wordpress'
-  | 'security'
-  | 'nodes';
-⋮----
-export interface ParsedRoute {
-  page: AppPageId;
-  sub?: string; // e.g. domain name on /domains/:name
-  tab?: string; // e.g. ?tab=files
-}
-⋮----
-sub?: string; // e.g. domain name on /domains/:name
-tab?: string; // e.g. ?tab=files
-⋮----
-export function parseRoute(
-  pathname: string = window.location.pathname,
-  search: string = window.location.search,
-): ParsedRoute
-⋮----
-export function buildPath(page: AppPageId, sub?: string, tab?: string): string
-⋮----
-export function pushRoute(page: AppPageId, sub?: string, tab?: string, replace = false): void
 ```
 
 ## File: web/embed.go
@@ -3873,92 +3674,6 @@ jobs:
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
           exit 0
-```
-
-## File: cmd/tulpar/main.go
-```go
-package main
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"log/slog"
-	"net"
-	"net/http"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"runtime"
-	"syscall"
-	"time"
-	"github.com/spf13/cobra"
-	"github.com/tulparos/tulparos/internal/api"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/installer"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/web"
-)
-⋮----
-func main()
-⋮----
-func newVersionCmd() *cobra.Command
-⋮----
-func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
-⋮----
-var adapter osadapter.OSAdapter
-⋮----
-func newServeCmd() *cobra.Command
-⋮----
-func newSafeModeCmd() *cobra.Command
-⋮----
-func newInstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir     string
-		port        int
-		sandbox     bool
-		noService   bool
-		noFirewall  bool
-	)
-⋮----
-func newUninstallCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		yes       bool
-		keepData  bool
-		backupDir string
-		sandbox   bool
-	)
-⋮----
-func newStatusCmd() *cobra.Command
-⋮----
-var rootDir string
-⋮----
-func newUpdateCmd() *cobra.Command
-⋮----
-var (
-		rootDir   string
-		binary    string
-		sha256Hex string
-		healthURL string
-	)
-⋮----
-func newAuthCmd() *cobra.Command
-⋮----
-var dataDir string
-⋮----
-func newFirewallCmd() *cobra.Command
-⋮----
-func newDoctorCmd() *cobra.Command
-⋮----
-var asJSON bool
 ```
 
 ## File: internal/api/handlers_faz2.go
@@ -4543,87 +4258,394 @@ func copyFile(src, dst string, mode os.FileMode) error
 func copyDirIfExists(src, dst string) error
 ```
 
-## File: internal/osadapter/windows.go
+## File: internal/osadapter/adapter.go
 ```go
-//go:build windows
+package osadapter
+⋮----
+import (
+	"context"
+	"net"
+	"runtime"
+	"time"
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/host"
+	"github.com/shirou/gopsutil/v4/mem"
+	gnet "github.com/shirou/gopsutil/v4/net"
+)
+⋮----
+// ServiceSpec describes a managed OS service to register under Windows SCM or Linux systemd.
+type ServiceSpec struct {
+	Name        string
+	DisplayName string
+	Description string
+	ExecPath    string
+	Args        []string
+	WorkDir     string
+	Category    string
+	Port        int
+}
+⋮----
+// ServiceStatus represents the runtime state of a managed TulparOS service.
+type ServiceStatus struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Category    string `json:"category"` // core | web | dns | mail | database | sftp
+	Status      string `json:"status"`   // running | stopped | degraded | not_installed
+	Port        int    `json:"port,omitempty"`
+	Managed     bool   `json:"managed"`
+	Simulated   bool   `json:"simulated"`
+}
+⋮----
+Category    string `json:"category"` // core | web | dns | mail | database | sftp
+Status      string `json:"status"`   // running | stopped | degraded | not_installed
+⋮----
+// FirewallRule represents a managed port/IP rule.
+type FirewallRule struct {
+	Name     string `json:"name"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"` // tcp | udp
+	Action   string `json:"action"`   // allow | deny
+	Enabled  bool   `json:"enabled"`
+}
+⋮----
+Protocol string `json:"protocol"` // tcp | udp
+Action   string `json:"action"`   // allow | deny
+⋮----
+// SystemMetrics holds read-only host and TulparOS runtime telemetry.
+type SystemMetrics struct {
+	Hostname       string  `json:"hostname"`
+	LocalIP        string  `json:"local_ip"`
+	OS             string  `json:"os"`
+	Platform       string  `json:"platform"`
+	Arch           string  `json:"arch"`
+	UptimeSeconds  uint64  `json:"uptime_seconds"`
+	CPUPercent     float64 `json:"cpu_percent"`
+	CPUCores       int     `json:"cpu_cores"`
+	MemUsedBytes   uint64  `json:"mem_used_bytes"`
+	MemTotalBytes  uint64  `json:"mem_total_bytes"`
+	MemPercent     float64 `json:"mem_percent"`
+	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
+	DiskTotalBytes uint64  `json:"disk_total_bytes"`
+	DiskPercent    float64 `json:"disk_percent"`
+	NetBytesRecv   uint64  `json:"net_bytes_recv"`
+	NetBytesSent   uint64  `json:"net_bytes_sent"`
+	PanelRAMMB     float64 `json:"panel_ram_mb"`
+	Goroutines     int     `json:"goroutines"`
+}
+⋮----
+// DoctorPortCheck reports port availability and conflict hints (e.g., HTTP.sys / systemd-resolved).
+type DoctorPortCheck struct {
+	Port      int    `json:"port"`
+	Role      string `json:"role"`
+	Available bool   `json:"available"`
+	Hint      string `json:"hint,omitempty"`
+}
+⋮----
+// ResourceLimitSpec defines per-tenant CPU/RAM/IO/Process isolation ceilings (plan.md §10).
+type ResourceLimitSpec struct {
+	Tenant      string `json:"tenant"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	RAMLimitMB  int    `json:"ram_limit_mb"`
+	IOWeight    int    `json:"io_weight"`
+	MaxProcs    int    `json:"max_procs"`
+}
+⋮----
+// OSAdapter abstracts all operating-system specific operations (plan.md §10).
+type OSAdapter interface {
+	Mode() string // sandbox | windows | linux
+	DefaultRootDir() string
+	IsElevated() bool
+	// ServiceManager
+	InstallService(ctx context.Context, spec ServiceSpec) error
+	UninstallService(ctx context.Context, name string) error
+	ListServices(ctx context.Context) ([]ServiceStatus, error)
+	StartService(ctx context.Context, name string) error
+	StopService(ctx context.Context, name string) error
+	RestartService(ctx context.Context, name string) error
+	// FirewallManager
+	AddFirewallRule(ctx context.Context, rule FirewallRule) error
+	RemoveFirewallRule(ctx context.Context, name string) error
+	ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
+	UnbanIP(ctx context.Context, ip string) error
+	// UserIsolator
+	EnsureUser(ctx context.Context, username string) error
+	RemoveUser(ctx context.Context, username string) error
+	// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
+	ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (engine string, err error)
+	// Diagnostics & Metrics
+	CollectMetrics(ctx context.Context) (SystemMetrics, error)
+	DiagnosePortConflict(ctx context.Context, port int) string
+}
+⋮----
+Mode() string // sandbox | windows | linux
+⋮----
+// ServiceManager
+⋮----
+// FirewallManager
+⋮----
+// UserIsolator
+⋮----
+// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
+⋮----
+// Diagnostics & Metrics
+⋮----
+// CollectHostMetrics gathers read-only host metrics safely via gopsutil (works on Windows & Linux).
+func CollectHostMetrics(ctx context.Context, diskPath string) (SystemMetrics, error)
+⋮----
+var ms runtime.MemStats
+⋮----
+func detectLocalIP() string
+```
+
+## File: internal/osadapter/linux.go
+```go
+//go:build linux
 ⋮----
 package osadapter
 ⋮----
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
-	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
 )
 ⋮----
-// NativeAdapter implements OSAdapter for Windows using Windows SCM and Defender Firewall.
+// NativeAdapter implements OSAdapter for Ubuntu/Debian Linux using systemd and ufw.
 type NativeAdapter struct{}
 ⋮----
-// NewNative returns the platform-native OSAdapter for Windows.
+// NewNative returns the platform-native OSAdapter for Linux.
 func NewNative() OSAdapter
 ⋮----
-func (w *NativeAdapter) Mode() string
-func (w *NativeAdapter) DefaultRootDir() string
+func (l *NativeAdapter) Mode() string
+func (l *NativeAdapter) DefaultRootDir() string
+func (l *NativeAdapter) IsElevated() bool
 ⋮----
-// IsElevated reports whether the current process has Windows Administrator privileges.
-func (w *NativeAdapter) IsElevated() bool
+func (l *NativeAdapter) unitPath(name string) string
 ⋮----
-var sid *windows.SID
+func (l *NativeAdapter) InstallService(ctx context.Context, spec ServiceSpec) error
 ⋮----
-func (w *NativeAdapter) InstallService(_ context.Context, spec ServiceSpec) error
+func (l *NativeAdapter) UninstallService(ctx context.Context, name string) error
 ⋮----
-// If service already exists, remove it first for idempotent reinstall.
+func (l *NativeAdapter) ListServices(ctx context.Context) ([]ServiceStatus, error)
 ⋮----
-func (w *NativeAdapter) UninstallService(_ context.Context, name string) error
+func (l *NativeAdapter) StartService(ctx context.Context, name string) error
 ⋮----
-return nil // Already absent (idempotent zero-trace cleanup)
+func (l *NativeAdapter) StopService(ctx context.Context, name string) error
 ⋮----
-// Wait briefly for Windows SCM to finalize removal from DELETE_PENDING state.
+func (l *NativeAdapter) RestartService(ctx context.Context, name string) error
 ⋮----
-func (w *NativeAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
+func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
 ⋮----
-var out []ServiceStatus
+return nil // ufw not installed on host; skip gracefully
 ⋮----
-func (w *NativeAdapter) StartService(_ context.Context, name string) error
+func (l *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
 ⋮----
-func (w *NativeAdapter) StopService(_ context.Context, name string) error
+// Find rule numbers tagged with comment=<name> in reverse order.
 ⋮----
-func (w *NativeAdapter) RestartService(ctx context.Context, name string) error
+var nums []string
 ⋮----
-func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
-⋮----
-// Remove existing rule with same name to keep idempotent.
-⋮----
-func (w *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
-⋮----
-_ = cmd.Run() // Idempotent: ignore if already absent
-⋮----
-func (w *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
+func (l *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
 ⋮----
 var rules []FirewallRule
 ⋮----
-func (w *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
+func (l *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
 ⋮----
-func (w *NativeAdapter) EnsureUser(ctx context.Context, username string) error
+func (l *NativeAdapter) EnsureUser(ctx context.Context, username string) error
 ⋮----
-// Checks if local user already exists; Windows Home/Pro safe approach via net user.
+func (l *NativeAdapter) RemoveUser(ctx context.Context, username string) error
 ⋮----
-func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error
+// ApplyResourceLimit configures Linux cgroups v2 systemd slice ceilings (plan.md §10).
+func (l *NativeAdapter) ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (string, error)
 ⋮----
-// ApplyResourceLimit enforces CPU & Memory caps via Windows Job Objects (plan.md §10).
-func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimitSpec) (string, error)
+func (l *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
 ⋮----
-func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
-⋮----
-// DiagnosePortConflict detects Windows HTTP.sys (PID 4) or active process conflicts (plan.md §11.5 #4).
-func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
+// DiagnosePortConflict detects Ubuntu systemd-resolved Port 53 conflicts (plan.md §11.5 #4).
+func (l *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
 ⋮----
 func inferCategory(serviceName string) string
+```
+
+## File: internal/osadapter/sandbox.go
+```go
+package osadapter
+⋮----
+import (
+	"context"
+	"fmt"
+	"sync"
+)
+⋮----
+// SandboxAdapter simulates OS services, firewall rules, and users strictly in memory
+// so developers can build & test TulparOS without touching host services or ports.
+type SandboxAdapter struct {
+	mu       sync.RWMutex
+	services map[string]*ServiceStatus
+	order    []string
+	rules    map[string]FirewallRule
+	users    map[string]bool
+	banned   map[string]bool
+}
+⋮----
+// NewSandbox creates a pre-populated in-memory SandboxAdapter.
+func NewSandbox() *SandboxAdapter
+⋮----
+func (s *SandboxAdapter) Mode() string
+func (s *SandboxAdapter) DefaultRootDir() string
+func (s *SandboxAdapter) IsElevated() bool
+⋮----
+func (s *SandboxAdapter) InstallService(_ context.Context, spec ServiceSpec) error
+⋮----
+func (s *SandboxAdapter) UninstallService(_ context.Context, name string) error
+⋮----
+func (s *SandboxAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
+⋮----
+func (s *SandboxAdapter) StartService(_ context.Context, name string) error
+⋮----
+func (s *SandboxAdapter) StopService(_ context.Context, name string) error
+⋮----
+func (s *SandboxAdapter) RestartService(_ context.Context, name string) error
+⋮----
+func (s *SandboxAdapter) AddFirewallRule(_ context.Context, rule FirewallRule) error
+⋮----
+func (s *SandboxAdapter) RemoveFirewallRule(_ context.Context, name string) error
+⋮----
+func (s *SandboxAdapter) ListFirewallRules(_ context.Context) ([]FirewallRule, error)
+⋮----
+func (s *SandboxAdapter) UnbanIP(_ context.Context, ip string) error
+⋮----
+func (s *SandboxAdapter) EnsureUser(_ context.Context, username string) error
+⋮----
+func (s *SandboxAdapter) RemoveUser(_ context.Context, username string) error
+⋮----
+func (s *SandboxAdapter) ApplyResourceLimit(_ context.Context, _ ResourceLimitSpec) (string, error)
+⋮----
+func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
+⋮----
+func (s *SandboxAdapter) DiagnosePortConflict(_ context.Context, _ int) string
+```
+
+## File: internal/plugin/manager.go
+```go
+package plugin
+⋮----
+import (
+	"archive/zip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+)
+⋮----
+// PluginRecord represents an installed plugin stored in SQLite.
+type PluginRecord struct {
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	Version            string         `json:"version"`
+	Author             string         `json:"author"`
+	Runtime            string         `json:"runtime"`
+	Status             string         `json:"status"`
+	Manifest           Manifest       `json:"manifest"`
+	GrantedPermissions []string       `json:"granted_permissions"`
+	Config             map[string]any `json:"config"`
+	LastError          string         `json:"last_error,omitempty"`
+	Logs               []string       `json:"logs,omitempty"`
+	InstalledAt        string         `json:"installed_at"`
+}
+⋮----
+// MarketplaceItem describes an official or community plugin installable in 1 click.
+type MarketplaceItem struct {
+	Manifest    Manifest `json:"manifest"`
+	Official    bool     `json:"official"`
+	Category    string   `json:"category"`
+	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+	Installed   bool     `json:"installed"`
+}
+⋮----
+ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+⋮----
+// ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
+type ActiveSlotItem struct {
+	PluginID    string         `json:"plugin_id"`
+	PluginName  string         `json:"plugin_name"`
+	Slot        string         `json:"slot"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Description string         `json:"description,omitempty"`
+	Badge       string         `json:"badge,omitempty"`
+	Config      map[string]any `json:"config"`
+}
+⋮----
+// Manager handles plugin lifecycle, permissions, marketplace, zip install, and runtime isolation.
+type Manager struct {
+	store      *db.Store
+	bus        *hooks.Bus
+	pluginsDir string
+	logger     *slog.Logger
+	safeMode   bool
+	mu       sync.RWMutex
+	runtimes map[string]*SandboxJSRuntime
+}
+⋮----
+// NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
+func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager
+⋮----
+func (m *Manager) bootActivePlugins(ctx context.Context)
+⋮----
+// Marketplace returns the curated open-source official & starter plugin catalog.
+func (m *Manager) Marketplace(ctx context.Context) []MarketplaceItem
+⋮----
+// InstallFromMarketplace installs a curated starter plugin after user permission approval.
+func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID string, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+var found *MarketplaceItem
+⋮----
+// InstallFromZip extracts a .zip plugin archive safely (Zip-Slip protected) and registers it.
+func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+// Locate plugin.json first to validate manifest before extracting.
+var manifestRaw []byte
+⋮----
+func (m *Manager) registerInstalled(ctx context.Context, manifest *Manifest, approvedPermissions []string) (*PluginRecord, error)
+⋮----
+// Activate starts a plugin runtime and registers its hooks, filters, and UI slots.
+func (m *Manager) Activate(ctx context.Context, id string) error
+⋮----
+// Deactivate unregisters all hooks/filters and stops the plugin cleanly.
+func (m *Manager) Deactivate(ctx context.Context, id string) error
+⋮----
+// Uninstall removes the plugin completely (hooks, DB record, and disk folder — Zero-Trace).
+func (m *Manager) Uninstall(ctx context.Context, id string) error
+⋮----
+// UpdateConfig persists new declarative settings and hot-updates running JS VM config.
+func (m *Manager) UpdateConfig(ctx context.Context, id string, cfg map[string]any) error
+⋮----
+// List returns all installed plugins with runtime logs.
+func (m *Manager) List(ctx context.Context) ([]PluginRecord, error)
+⋮----
+var r PluginRecord
+var mJSON, pJSON, cJSON string
+⋮----
+// Get returns a single installed plugin record.
+func (m *Manager) Get(ctx context.Context, id string) (*PluginRecord, error)
+⋮----
+// ActiveUISlots returns all UI slot declarations from currently active plugins.
+func (m *Manager) ActiveUISlots(ctx context.Context) []ActiveSlotItem
+⋮----
+func (m *Manager) setError(ctx context.Context, id, msg string)
+⋮----
+func officialStarterCatalog() []MarketplaceItem
 ```
 
 ## File: web/src/components/AuthViews.tsx
@@ -4718,7 +4740,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
 ⋮----
 export interface ModalProps {
   open: boolean;
@@ -4763,15 +4785,224 @@ searchRef.current?.focus();
 onMouseEnter={() => setActiveIdx(idx)}
 ⋮----
 onClick={() =>
+⋮----
+```
+
+## File: web/src/router.ts
+```typescript
+export type AppPageId =
+  | 'overview'
+  | 'domains'
+  | 'runtimes'
+  | 'accounts'
+  | 'packages'
+  | 'automation'
+  | 'plugins'
+  | 'dns'
+  | 'mail'
+  | 'databases'
+  | 'backups'
+  | 'firewall'
+  | 'tunnels'
+  | 'wordpress'
+  | 'security'
+  | 'nodes';
+⋮----
+export interface ParsedRoute {
+  page: AppPageId;
+  sub?: string; // e.g. domain name on /domains/:name
+  tab?: string; // e.g. ?tab=files
+}
+⋮----
+sub?: string; // e.g. domain name on /domains/:name
+tab?: string; // e.g. ?tab=files
+⋮----
+export function parseRoute(
+  pathname: string = window.location.pathname,
+  search: string = window.location.search,
+): ParsedRoute
+⋮----
+export function buildPath(page: AppPageId, sub?: string, tab?: string): string
+⋮----
+export function pushRoute(page: AppPageId, sub?: string, tab?: string, replace = false): void
+```
+
+## File: cmd/tulpar/main.go
+```go
+package main
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/api"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/installer"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/web"
+)
+⋮----
+func main()
+⋮----
+func newVersionCmd() *cobra.Command
+⋮----
+func runServer(ctx context.Context, cfg config.Config, safeMode bool) error
+⋮----
+var adapter osadapter.OSAdapter
+⋮----
+func newServeCmd() *cobra.Command
+⋮----
+func newSafeModeCmd() *cobra.Command
+⋮----
+func newInstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir     string
+		port        int
+		sandbox     bool
+		noService   bool
+		noFirewall  bool
+	)
+⋮----
+func newUninstallCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		yes       bool
+		keepData  bool
+		backupDir string
+		sandbox   bool
+	)
+⋮----
+func newStatusCmd() *cobra.Command
+⋮----
+var rootDir string
+⋮----
+func newUpdateCmd() *cobra.Command
+⋮----
+var (
+		rootDir   string
+		binary    string
+		sha256Hex string
+		healthURL string
+	)
+⋮----
+func newAuthCmd() *cobra.Command
+⋮----
+var dataDir string
+⋮----
+func newFirewallCmd() *cobra.Command
+⋮----
+func newDoctorCmd() *cobra.Command
+⋮----
+var asJSON bool
+```
+
+## File: internal/osadapter/windows.go
+```go
+//go:build windows
+⋮----
+package osadapter
+⋮----
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+⋮----
+// NativeAdapter implements OSAdapter for Windows using Windows SCM and Defender Firewall.
+type NativeAdapter struct{}
+⋮----
+// NewNative returns the platform-native OSAdapter for Windows.
+func NewNative() OSAdapter
+⋮----
+func (w *NativeAdapter) Mode() string
+func (w *NativeAdapter) DefaultRootDir() string
+⋮----
+// IsElevated reports whether the current process has Windows Administrator privileges.
+func (w *NativeAdapter) IsElevated() bool
+⋮----
+var sid *windows.SID
+⋮----
+func (w *NativeAdapter) InstallService(_ context.Context, spec ServiceSpec) error
+⋮----
+// If service already exists, remove it first for idempotent reinstall.
+⋮----
+func (w *NativeAdapter) UninstallService(_ context.Context, name string) error
+⋮----
+return nil // Already absent (idempotent zero-trace cleanup)
+⋮----
+// Wait briefly for Windows SCM to finalize removal from DELETE_PENDING state.
+⋮----
+func (w *NativeAdapter) ListServices(_ context.Context) ([]ServiceStatus, error)
+⋮----
+var out []ServiceStatus
+⋮----
+func (w *NativeAdapter) StartService(_ context.Context, name string) error
+⋮----
+func (w *NativeAdapter) StopService(_ context.Context, name string) error
+⋮----
+func (w *NativeAdapter) RestartService(ctx context.Context, name string) error
+⋮----
+func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error
+⋮----
+// Remove existing rule with same name to keep idempotent.
+⋮----
+func (w *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error
+⋮----
+_ = cmd.Run() // Idempotent: ignore if already absent
+⋮----
+func (w *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
+⋮----
+var rules []FirewallRule
+⋮----
+func (w *NativeAdapter) UnbanIP(ctx context.Context, ip string) error
+⋮----
+func (w *NativeAdapter) EnsureUser(ctx context.Context, username string) error
+⋮----
+// Checks if local user already exists; Windows Home/Pro safe approach via net user.
+⋮----
+func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error
+⋮----
+// ApplyResourceLimit enforces CPU & Memory caps via Windows Job Objects (plan.md §10).
+func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimitSpec) (string, error)
+⋮----
+func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
+⋮----
+// DiagnosePortConflict detects Windows HTTP.sys (PID 4) or active process conflicts (plan.md §11.5 #4).
+func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
+⋮----
+func inferCategory(serviceName string) string
 ```
 
 ## File: web/src/components/AccountsView.tsx
 ```typescript
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
+import { Eye, LogIn, PauseCircle, Pencil, PlayCircle, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
 ⋮----
 interface AccountsViewProps {
   currentUser: User;
@@ -4788,6 +5019,12 @@ const handleCreate = async (e: React.FormEvent) =>
 ⋮----
 const toggleSuspend = async (u: User) =>
 ⋮----
+const openEditUser = (u: User) =>
+⋮----
+const handleUpdateUser = async (e: React.FormEvent) =>
+⋮----
+const handleDeleteUser = async () =>
+⋮----
 setPackageId(packages[0]?.id || '');
 setCreateOpen(true);
 ⋮----
@@ -4798,6 +5035,12 @@ setCreateOpen(true);
 <FieldLabel label=
 ⋮----
 <PasswordInput minLength=
+⋮----
+{/* Edit Account Modal */}
+⋮----
+open=
+⋮----
+onCancel=
 ⋮----
 {/* User Detail Slide-Over Drawer */}
 ```
@@ -5145,9 +5388,9 @@ export interface RuntimeVersion {
 ```typescript
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import { Copy, ExternalLink, KeyRound, Pencil, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
-import { FieldLabel, InfoTip } from './UI';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 ⋮----
 interface AutomationViewProps {
   currentUser: User;
@@ -5167,6 +5410,8 @@ const createWebhook = async (e: React.FormEvent) =>
 ⋮----
 const deleteWebhook = async (id: string) =>
 ⋮----
+const saveWebhookEdit = async (e: React.FormEvent) =>
+⋮----
 const start2FA = async () =>
 ⋮----
 const confirm2FA = async (e: React.FormEvent) =>
@@ -5180,6 +5425,10 @@ const saveTemplate = async (e: React.FormEvent) =>
 const copySecret = (val: string) =>
 ⋮----
 <button type="button" className="btn" onClick=
+⋮----
+<button type="button" className="btn btn-icon btn-danger-ghost" onClick=
+⋮----
+open=
 ```
 
 ## File: web/src/components/DomainsView.tsx
@@ -5206,7 +5455,7 @@ import {
 } from 'lucide-react';
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
-import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 ⋮----
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
@@ -5243,6 +5492,8 @@ const patchDomain = async (patch: Partial<DomainItem>) =>
 ⋮----
 const deleteDomain = async (d: DomainItem) =>
 ⋮----
+const deleteSSHKey = async (id: string) =>
+⋮----
 const openEditor = async (entry: FileEntry) =>
 ⋮----
 const saveEditor = async () =>
@@ -5272,11 +5523,16 @@ onChange=
 ⋮----
 onClick=
 ⋮----
+<button type="button" className="btn btn-icon btn-danger-ghost" onClick=
+⋮----
 {/* Code Editor Modal */}
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
 onKeyDown={(e) =>
+⋮----
+message={confirmDelDom ? t('common.confirmDeleteMsg', { name: confirmDelDom.name }) : ''}
+          onCancel=
 ⋮----
 // --- DOMAINS LIST VIEW ---
 ⋮----
@@ -5287,6 +5543,10 @@ title=
 ⋮----
 setCreateOpen(false);
 onOpenRuntimes();
+⋮----
+open=
+⋮----
+onCancel=
 ```
 
 ## File: web/src/components/HostingModulesView.tsx
@@ -5301,6 +5561,7 @@ import {
   Database,
   Mail,
   Network,
+  Pencil,
   Play,
   Plus,
   Shield,
@@ -5415,12 +5676,27 @@ options=
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
+<button type="button" className="btn btn-icon btn-danger-ghost" onClick=
+⋮----
+e.preventDefault();
+const res = await fetch(`/api/v1/dns/${editDns.id}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(editDns),
+                });
+if (res.ok)
+⋮----
+onToast(t('common.updatedOk'));
+void loadModuleData();
+⋮----
 open=
 ⋮----
 ⋮----
 // --- MAIL VIEW ---
 ⋮----
 const createMb = async (e: React.FormEvent) =>
+⋮----
+<PasswordInput minLength=
 ⋮----
 // --- DATABASES VIEW ---
 ⋮----
@@ -5442,9 +5718,9 @@ onClick={() =>
 ```typescript
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Package, Plus } from 'lucide-react';
+import { Package, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal, Select } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, Select } from './UI';
 ⋮----
 interface PackagesViewProps {
   currentUser: User;
@@ -5453,13 +5729,25 @@ interface PackagesViewProps {
   onToast: (msg: string) => void;
 }
 ⋮----
-const handleCreate = async (e: React.FormEvent) =>
+const openCreate = () =>
 ⋮----
-{/* Unified Modal for Creating Package */}
+const openEdit = (p: HostingPackage) =>
+⋮----
+const handleSubmit = async (e: React.FormEvent) =>
+⋮----
+const handleDelete = async () =>
+⋮----
+const canManage = (p: HostingPackage) =>
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
+{/* Unified Modal for Creating & Editing Package */}
+⋮----
 <FieldLabel label=
+⋮----
+open=
+⋮----
+onCancel=
 ```
 
 ## File: internal/api/server.go
@@ -6149,6 +6437,12 @@ textarea.input {
 .t-select-opt-right {
 ⋮----
 .t-select-empty {
+⋮----
+.btn-danger {
+⋮----
+.btn-danger:hover:not(:disabled) {
+⋮----
+.btn-danger-ghost:hover:not(:disabled) {
 ```
 
 ## File: web/src/locales/en.json
@@ -6292,6 +6586,8 @@ textarea.input {
   "common": {
     "cancel": "Cancel",
     "save": "Save",
+    "edit": "Edit",
+    "delete": "Delete",
     "close": "Close",
     "default": "Default",
     "installed": "Installed",
@@ -6299,7 +6595,11 @@ textarea.input {
     "updateAvailable": "Update Available",
     "selectPlaceholder": "Select...",
     "searchOptions": "Search options...",
-    "noOptions": "No matching options found."
+    "noOptions": "No matching options found.",
+    "confirmDeleteTitle": "Confirm Deletion",
+    "confirmDeleteMsg": "Are you sure you want to permanently delete '{{name}}'?",
+    "updatedOk": "Changes saved successfully.",
+    "deletedOk": "Item deleted successfully."
   },
   "runtimes": {
     "title": "PHP & Runtime Version Manager",
@@ -6713,6 +7013,8 @@ textarea.input {
   "common": {
     "cancel": "İptal",
     "save": "Kaydet",
+    "edit": "Düzenle",
+    "delete": "Sil",
     "close": "Kapat",
     "default": "Varsayılan",
     "installed": "Yüklü",
@@ -6720,7 +7022,11 @@ textarea.input {
     "updateAvailable": "Güncelleme Var",
     "selectPlaceholder": "Seçiniz...",
     "searchOptions": "Seçeneklerde ara...",
-    "noOptions": "Eşleşen seçenek bulunamadı."
+    "noOptions": "Eşleşen seçenek bulunamadı.",
+    "confirmDeleteTitle": "Silme Onayı",
+    "confirmDeleteMsg": "'{{name}}' kaydını kalıcı olarak silmek istediğinize emin misiniz?",
+    "updatedOk": "Değişiklikler kaydedildi.",
+    "deletedOk": "Kayıt başarıyla silindi."
   },
   "runtimes": {
     "title": "PHP & Runtime Sürüm Yöneticisi",

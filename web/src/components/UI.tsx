@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
 
 export interface ModalProps {
   open: boolean;
@@ -473,5 +473,46 @@ export function PasswordInput({
         {visible ? <EyeOff size={14} /> : <Eye size={14} />}
       </button>
     </div>
+  );
+}
+
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  confirmLabel,
+  busy = false,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title || t('common.confirmDeleteTitle')}
+      icon={<AlertTriangle size={16} color="var(--status-danger)" />}
+      size="sm"
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+            {t('common.cancel')}
+          </button>
+          <button type="button" className="btn btn-danger" onClick={onConfirm} disabled={busy}>
+            {confirmLabel || t('common.delete')}
+          </button>
+        </>
+      }
+    >
+      <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>{message}</p>
+    </Modal>
   );
 }

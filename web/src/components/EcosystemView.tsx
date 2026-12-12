@@ -9,6 +9,7 @@ import {
   Copy,
   GitBranch,
   Layers,
+  Pencil,
   Play,
   Plus,
   Power,
@@ -157,6 +158,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [tunHost, setTunHost] = useState('');
   const [tunTarget, setTunTarget] = useState('http://127.0.0.1:80');
   const [tunToken, setTunToken] = useState('');
+  const [editTun, setEditTun] = useState<(TunnelItem & { token: string }) | null>(null);
 
   const [gitDeploys, setGitDeploys] = useState<GitDeployItem[]>([]);
   const [gitModal, setGitModal] = useState(false);
@@ -164,6 +166,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [gitRepo, setGitRepo] = useState('');
   const [gitBranch, setGitBranch] = useState('main');
   const [gitBuild, setGitBuild] = useState('');
+  const [editGit, setEditGit] = useState<GitDeployItem | null>(null);
   const [gitSecretBanner, setGitSecretBanner] = useState<string | null>(null);
   const [logModal, setLogModal] = useState<{ title: string; text: string } | null>(null);
 
@@ -189,6 +192,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [alName, setAlName] = useState('');
   const [alTarget, setAlTarget] = useState('');
   const [alSecret, setAlSecret] = useState('');
+  const [editAlert, setEditAlert] = useState<(AlertChannel & { secret: string }) | null>(null);
 
   // 4. Multi-Server Nodes & Resource Limits
   const [nodeTab, setNodeTab] = useState<'nodes' | 'limits'>(() => (routeTab === 'limits' ? 'limits' : 'nodes'));
@@ -199,6 +203,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [nodeHost, setNodeHost] = useState('');
   const [nodePort, setNodePort] = useState(8443);
   const [nodeOS, setNodeOS] = useState<'linux' | 'windows'>('linux');
+  const [editNode, setEditNode] = useState<RemoteNode | null>(null);
   const [agentCmdBanner, setAgentCmdBanner] = useState<string | null>(null);
 
   const [limitEditing, setLimitEditing] = useState<ResourceLimitRec | null>(null);
@@ -393,6 +398,14 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           <button
                             type="button"
                             className="btn"
+                            title={t('common.edit')}
+                            onClick={() => setEditTun({ ...item, token: '' })}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
                             onClick={async () => {
                               await api(`/api/v1/tunnels/${item.id}/toggle`, { method: 'POST' });
                               void loadData();
@@ -402,9 +415,10 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           </button>
                           <button
                             type="button"
-                            className="btn btn-icon"
+                            className="btn btn-icon btn-danger-ghost"
                             onClick={async () => {
                               await api(`/api/v1/tunnels/${item.id}`, { method: 'DELETE' });
+                              onToast(t('common.deletedOk'));
                               void loadData();
                             }}
                           >
@@ -479,9 +493,18 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           )}
                           <button
                             type="button"
-                            className="btn btn-icon"
+                            className="btn"
+                            title={t('common.edit')}
+                            onClick={() => setEditGit({ ...g })}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
                             onClick={async () => {
                               await api(`/api/v1/git-deploys/${g.id}`, { method: 'DELETE' });
+                              onToast(t('common.deletedOk'));
                               void loadData();
                             }}
                           >
@@ -592,6 +615,97 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
               </label>
             </div>
           </form>
+        </Modal>
+
+        <Modal
+          open={Boolean(editTun)}
+          onClose={() => setEditTun(null)}
+          title={editTun ? `${t('common.edit')}: ${editTun.name}` : ''}
+          icon={<Cloud size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditTun(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-tun-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editTun && (
+            <form
+              id="edit-tun-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await api(`/api/v1/tunnels/${editTun.id}`, { method: 'PATCH', body: JSON.stringify(editTun) });
+                setEditTun(null);
+                onToast(t('common.updatedOk'));
+                void loadData();
+              }}
+            >
+              <label className="field">
+                <FieldLabel label="Tunnel Name" />
+                <input className="input" value={editTun.name} onChange={(e) => setEditTun({ ...editTun, name: e.target.value })} required />
+              </label>
+              <div className="form-grid-2">
+                <label className="field">
+                  <FieldLabel label="Public Hostname" />
+                  <input className="input mono" value={editTun.public_hostname} onChange={(e) => setEditTun({ ...editTun, public_hostname: e.target.value })} required />
+                </label>
+                <label className="field">
+                  <FieldLabel label="Local Target" />
+                  <input className="input mono" value={editTun.local_target} onChange={(e) => setEditTun({ ...editTun, local_target: e.target.value })} required />
+                </label>
+              </div>
+              <label className="field">
+                <FieldLabel label="New Token (optional)" />
+                <PasswordInput placeholder="Boş bırakırsanız değişmez" value={editTun.token} onChange={(e) => setEditTun({ ...editTun, token: e.target.value })} />
+              </label>
+            </form>
+          )}
+        </Modal>
+
+        <Modal
+          open={Boolean(editGit)}
+          onClose={() => setEditGit(null)}
+          title={editGit ? `${t('common.edit')} Git: ${editGit.domain_name}` : ''}
+          icon={<GitBranch size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditGit(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-git-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editGit && (
+            <form
+              id="edit-git-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await api(`/api/v1/git-deploys/${editGit.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ repo_url: editGit.repo_url, branch: editGit.branch, build_cmd: editGit.build_cmd }),
+                });
+                setEditGit(null);
+                onToast(t('common.updatedOk'));
+                void loadData();
+              }}
+            >
+              <label className="field">
+                <FieldLabel label="Repository URL" />
+                <input className="input mono" value={editGit.repo_url} onChange={(e) => setEditGit({ ...editGit, repo_url: e.target.value })} required />
+              </label>
+              <div className="form-grid-2">
+                <label className="field">
+                  <FieldLabel label="Branch" />
+                  <input className="input mono" value={editGit.branch} onChange={(e) => setEditGit({ ...editGit, branch: e.target.value })} required />
+                </label>
+                <label className="field">
+                  <FieldLabel label="Build Command" />
+                  <input className="input mono" value={editGit.build_cmd} onChange={(e) => setEditGit({ ...editGit, build_cmd: e.target.value })} />
+                </label>
+              </div>
+            </form>
+          )}
         </Modal>
 
         <Modal open={Boolean(logModal)} onClose={() => setLogModal(null)} title={logModal?.title || ''} size="lg">
@@ -827,9 +941,23 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                         <td className="mono tabular">{m.files_count} files · {m.dbs_count} DB · {m.dns_count} DNS</td>
                         <td><span className="badge badge-ok">{m.status}</span></td>
                         <td style={{ textAlign: 'right' }}>
-                          <button type="button" className="btn" onClick={() => setLogModal({ title: m.archive_name, text: m.log_text })}>
-                            Log
-                          </button>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button type="button" className="btn" onClick={() => setLogModal({ title: m.archive_name, text: m.log_text })}>
+                              Log
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              title={t('common.delete')}
+                              onClick={async () => {
+                                await api(`/api/v1/migrations/${m.id}`, { method: 'DELETE' });
+                                onToast(t('common.deletedOk'));
+                                void loadData();
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1027,9 +1155,18 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                         </button>
                         <button
                           type="button"
-                          className="btn btn-icon"
+                          className="btn"
+                          title={t('common.edit')}
+                          onClick={() => setEditAlert({ ...a, secret: '' })}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon btn-danger-ghost"
                           onClick={async () => {
                             await api(`/api/v1/alerts/channels/${a.id}`, { method: 'DELETE' });
+                            onToast(t('common.deletedOk'));
                             void loadData();
                           }}
                         >
@@ -1086,6 +1223,49 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
               <PasswordInput value={alSecret} onChange={(e) => setAlSecret(e.target.value)} />
             </label>
           </form>
+        </Modal>
+        <Modal
+          open={Boolean(editAlert)}
+          onClose={() => setEditAlert(null)}
+          title={editAlert ? `${t('common.edit')}: ${editAlert.name}` : ''}
+          icon={<Bell size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditAlert(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-alert-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editAlert && (
+            <form
+              id="edit-alert-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await api(`/api/v1/alerts/channels/${editAlert.id}`, { method: 'PATCH', body: JSON.stringify(editAlert) });
+                setEditAlert(null);
+                onToast(t('common.updatedOk'));
+                void loadData();
+              }}
+            >
+              <label className="field">
+                <FieldLabel label="Channel Name" />
+                <input className="input" value={editAlert.name} onChange={(e) => setEditAlert({ ...editAlert, name: e.target.value })} required />
+              </label>
+              <label className="field">
+                <FieldLabel label="Target (Chat ID / Webhook URL / Email)" />
+                <input className="input mono" value={editAlert.target} onChange={(e) => setEditAlert({ ...editAlert, target: e.target.value })} required />
+              </label>
+              <label className="field">
+                <FieldLabel label="New Secret / Token (optional)" />
+                <PasswordInput placeholder="Boş bırakırsanız değişmez" value={editAlert.secret} onChange={(e) => setEditAlert({ ...editAlert, secret: e.target.value })} />
+              </label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <FieldLabel label="Enabled" />
+                <ToggleSwitch checked={editAlert.enabled} onChange={(v) => setEditAlert({ ...editAlert, enabled: v })} />
+              </div>
+            </form>
+          )}
         </Modal>
       </div>
     );
@@ -1210,16 +1390,27 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           <RefreshCw size={12} /> Ping
                         </button>
                         {!n.is_local && isAdmin && (
-                          <button
-                            type="button"
-                            className="btn btn-icon"
-                            onClick={async () => {
-                              await api(`/api/v1/nodes/${n.id}`, { method: 'DELETE' });
-                              void loadData();
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="btn"
+                              title={t('common.edit')}
+                              onClick={() => setEditNode({ ...n })}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={async () => {
+                                await api(`/api/v1/nodes/${n.id}`, { method: 'DELETE' });
+                                onToast(t('common.deletedOk'));
+                                void loadData();
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -1308,6 +1499,51 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
             </label>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(editNode)}
+        onClose={() => setEditNode(null)}
+        title={editNode ? `${t('common.edit')}: ${editNode.name}` : ''}
+        icon={<Server size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setEditNode(null)}>{t('common.cancel')}</button>
+            <button type="submit" form="edit-node-form" className="btn btn-primary">{t('common.save')}</button>
+          </>
+        }
+      >
+        {editNode && (
+          <form
+            id="edit-node-form"
+            className="form-stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await api(`/api/v1/nodes/${editNode.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ name: editNode.name, host: editNode.host, port: editNode.port }),
+              });
+              setEditNode(null);
+              onToast(t('common.updatedOk'));
+              void loadData();
+            }}
+          >
+            <label className="field">
+              <FieldLabel label="Node Name" />
+              <input className="input mono" value={editNode.name} onChange={(e) => setEditNode({ ...editNode, name: e.target.value })} required />
+            </label>
+            <div className="form-grid-2">
+              <label className="field">
+                <FieldLabel label="Host / IP" />
+                <input className="input mono" value={editNode.host} onChange={(e) => setEditNode({ ...editNode, host: e.target.value })} required />
+              </label>
+              <label className="field">
+                <FieldLabel label="Agent Port" />
+                <input className="input mono" type="number" value={editNode.port} onChange={(e) => setEditNode({ ...editNode, port: Number(e.target.value) })} />
+              </label>
+            </div>
+          </form>
+        )}
       </Modal>
 
       <Modal

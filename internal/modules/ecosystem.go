@@ -187,10 +187,16 @@ func (h *HostingService) InstallWordPress(ctx context.Context, userID, domainID,
 	_ = os.WriteFile(filepath.Join(docRoot, "index.php"), []byte("<?php\n// WordPress front controller provisioned by TulparOS\n"), 0o640)
 
 	// Provision companion database metadata
+	wpDBEnc := "managed-wp"
+	if h.vault != nil {
+		if enc, err := h.vault.Encrypt("WpPass#" + randHex(8)); err == nil {
+			wpDBEnc = enc
+		}
+	}
 	_, _ = h.store.Writer.ExecContext(ctx, `
-		INSERT OR IGNORE INTO hosted_databases (id, user_id, engine, db_name, db_user, password_hash, remote_access, size_mb)
-		VALUES (?, ?, 'mariadb', ?, ?, 'managed-wp', 0, 1.2)
-	`, newModID("db"), userID, dbName, "wp_"+randHex(3))
+		INSERT OR IGNORE INTO hosted_databases (id, user_id, engine, db_name, db_user, password_enc, remote_access, size_mb)
+		VALUES (?, ?, 'mariadb', ?, ?, ?, 0, 1.2)
+	`, newModID("db"), userID, dbName, "wp_"+randHex(3), wpDBEnc)
 
 	id := newModID("wp")
 	siteURL := "https://" + domName

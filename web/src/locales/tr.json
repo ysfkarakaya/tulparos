@@ -137,6 +137,8 @@
   "common": {
     "cancel": "İptal",
     "save": "Kaydet",
+    "edit": "Düzenle",
+    "delete": "Sil",
     "close": "Kapat",
     "default": "Varsayılan",
     "installed": "Yüklü",
@@ -144,7 +146,11 @@
     "updateAvailable": "Güncelleme Var",
     "selectPlaceholder": "Seçiniz...",
     "searchOptions": "Seçeneklerde ara...",
-    "noOptions": "Eşleşen seçenek bulunamadı."
+    "noOptions": "Eşleşen seçenek bulunamadı.",
+    "confirmDeleteTitle": "Silme Onayı",
+    "confirmDeleteMsg": "'{{name}}' kaydını kalıcı olarak silmek istediğinize emin misiniz?",
+    "updatedOk": "Değişiklikler kaydedildi.",
+    "deletedOk": "Kayıt başarıyla silindi."
   },
   "runtimes": {
     "title": "PHP & Runtime Sürüm Yöneticisi",

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import { Copy, ExternalLink, KeyRound, Pencil, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
-import { FieldLabel, InfoTip } from './UI';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 
 interface AutomationViewProps {
   currentUser: User;
@@ -43,6 +43,7 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
   const [whName, setWhName] = useState('');
   const [whURL, setWhURL] = useState('');
   const [newWhSecret, setNewWhSecret] = useState<string | null>(null);
+  const [editWh, setEditWh] = useState<WebhookItem | null>(null);
 
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [totpURL, setTotpURL] = useState<string | null>(null);
@@ -112,6 +113,22 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
 
   const deleteWebhook = async (id: string) => {
     if ((await fetch(`/api/v1/webhooks/${id}`, { method: 'DELETE' })).ok) {
+      onToast(t('common.deletedOk'));
+      void loadData();
+    }
+  };
+
+  const saveWebhookEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editWh) return;
+    const res = await fetch(`/api/v1/webhooks/${editWh.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: editWh.name, url: editWh.url, enabled: editWh.enabled }),
+    });
+    if (res.ok) {
+      setEditWh(null);
+      onToast(t('common.updatedOk'));
       void loadData();
     }
   };
@@ -302,9 +319,14 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
                     <td className="mono">{w.url}</td>
                     <td className="mono">{w.events.join(', ')}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <button type="button" className="btn" onClick={() => void deleteWebhook(w.id)}>
-                        <Trash2 size={12} />
-                      </button>
+                      <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <button type="button" className="btn" onClick={() => setEditWh({ ...w })} title={t('common.edit')}>
+                          <Pencil size={12} />
+                        </button>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteWebhook(w.id)} title={t('common.delete')}>
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -429,6 +451,36 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
           </button>
         </form>
       )}
+
+      <Modal
+        open={Boolean(editWh)}
+        onClose={() => setEditWh(null)}
+        title={editWh ? `${t('common.edit')}: ${editWh.name}` : ''}
+        icon={<WebhookIcon size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setEditWh(null)}>{t('common.cancel')}</button>
+            <button type="submit" form="edit-wh-form" className="btn btn-primary">{t('common.save')}</button>
+          </>
+        }
+      >
+        {editWh && (
+          <form id="edit-wh-form" className="form-stack" onSubmit={saveWebhookEdit}>
+            <label className="field">
+              <FieldLabel label="Name" />
+              <input className="input" value={editWh.name} onChange={(e) => setEditWh({ ...editWh, name: e.target.value })} required />
+            </label>
+            <label className="field">
+              <FieldLabel label="Endpoint URL" />
+              <input className="input mono" value={editWh.url} onChange={(e) => setEditWh({ ...editWh, url: e.target.value })} required />
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+              <FieldLabel label="Active / Enabled" />
+              <ToggleSwitch checked={editWh.enabled} onChange={(v) => setEditWh({ ...editWh, enabled: v })} />
+            </div>
+          </form>
+        )}
+      </Modal>
     </section>
   );
 }

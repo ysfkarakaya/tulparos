@@ -8,6 +8,7 @@ import {
   Database,
   Mail,
   Network,
+  Pencil,
   Play,
   Plus,
   Shield,
@@ -113,6 +114,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
+  const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
   const [dnsType, setDnsType] = useState('A');
   const [dnsName, setDnsName] = useState('');
@@ -121,6 +123,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   // Mail
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [editMb, setEditMb] = useState<(Mailbox & { password: string }) | null>(null);
   const [mailHealth, setMailHealth] = useState<MailHealth | null>(null);
   const [mbPrefix, setMbPrefix] = useState('');
   const [mbPass, setMbPass] = useState('');
@@ -132,6 +135,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
 
   // Databases
   const [dbs, setDbs] = useState<HostedDB[]>([]);
+  const [editDb, setEditDb] = useState<(HostedDB & { password: string }) | null>(null);
   const [dbEngine, setDbEngine] = useState<'mariadb' | 'postgresql' | 'valkey'>('mariadb');
   const [dbName, setDbName] = useState('');
   const [dbUser, setDbUser] = useState('');
@@ -143,6 +147,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
   const [bkTarget, setBkTarget] = useState<'local' | 's3' | 'r2' | 'sftp'>('local');
   const [bkScope, setBkScope] = useState<'full' | 'snapshot' | 'files' | 'database'>('snapshot');
   const [sftps, setSftps] = useState<SFTPAcc[]>([]);
+  const [editSftp, setEditSftp] = useState<(SFTPAcc & { password: string }) | null>(null);
   const [sftpUser, setSftpUser] = useState('');
   const [sftpPass, setSftpPass] = useState('');
 
@@ -158,6 +163,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
   const [fwPort, setFwPort] = useState(8080);
   const [fwProto, setFwProto] = useState<'tcp' | 'udp'>('tcp');
   const [crons, setCrons] = useState<CronRec[]>([]);
+  const [editCron, setEditCron] = useState<(CronRec & { enabled?: boolean }) | null>(null);
   const [cronName, setCronName] = useState('');
   const [cronSched, setCronSched] = useState('*/15 * * * *');
   const [cronCmd, setCronCmd] = useState('');
@@ -312,15 +318,83 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                   <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>{r.priority ? `${r.priority} ` : ''}{r.value}</td>
                   <td className="mono tabular">{r.ttl}s</td>
                   <td style={{ textAlign: 'right' }}>
-                    <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/dns/${r.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
-                      <Trash2 size={12} />
-                    </button>
+                    <div style={{ display: 'inline-flex', gap: 5 }}>
+                      <button type="button" className="btn" onClick={() => setEditDns({ ...r })} title={t('common.edit')}>
+                        <Pencil size={12} />
+                      </button>
+                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/dns/${r.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+
+        <Modal
+          open={Boolean(editDns)}
+          onClose={() => setEditDns(null)}
+          title={editDns ? `${t('common.edit')} DNS: ${editDns.name}` : ''}
+          icon={<Network size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditDns(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-dns-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editDns && (
+            <form
+              id="edit-dns-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch(`/api/v1/dns/${editDns.id}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(editDns),
+                });
+                if (res.ok) {
+                  setEditDns(null);
+                  onToast(t('common.updatedOk'));
+                  void loadModuleData();
+                }
+              }}
+            >
+              <div className="form-grid-2">
+                <div className="field">
+                  <FieldLabel label="Type" />
+                  <Select
+                    mono
+                    value={editDns.record_type}
+                    onChange={(v) => setEditDns({ ...editDns, record_type: v })}
+                    options={['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS'].map((rt) => ({ value: rt, label: rt }))}
+                  />
+                </div>
+                <label className="field">
+                  <FieldLabel label="Name" />
+                  <input className="input mono" value={editDns.name} onChange={(e) => setEditDns({ ...editDns, name: e.target.value })} required />
+                </label>
+              </div>
+              <label className="field">
+                <FieldLabel label="Value" />
+                <input className="input mono" value={editDns.value} onChange={(e) => setEditDns({ ...editDns, value: e.target.value })} required />
+              </label>
+              <div className="form-grid-2">
+                <label className="field">
+                  <FieldLabel label="TTL (seconds)" />
+                  <input className="input mono" type="number" value={editDns.ttl} onChange={(e) => setEditDns({ ...editDns, ttl: Number(e.target.value) })} />
+                </label>
+                <label className="field">
+                  <FieldLabel label="Priority (MX/SRV)" />
+                  <input className="input mono" type="number" value={editDns.priority} onChange={(e) => setEditDns({ ...editDns, priority: Number(e.target.value) })} />
+                </label>
+              </div>
+            </form>
+          )}
+        </Modal>
 
         <Modal
           open={Boolean(bindModal)}
@@ -444,9 +518,14 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                     <td className="mono tabular">{m.hourly_limit}/h</td>
                     <td className="mono" style={{ color: 'var(--text-muted)' }}>{m.forward_to || '—'}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/mailboxes/${m.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
-                        <Trash2 size={12} />
-                      </button>
+                      <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <button type="button" className="btn" onClick={() => setEditMb({ ...m, password: '' })} title={t('common.edit')}>
+                          <Pencil size={12} />
+                        </button>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/mailboxes/${m.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -454,6 +533,65 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             </table>
           </div>
         </section>
+
+        <Modal
+          open={Boolean(editMb)}
+          onClose={() => setEditMb(null)}
+          title={editMb ? `${t('common.edit')}: ${editMb.address}` : ''}
+          icon={<Mail size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditMb(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-mb-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editMb && (
+            <form
+              id="edit-mb-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch(`/api/v1/mailboxes/${editMb.id}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    quota_mb: editMb.quota_mb,
+                    hourly_limit: editMb.hourly_limit,
+                    forward_to: editMb.forward_to,
+                    password: editMb.password,
+                  }),
+                });
+                if (res.ok) {
+                  setEditMb(null);
+                  onToast(t('common.updatedOk'));
+                  void loadModuleData();
+                } else {
+                  onToast(((await res.json()) as { error?: string }).error || 'Error');
+                }
+              }}
+            >
+              <div className="form-grid-2">
+                <label className="field">
+                  <FieldLabel label="Quota (MB)" />
+                  <input className="input mono" type="number" value={editMb.quota_mb} onChange={(e) => setEditMb({ ...editMb, quota_mb: Number(e.target.value) })} />
+                </label>
+                <label className="field">
+                  <FieldLabel label="Hourly Limit" />
+                  <input className="input mono" type="number" value={editMb.hourly_limit} onChange={(e) => setEditMb({ ...editMb, hourly_limit: Number(e.target.value) })} />
+                </label>
+              </div>
+              <label className="field">
+                <FieldLabel label="Forward To (optional)" />
+                <input className="input" value={editMb.forward_to} onChange={(e) => setEditMb({ ...editMb, forward_to: e.target.value })} />
+              </label>
+              <label className="field">
+                <FieldLabel label="New Password (optional)" />
+                <PasswordInput minLength={8} placeholder="Boş bırakırsanız değişmez" value={editMb.password} onChange={(e) => setEditMb({ ...editMb, password: e.target.value })} />
+              </label>
+            </form>
+          )}
+        </Modal>
 
         <Modal
           open={relayOpen}
@@ -607,15 +745,64 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                   </td>
                   <td className="mono tabular">{d.size_mb.toFixed(1)} MB</td>
                   <td style={{ textAlign: 'right' }}>
-                    <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/databases/${d.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
-                      <Trash2 size={12} />
-                    </button>
+                    <div style={{ display: 'inline-flex', gap: 5 }}>
+                      <button type="button" className="btn" onClick={() => setEditDb({ ...d, password: '' })} title={t('common.edit')}>
+                        <Pencil size={12} />
+                      </button>
+                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/databases/${d.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+
+        <Modal
+          open={Boolean(editDb)}
+          onClose={() => setEditDb(null)}
+          title={editDb ? `${t('common.edit')} DB: ${editDb.db_name}` : ''}
+          icon={<Database size={16} />}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditDb(null)}>{t('common.cancel')}</button>
+              <button type="submit" form="edit-db-form" className="btn btn-primary">{t('common.save')}</button>
+            </>
+          }
+        >
+          {editDb && (
+            <form
+              id="edit-db-form"
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch(`/api/v1/databases/${editDb.id}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ remote_access: editDb.remote_access, password: editDb.password }),
+                });
+                if (res.ok) {
+                  setEditDb(null);
+                  onToast(t('common.updatedOk'));
+                  void loadModuleData();
+                } else {
+                  onToast(((await res.json()) as { error?: string }).error || 'Error');
+                }
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                <FieldLabel label="Remote Database Access" tip={t('tips.remoteDb')} />
+                <ToggleSwitch checked={editDb.remote_access} onChange={(v) => setEditDb({ ...editDb, remote_access: v })} />
+              </div>
+              <label className="field">
+                <FieldLabel label="Rotate Password (optional)" />
+                <PasswordInput minLength={8} placeholder="Boş bırakırsanız değişmez" value={editDb.password} onChange={(e) => setEditDb({ ...editDb, password: e.target.value })} />
+              </label>
+            </form>
+          )}
+        </Modal>
       </section>
     );
   }
@@ -784,15 +971,70 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                       <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{s.home_dir}</td>
                       <td className="mono tabular">{s.quota_mb} MB</td>
                       <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/sftp/${s.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
-                          <Trash2 size={12} />
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="btn" onClick={() => setEditSftp({ ...s, password: '' })} title={t('common.edit')}>
+                            <Pencil size={12} />
+                          </button>
+                          <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/sftp/${s.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            <Modal
+              open={Boolean(editSftp)}
+              onClose={() => setEditSftp(null)}
+              title={editSftp ? `${t('common.edit')} SFTP: ${editSftp.username}` : ''}
+              icon={<Archive size={16} />}
+              footer={
+                <>
+                  <button type="button" className="btn" onClick={() => setEditSftp(null)}>{t('common.cancel')}</button>
+                  <button type="submit" form="edit-sftp-form" className="btn btn-primary">{t('common.save')}</button>
+                </>
+              }
+            >
+              {editSftp && (
+                <form
+                  id="edit-sftp-form"
+                  className="form-stack"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const res = await fetch(`/api/v1/sftp/${editSftp.id}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        quota_mb: editSftp.quota_mb,
+                        read_only: editSftp.read_only,
+                        password: editSftp.password,
+                      }),
+                    });
+                    if (res.ok) {
+                      setEditSftp(null);
+                      onToast(t('common.updatedOk'));
+                      void loadModuleData();
+                    }
+                  }}
+                >
+                  <label className="field">
+                    <FieldLabel label="Quota (MB)" />
+                    <input className="input mono" type="number" value={editSftp.quota_mb} onChange={(e) => setEditSftp({ ...editSftp, quota_mb: Number(e.target.value) })} />
+                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
+                    <FieldLabel label="Read-Only Access" />
+                    <ToggleSwitch checked={editSftp.read_only} onChange={(v) => setEditSftp({ ...editSftp, read_only: v })} />
+                  </div>
+                  <label className="field">
+                    <FieldLabel label="New Password (optional)" />
+                    <PasswordInput minLength={8} placeholder="Boş bırakırsanız değişmez" value={editSftp.password} onChange={(e) => setEditSftp({ ...editSftp, password: e.target.value })} />
+                  </label>
+                </form>
+              )}
+            </Modal>
           </>
         )}
       </section>
@@ -950,7 +1192,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                         <button type="button" className="btn btn-primary" onClick={() => void runCron(c.id)}>
                           <Play size={12} /> Run Now
                         </button>
-                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/crons/${c.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                        <button type="button" className="btn" onClick={() => setEditCron({ ...c, enabled: true })} title={t('common.edit')}>
+                          <Pencil size={12} />
+                        </button>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/crons/${c.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
                           <Trash2 size={12} />
                         </button>
                       </div>
@@ -960,6 +1205,59 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
               </tbody>
             </table>
           </div>
+
+          <Modal
+            open={Boolean(editCron)}
+            onClose={() => setEditCron(null)}
+            title={editCron ? `${t('common.edit')} Cron: ${editCron.name}` : ''}
+            icon={<Clock size={16} />}
+            footer={
+              <>
+                <button type="button" className="btn" onClick={() => setEditCron(null)}>{t('common.cancel')}</button>
+                <button type="submit" form="edit-cron-form" className="btn btn-primary">{t('common.save')}</button>
+              </>
+            }
+          >
+            {editCron && (
+              <form
+                id="edit-cron-form"
+                className="form-stack"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const res = await fetch(`/api/v1/crons/${editCron.id}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      name: editCron.name,
+                      schedule: editCron.schedule,
+                      command: editCron.command,
+                      enabled: editCron.enabled ?? true,
+                    }),
+                  });
+                  if (res.ok) {
+                    setEditCron(null);
+                    onToast(t('common.updatedOk'));
+                    void loadModuleData();
+                  }
+                }}
+              >
+                <div className="form-grid-2">
+                  <label className="field">
+                    <FieldLabel label="Task Name" />
+                    <input className="input" value={editCron.name} onChange={(e) => setEditCron({ ...editCron, name: e.target.value })} required />
+                  </label>
+                  <label className="field">
+                    <FieldLabel label="Schedule (Cron)" tip={t('tips.cronJob')} />
+                    <input className="input mono" value={editCron.schedule} onChange={(e) => setEditCron({ ...editCron, schedule: e.target.value })} required />
+                  </label>
+                </div>
+                <label className="field">
+                  <FieldLabel label="Command" />
+                  <input className="input mono" value={editCron.command} onChange={(e) => setEditCron({ ...editCron, command: e.target.value })} required />
+                </label>
+              </form>
+            )}
+          </Modal>
         </>
       )}
     </section>

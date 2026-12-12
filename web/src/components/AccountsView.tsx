@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
+import { Eye, LogIn, PauseCircle, Pencil, PlayCircle, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, PasswordInput, Select } from './UI';
 
 interface AccountsViewProps {
   currentUser: User;
@@ -25,6 +25,12 @@ export function AccountsView({
   const [filter, setFilter] = useState<'all' | 'reseller' | 'customer' | 'suspended'>('all');
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editUser, setEditUser] = useState<User | null>(null);
+  const [editEmail, setEditEmail] = useState('');
+  const [editPass, setEditPass] = useState('');
+  const [editRole, setEditRole] = useState<'reseller' | 'customer'>('customer');
+  const [editPkg, setEditPkg] = useState('');
+  const [deleteUser, setDeleteUser] = useState<User | null>(null);
   const [inspectUser, setInspectUser] = useState<User | null>(null);
 
   // Create form
@@ -86,6 +92,61 @@ export function AccountsView({
     if (res.ok) {
       onToast(u.status === 'active' ? t('accounts.suspendedOk') : t('accounts.unsuspendedOk'));
       onRefresh();
+    }
+  };
+
+  const openEditUser = (u: User) => {
+    setEditUser(u);
+    setEditEmail(u.email);
+    setEditPass('');
+    setEditRole(u.role === 'reseller' ? 'reseller' : 'customer');
+    setEditPkg(u.package_id || packages[0]?.id || '');
+  };
+
+  const handleUpdateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editUser) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/v1/users/${editUser.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: editEmail,
+          password: editPass,
+          role: currentUser.role === 'admin' ? editRole : editUser.role,
+          package_id: editPkg,
+        }),
+      });
+      if (res.ok) {
+        setEditUser(null);
+        onToast(t('common.updatedOk'));
+        onRefresh();
+      } else {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        onToast(d.error || 'Update failed');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!deleteUser) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/v1/users/${deleteUser.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setDeleteUser(null);
+        onToast(t('common.deletedOk'));
+        onRefresh();
+      } else {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        onToast(d.error || 'Delete failed');
+        setDeleteUser(null);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -230,9 +291,20 @@ export function AccountsView({
                               <LogIn size={12} />
                               {t('accounts.impersonate')}
                             </button>
+                            <button type="button" className="btn" onClick={() => openEditUser(u)} title={t('common.edit')}>
+                              <Pencil size={12} />
+                            </button>
                             <button type="button" className="btn" onClick={() => void toggleSuspend(u)}>
                               {u.status === 'active' ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
                               {u.status === 'active' ? t('accounts.suspend') : t('accounts.unsuspend')}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={() => setDeleteUser(u)}
+                              title={t('common.delete')}
+                            >
+                              <Trash2 size={12} />
                             </button>
                           </>
                         )}
@@ -314,6 +386,72 @@ export function AccountsView({
           </div>
         </form>
       </Modal>
+
+      {/* Edit Account Modal */}
+      <Modal
+        open={Boolean(editUser)}
+        onClose={() => setEditUser(null)}
+        title={editUser ? `${t('common.edit')}: ${editUser.username}` : ''}
+        subtitle={t('accounts.subtitle')}
+        icon={<Pencil size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setEditUser(null)}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" form="edit-account-form" className="btn btn-primary" disabled={busy}>
+              {t('common.save')}
+            </button>
+          </>
+        }
+      >
+        <form id="edit-account-form" className="form-stack" onSubmit={handleUpdateUser}>
+          <div className="form-grid-2">
+            <label className="field">
+              <FieldLabel label={t('auth.email')} />
+              <input className="input" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} required />
+            </label>
+            <div className="field">
+              <FieldLabel label={t('accounts.colRole')} />
+              <Select
+                value={editRole}
+                disabled={currentUser.role !== 'admin'}
+                onChange={(val) => setEditRole(val as 'reseller' | 'customer')}
+                options={[
+                  { value: 'customer', label: 'Customer' },
+                  { value: 'reseller', label: 'Reseller (Bayi)' },
+                ]}
+              />
+            </div>
+          </div>
+          <label className="field">
+            <FieldLabel label={`${t('auth.password')} (optional)`} />
+            <PasswordInput minLength={8} placeholder="Boş bırakırsanız değişmez" value={editPass} onChange={(e) => setEditPass(e.target.value)} />
+          </label>
+          <div className="field">
+            <FieldLabel label={t('accounts.colPackage')} tip={t('tips.quotaPolicy')} />
+            <Select
+              value={editPkg}
+              onChange={setEditPkg}
+              options={packages.map((p) => ({
+                value: p.id,
+                label: p.name,
+                description: `${(p.disk_mb / 1024).toFixed(0)} GB Disk · ${p.max_domains} Domain`,
+                badge: p.quota_policy.toUpperCase(),
+              }))}
+            />
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={Boolean(deleteUser)}
+        message={deleteUser ? t('common.confirmDeleteMsg', { name: deleteUser.username }) : ''}
+        busy={busy}
+        onCancel={() => setDeleteUser(null)}
+        onConfirm={() => void handleDeleteUser()}
+      />
 
       {/* User Detail Slide-Over Drawer */}
       {inspectUser && (

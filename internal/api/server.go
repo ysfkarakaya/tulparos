@@ -146,12 +146,16 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/users", s.handleListUsers)
 			r.Post("/users", s.handleCreateUser)
+			r.Patch("/users/{id}", s.handleUpdateUser)
+			r.Delete("/users/{id}", s.handleDeleteUser)
 			r.Post("/users/{id}/suspend", s.handleSuspendUser("suspended"))
 			r.Post("/users/{id}/unsuspend", s.handleSuspendUser("active"))
 			r.Patch("/branding", s.handleUpdateBranding)
 
 			r.Get("/packages", s.handleListPackages)
 			r.Post("/packages", s.handleCreatePackage)
+			r.Patch("/packages/{id}", s.handleUpdatePackage)
+			r.Delete("/packages/{id}", s.handleDeletePackage)
 
 			r.Get("/api-keys", s.handleListAPIKeys)
 			r.Post("/api-keys", s.handleCreateAPIKey)
@@ -159,6 +163,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/webhooks", s.handleListWebhooks)
 			r.Post("/webhooks", s.handleCreateWebhook)
+			r.Patch("/webhooks/{id}", s.handleUpdateWebhook)
 			r.Delete("/webhooks/{id}", s.handleDeleteWebhook)
 
 			r.Get("/templates", s.handleListTemplates)
@@ -199,22 +204,25 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/domains/{id}/dns", s.handleAddDNS)
 			r.Post("/domains/{id}/dns/apply-template", s.handleApplyDNSTemplate)
 			r.Get("/domains/{id}/dns/bind", s.handleExportBIND)
+			r.Patch("/dns/{id}", s.handleUpdateDNS)
 			r.Delete("/dns/{id}", s.handleDeleteDNS)
 
 			r.Get("/domains/{id}/mailboxes", s.handleListMailboxes)
 			r.Post("/domains/{id}/mailboxes", s.handleCreateMailbox)
 			r.Get("/domains/{id}/mail/health", s.handleMailHealth)
+			r.Patch("/mailboxes/{id}", s.handleUpdateMailbox)
 			r.Delete("/mailboxes/{id}", s.handleDeleteMailbox)
 			r.Get("/mail/relay", s.handleGetSMTPRelay)
 			r.Put("/mail/relay", s.handleSaveSMTPRelay)
 
 			r.Get("/databases", s.handleListDatabases)
 			r.Post("/databases", s.handleCreateDatabase)
-			r.Patch("/databases/{id}", s.handleToggleDBRemote)
+			r.Patch("/databases/{id}", s.handleUpdateDatabase)
 			r.Delete("/databases/{id}", s.handleDeleteDatabase)
 
 			r.Get("/sftp", s.handleListSFTP)
 			r.Post("/sftp", s.handleCreateSFTP)
+			r.Patch("/sftp/{id}", s.handleUpdateSFTP)
 			r.Delete("/sftp/{id}", s.handleDeleteSFTP)
 
 			r.Get("/backups", s.handleListBackups)
@@ -227,6 +235,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/crons", s.handleListCrons)
 			r.Post("/crons", s.handleCreateCron)
+			r.Patch("/crons/{id}", s.handleUpdateCron)
 			r.Post("/crons/{id}/run", s.handleRunCronNow)
 			r.Delete("/crons/{id}", s.handleDeleteCron)
 
@@ -242,6 +251,7 @@ func (s *Server) buildRouter() chi.Router {
 			// Faz 5: Ecosystem (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migration, Security Advisor, Alerts, Multi-Server Nodes, Resource Isolation)
 			r.Get("/tunnels", s.handleListTunnels)
 			r.Post("/tunnels", s.handleCreateTunnel)
+			r.Patch("/tunnels/{id}", s.handleUpdateTunnel)
 			r.Post("/tunnels/{id}/toggle", s.handleToggleTunnel)
 			r.Delete("/tunnels/{id}", s.handleDeleteTunnel)
 
@@ -254,20 +264,24 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/git-deploys", s.handleListGitDeploys)
 			r.Post("/git-deploys", s.handleCreateGitDeploy)
+			r.Patch("/git-deploys/{id}", s.handleUpdateGitDeploy)
 			r.Post("/git-deploys/{id}/trigger", s.handleTriggerGitDeploy)
 			r.Delete("/git-deploys/{id}", s.handleDeleteGitDeploy)
 
 			r.Get("/migrations", s.handleListMigrations)
 			r.Post("/migrations", s.handleRunMigration)
+			r.Delete("/migrations/{id}", s.handleDeleteMigration)
 
 			r.Get("/security/advisor", s.handleSecurityAdvisor)
 			r.Post("/security/fix/{id}", s.handleApplySecurityFix)
 			r.Post("/alerts/channels", s.handleCreateAlertChannel)
+			r.Patch("/alerts/channels/{id}", s.handleUpdateAlertChannel)
 			r.Post("/alerts/channels/{id}/test", s.handleTestAlertChannel)
 			r.Delete("/alerts/channels/{id}", s.handleDeleteAlertChannel)
 
 			r.Get("/nodes", s.handleListNodes)
 			r.Post("/nodes", s.handleAddNode)
+			r.Patch("/nodes/{id}", s.handleUpdateNode)
 			r.Post("/nodes/{id}/ping", s.handlePingNode)
 			r.Delete("/nodes/{id}", s.handleDeleteNode)
 			r.Post("/resources/limits", s.handleApplyResourceLimit)

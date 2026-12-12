@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Package, Plus } from 'lucide-react';
+import { Package, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal, Select } from './UI';
+import { ConfirmModal, FieldLabel, InfoTip, Modal, Select } from './UI';
 
 interface PackagesViewProps {
   currentUser: User;
@@ -13,7 +13,10 @@ interface PackagesViewProps {
 
 export function PackagesView({ currentUser, packages, onRefresh, onToast }: PackagesViewProps) {
   const { t } = useTranslation();
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<HostingPackage | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const [name, setName] = useState('');
   const [diskMB, setDiskMB] = useState(10240);
@@ -27,12 +30,43 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
   const [cpuPct, setCpuPct] = useState(100);
   const [ramMB, setRamMB] = useState(1024);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreate = () => {
+    setEditingId(null);
+    setName('');
+    setDiskMB(10240);
+    setBwMB(102400);
+    setMaxInodes(150000);
+    setPolicy('soft');
+    setMaxDomains(5);
+    setMaxDatabases(5);
+    setMaxMailboxes(10);
+    setHourlyMail(100);
+    setCpuPct(100);
+    setRamMB(1024);
+    setModalOpen(true);
+  };
+
+  const openEdit = (p: HostingPackage) => {
+    setEditingId(p.id);
+    setName(p.name);
+    setDiskMB(p.disk_mb);
+    setBwMB(p.bandwidth_mb);
+    setMaxInodes(p.max_inodes);
+    setPolicy(p.quota_policy);
+    setMaxDomains(p.max_domains);
+    setMaxDatabases(p.max_databases);
+    setMaxMailboxes(p.max_mailboxes);
+    setHourlyMail(p.hourly_mail_limit);
+    setCpuPct(p.cpu_limit_pct);
+    setRamMB(p.ram_limit_mb);
+    setModalOpen(true);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/v1/packages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    setBusy(true);
+    try {
+      const payload = {
         name,
         disk_mb: diskMB,
         bandwidth_mb: bwMB,
@@ -48,18 +82,49 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
         cpu_limit_pct: cpuPct,
         ram_limit_mb: ramMB,
         allowed_runtimes: ['static', 'php', 'node'],
-      }),
-    });
-    if (res.ok) {
-      setDrawerOpen(false);
-      setName('');
-      onToast(t('packages.createdOk'));
-      onRefresh();
-    } else {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      onToast(errBody.error || 'Operation failed');
+      };
+      const url = editingId ? `/api/v1/packages/${editingId}` : '/api/v1/packages';
+      const method = editingId ? 'PATCH' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        setModalOpen(false);
+        setEditingId(null);
+        onToast(editingId ? t('common.updatedOk') : t('packages.createdOk'));
+        onRefresh();
+      } else {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        onToast(errBody.error || 'Operation failed');
+      }
+    } finally {
+      setBusy(false);
     }
   };
+
+  const handleDelete = async () => {
+    if (!confirmDel) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/v1/packages/${confirmDel.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setConfirmDel(null);
+        onToast(t('common.deletedOk'));
+        onRefresh();
+      } else {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        onToast(errBody.error || 'Delete failed');
+        setConfirmDel(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canManage = (p: HostingPackage) =>
+    currentUser.role === 'admin' || (currentUser.role === 'reseller' && p.owner_id === currentUser.id);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -70,7 +135,7 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('packages.subtitle')}</div>
           </div>
           {currentUser.role !== 'customer' && (
-            <button type="button" className="btn btn-primary" onClick={() => setDrawerOpen(true)}>
+            <button type="button" className="btn btn-primary" onClick={openCreate}>
               <Plus size={14} />
               {t('packages.newPackage')}
             </button>
@@ -96,6 +161,9 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
                 <th>Domain / DB / Mail</th>
                 <th>{t('packages.mailLimit')}</th>
                 <th>CPU / RAM</th>
+                {currentUser.role !== 'customer' && (
+                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -112,6 +180,25 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
                   <td className="mono tabular">{p.max_domains} / {p.max_databases} / {p.max_mailboxes}</td>
                   <td className="mono tabular">{p.hourly_mail_limit}/h</td>
                   <td className="mono tabular">{p.cpu_limit_pct}% · {p.ram_limit_mb} MB</td>
+                  {currentUser.role !== 'customer' && (
+                    <td style={{ textAlign: 'right' }}>
+                      {canManage(p) && (
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="btn" onClick={() => openEdit(p)} title={t('common.edit')}>
+                            <Pencil size={12} /> {t('common.edit')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-danger-ghost"
+                            onClick={() => setConfirmDel(p)}
+                            title={t('common.delete')}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -119,26 +206,26 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
         </div>
       </section>
 
-      {/* Unified Modal for Creating Package */}
+      {/* Unified Modal for Creating & Editing Package */}
       <Modal
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title={t('packages.newPackage')}
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingId ? `${t('common.edit')}: ${name}` : t('packages.newPackage')}
         subtitle={t('packages.subtitle')}
         icon={<Package size={16} />}
         size="md"
         footer={
           <>
-            <button type="button" className="btn" onClick={() => setDrawerOpen(false)}>
+            <button type="button" className="btn" onClick={() => setModalOpen(false)}>
               {t('common.cancel')}
             </button>
-            <button type="submit" form="create-pkg-form" className="btn btn-primary">
+            <button type="submit" form="pkg-form" className="btn btn-primary" disabled={busy}>
               {t('packages.save')}
             </button>
           </>
         }
       >
-        <form id="create-pkg-form" className="form-stack" onSubmit={handleCreate}>
+        <form id="pkg-form" className="form-stack" onSubmit={handleSubmit}>
           <label className="field">
             <FieldLabel label={t('packages.name')} />
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus required placeholder="Enterprise SSD" />
@@ -194,6 +281,14 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
           </div>
         </form>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDel)}
+        message={confirmDel ? t('common.confirmDeleteMsg', { name: confirmDel.name }) : ''}
+        busy={busy}
+        onCancel={() => setConfirmDel(null)}
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 }
