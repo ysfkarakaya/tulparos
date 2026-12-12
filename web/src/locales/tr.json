@@ -373,7 +373,17 @@
     "liveSwitchedOn": "Gerçek cloudflared bağlayıcısı AKTİF — tüneller canlı başlatıldı!",
     "liveSwitchedOff": "cloudflared süreçleri durduruldu — güvenli Simülasyon moduna dönüldü.",
     "binInstalledOk": "cloudflared izole dizine başarıyla indirildi!",
-    "tunnelLogsBtn": "Log"
+    "tunnelLogsBtn": "Log",
+    "routerTitle": "TulparOS Canlı Web Sunucusu (Site Router)",
+    "routerSub": "Domainler altındaki public_html (HTML/PHP/Proxy) sitelerini izole 127.0.0.1 portunda anında yayınlar ve aktif Cloudflare tünellerini otomatik bu porta bağlar.",
+    "routerRunning": "ÇALIŞIYOR",
+    "routerStopped": "KAPALI",
+    "routerToggleLabel": "Canlı Web Sunucusu",
+    "routerPort": "Port",
+    "routerLogsBtn": "Trafik Log",
+    "routerHits": "{{count}} istek",
+    "routerStartedOk": "TulparOS Canlı Web Sunucusu başlatıldı ({{addr}}) — {{synced}} tünel otomatik senkronlandı!",
+    "routerStoppedOk": "TulparOS Canlı Web Sunucusu durduruldu."
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",

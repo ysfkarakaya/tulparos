@@ -1,0 +1,373 @@
+package webstack
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tulparos/tulparos/internal/core"
+)
+
+// SiteRouterStatus reports the live state of TulparOS's built-in multi-domain HTTP site router.
+type SiteRouterStatus struct {
+	Running        bool   `json:"running"`
+	ListenHost     string `json:"listen_host"`
+	ListenPort     int    `json:"listen_port"`
+	ListenAddr     string `json:"listen_addr"`
+	TargetURL      string `json:"target_url"`
+	RequestsServed int64  `json:"requests_served"`
+	LastError      string `json:"last_error,omitempty"`
+}
+
+// DomainLookupFunc fetches all configured domains for host-based routing.
+type DomainLookupFunc func(ctx context.Context) ([]core.Domain, error)
+
+// SiteRouter is TulparOS's lightweight, zero-trace, toggleable multi-domain HTTP server.
+// It binds strictly to 127.0.0.1:<port> (default 8088) so Cloudflare Tunnel or local preview
+// can serve TulparOS domains live without conflicting with port 80 or installing OS services.
+type SiteRouter struct {
+	mu          sync.Mutex
+	lookup      DomainLookupFunc
+	runtimesDir string
+	srv         *http.Server
+	ln          net.Listener
+	running     bool
+	host        string
+	port        int
+	lastErr     string
+	reqs        atomic.Int64
+	logs        []string
+}
+
+// NewSiteRouter constructs a new toggleable multi-domain SiteRouter.
+func NewSiteRouter(lookup DomainLookupFunc, runtimesDir string) *SiteRouter {
+	return &SiteRouter{
+		lookup:      lookup,
+		runtimesDir: runtimesDir,
+		host:        "127.0.0.1",
+		port:        8088,
+	}
+}
+
+// Start binds 127.0.0.1:<port> and starts serving all TulparOS domains by Host header.
+func (r *SiteRouter) Start(host string, port int) error {
+	if strings.TrimSpace(host) == "" {
+		host = "127.0.0.1"
+	}
+	if port < 1 || port > 65535 {
+		port = 8088
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.running && r.host == host && r.port == port {
+		return nil
+	}
+	r.stopLocked()
+
+	addr := fmt.Sprintf("%s:%d", host, port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		r.lastErr = err.Error()
+		return fmt.Errorf("site router cannot listen on %s: %w", addr, err)
+	}
+
+	srv := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	r.srv = srv
+	r.ln = ln
+	r.host = host
+	r.port = port
+	r.running = true
+	r.lastErr = ""
+	r.appendLogLocked(fmt.Sprintf("[%s] TulparOS Site Router started on http://%s", time.Now().Format("15:04:05"), addr))
+
+	go func(s *http.Server, l net.Listener) {
+		if err := s.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			r.mu.Lock()
+			if r.srv == s {
+				r.running = false
+				r.lastErr = err.Error()
+				r.appendLogLocked(fmt.Sprintf("[%s] Site Router stopped with error: %v", time.Now().Format("15:04:05"), err))
+			}
+			r.mu.Unlock()
+		}
+	}(srv, ln)
+
+	return nil
+}
+
+// Stop gracefully shuts down the SiteRouter listener immediately.
+func (r *SiteRouter) Stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopLocked()
+}
+
+func (r *SiteRouter) stopLocked() {
+	if r.srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = r.srv.Shutdown(ctx)
+		cancel()
+		r.srv = nil
+	}
+	if r.ln != nil {
+		_ = r.ln.Close()
+		r.ln = nil
+	}
+	if r.running {
+		r.appendLogLocked(fmt.Sprintf("[%s] TulparOS Site Router stopped", time.Now().Format("15:04:05")))
+	}
+	r.running = false
+}
+
+// Status returns current listener metadata and hit count.
+func (r *SiteRouter) Status() SiteRouterStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	addr := fmt.Sprintf("%s:%d", r.host, r.port)
+	return SiteRouterStatus{
+		Running:        r.running,
+		ListenHost:     r.host,
+		ListenPort:     r.port,
+		ListenAddr:     addr,
+		TargetURL:      "http://" + addr,
+		RequestsServed: r.reqs.Load(),
+		LastError:      r.lastErr,
+	}
+}
+
+// Logs returns the most recent HTTP access log entries.
+func (r *SiteRouter) Logs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.logs) == 0 {
+		return []string{"Henüz Site Router trafik kaydı yok."}
+	}
+	out := make([]string, len(r.logs))
+	copy(out, r.logs)
+	return out
+}
+
+func (r *SiteRouter) appendLogLocked(line string) {
+	r.logs = append(r.logs, line)
+	if len(r.logs) > 80 {
+		r.logs = r.logs[len(r.logs)-80:]
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// ServeHTTP routes incoming HTTP requests to the matching TulparOS domain.
+func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	rec.Header().Set("X-Powered-By", "TulparOS")
+
+	host := req.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	hostNoWWW := strings.TrimPrefix(host, "www.")
+
+	defer func() {
+		r.reqs.Add(1)
+		line := fmt.Sprintf("[%s] %s %s%s -> %d (%s)",
+			time.Now().Format("15:04:05"), req.Method, host, req.URL.Path, rec.status, time.Since(start).Round(time.Microsecond))
+		r.mu.Lock()
+		r.appendLogLocked(line)
+		r.mu.Unlock()
+	}()
+
+	domains, err := r.lookup(req.Context())
+	if err != nil {
+		http.Error(rec, "TulparOS Site Router: domain lookup failed", http.StatusInternalServerError)
+		return
+	}
+
+	var matched *core.Domain
+	for i := range domains {
+		dn := strings.ToLower(strings.TrimSpace(domains[i].Name))
+		if dn == host || dn == hostNoWWW {
+			matched = &domains[i]
+			break
+		}
+	}
+
+	if matched == nil {
+		r.serveStatusPage(rec, host, domains)
+		return
+	}
+
+	if matched.MaintenanceMode {
+		rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rec.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintf(rec, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Bakım Modu — %s</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:440px;padding:28px;border:1px solid #242b38;border-radius:12px;background:#12161f;text-align:center}h1{margin:0 0 8px;font-size:20px}p{color:#94a3b8;font-size:14px;line-height:1.5}</style></head><body><main><h1>%s — Bakım Modu</h1><p>Bu site şu anda kısa süreli bakım çalışması nedeniyle geçici olarak kapalıdır.</p></main></body></html>`,
+			html.EscapeString(matched.Name), html.EscapeString(matched.Name))
+		return
+	}
+
+	// Reverse proxy for proxy / node / python apps
+	if (matched.RuntimeType == "proxy" || matched.RuntimeType == "node" || matched.RuntimeType == "python") && strings.TrimSpace(matched.ProxyTarget) != "" {
+		if targetURL, pErr := url.Parse(strings.TrimSpace(matched.ProxyTarget)); pErr == nil && targetURL.Scheme != "" && targetURL.Host != "" {
+			proxy := httputil.NewSingleHostReverseProxy(targetURL)
+			proxy.ErrorHandler = func(pw http.ResponseWriter, _ *http.Request, perr error) {
+				pw.Header().Set("Content-Type", "text/html; charset=utf-8")
+				pw.WriteHeader(http.StatusBadGateway)
+				_, _ = fmt.Fprintf(pw, "<h3>TulparOS Upstream Unreachable</h3><p>%s (%s)</p>", html.EscapeString(matched.ProxyTarget), html.EscapeString(perr.Error()))
+			}
+			proxy.ServeHTTP(rec, req)
+			return
+		}
+	}
+
+	r.serveDocumentRoot(rec, req, matched)
+}
+
+func (r *SiteRouter) serveDocumentRoot(w http.ResponseWriter, req *http.Request, dom *core.Domain) {
+	rootAbs, err := filepath.Abs(dom.DocumentRoot)
+	if err != nil {
+		http.Error(w, "Invalid document root", http.StatusInternalServerError)
+		return
+	}
+
+	cleanPath := filepath.Clean("/" + req.URL.Path)
+	rel := strings.TrimPrefix(cleanPath, string(filepath.Separator))
+	target := filepath.Join(rootAbs, rel)
+
+	// Strict path traversal containment check
+	if target != rootAbs && !strings.HasPrefix(target, rootAbs+string(filepath.Separator)) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	info, err := os.Stat(target)
+	if err == nil && info.IsDir() {
+		// Resolve directory index: prefer index.php for PHP domains when present, else index.html
+		candidates := []string{"index.html", "index.htm"}
+		if dom.RuntimeType == "php" {
+			candidates = []string{"index.php", "index.html", "index.htm"}
+		}
+		found := ""
+		for _, c := range candidates {
+			candPath := filepath.Join(target, c)
+			if st, sErr := os.Stat(candPath); sErr == nil && !st.IsDir() {
+				found = candPath
+				break
+			}
+		}
+		if found == "" {
+			http.NotFound(w, req)
+			return
+		}
+		target = found
+	} else if err != nil {
+		// SPA fallback if static index.html exists
+		if dom.RuntimeType == "static" {
+			idx := filepath.Join(rootAbs, "index.html")
+			if _, iErr := os.Stat(idx); iErr == nil {
+				http.ServeFile(w, req, idx)
+				return
+			}
+		}
+		http.NotFound(w, req)
+		return
+	}
+
+	// Dynamic PHP execution if requested file is .php and PHP runtime domain
+	if dom.RuntimeType == "php" && strings.EqualFold(filepath.Ext(target), ".php") {
+		if phpBin, ok := r.findPHPBinary(); ok {
+			r.execPHPFile(w, req, phpBin, target)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:system-ui;background:#0b0d11;color:#e2e8f0;padding:32px"><h2>PHP Binary Bulunamadı</h2><p><strong>%s</strong> çalıştırmak için PHP &amp; Runtimes bölümünden PHP kurun veya sistem PATH'ine ekleyin.</p></body></html>`,
+			html.EscapeString(filepath.Base(target)))
+		return
+	}
+
+	http.ServeFile(w, req, target)
+}
+
+func (r *SiteRouter) findPHPBinary() (string, bool) {
+	binName := "php"
+	if runtime.GOOS == "windows" {
+		binName = "php.exe"
+	}
+	if p, err := exec.LookPath(binName); err == nil {
+		return p, true
+	}
+	// Check TulparOS runtimes directory & Laragon PHP installations on Windows
+	if r.runtimesDir != "" {
+		if matches, _ := filepath.Glob(filepath.Join(r.runtimesDir, "php*", "*", binName)); len(matches) > 0 {
+			return matches[0], true
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if matches, _ := filepath.Glob(`C:\laragon\bin\php\php*\php.exe`); len(matches) > 0 {
+			return matches[len(matches)-1], true
+		}
+	}
+	return "", false
+}
+
+func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBin, scriptPath string) {
+	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, phpBin, "-f", scriptPath)
+	cmd.Dir = filepath.Dir(scriptPath)
+	cmd.Env = append(os.Environ(),
+		"REQUEST_METHOD="+req.Method,
+		"REQUEST_URI="+req.URL.RequestURI(),
+		"QUERY_STRING="+req.URL.RawQuery,
+		"SERVER_NAME="+req.Host,
+	)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("PHP Execution Error:\n" + errBuf.String() + "\n" + err.Error()))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
+}
+
+func (r *SiteRouter) serveStatusPage(w http.ResponseWriter, host string, domains []core.Domain) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	var items strings.Builder
+	for _, d := range domains {
+		items.WriteString(fmt.Sprintf(`<li><code>%s</code> (%s %s)</li>`,
+			html.EscapeString(d.Name), html.EscapeString(d.RuntimeType), html.EscapeString(d.RuntimeVersion)))
+	}
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>TulparOS Live Site Router</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:520px;width:90%%;padding:28px;border:1px solid #242b38;border-radius:12px;background:#12161f}h1{margin:0 0 8px;font-size:20px;color:#38bdf8}p,li{color:#94a3b8;font-size:14px;line-height:1.6}code{color:#e2e8f0;background:#1c2230;padding:2px 6px;border-radius:5px}</style></head><body><main><h1>TulparOS Canlı Site Router Aktif</h1><p>Gelen Host: <code>%s</code> — bu host ile eşleşen bir TulparOS domaini bulunamadı.</p><p><strong>Kayıtlı Domainler:</strong></p><ul>%s</ul></main></body></html>`,
+		html.EscapeString(host), items.String())
+}

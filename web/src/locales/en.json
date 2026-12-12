@@ -373,7 +373,17 @@
     "liveSwitchedOn": "Real cloudflared connector ENABLED — active tunnels started live!",
     "liveSwitchedOff": "cloudflared processes stopped — reverted to safe Simulation mode.",
     "binInstalledOk": "cloudflared downloaded into isolated TulparOS bin directory!",
-    "tunnelLogsBtn": "Logs"
+    "tunnelLogsBtn": "Logs",
+    "routerTitle": "TulparOS Live Web Server (Site Router)",
+    "routerSub": "Serves your TulparOS domains' public_html (HTML/PHP/Proxy) on an isolated 127.0.0.1 port and automatically updates active Cloudflare Tunnels to point here.",
+    "routerRunning": "RUNNING",
+    "routerStopped": "STOPPED",
+    "routerToggleLabel": "Live Web Server",
+    "routerPort": "Port",
+    "routerLogsBtn": "Traffic Logs",
+    "routerHits": "{{count}} hits",
+    "routerStartedOk": "TulparOS Live Web Server started ({{addr}}) — {{synced}} tunnel(s) synced automatically!",
+    "routerStoppedOk": "TulparOS Live Web Server stopped."
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",

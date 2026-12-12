@@ -23,6 +23,7 @@ import {
 import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { DomainHubTabs, type DomainHubCounts, type DomainHubTabId } from './DomainHubTabs';
 import { PluginSlotList } from './PluginSlot';
+import { SiteRouterControl } from './SiteRouterControl';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 
 const CodeEditor = lazy(() => import('./CodeEditor'));
@@ -783,6 +784,10 @@ export function DomainsView({
           <Plus size={14} />
           {t('domains.newDomain')}
         </button>
+      </div>
+
+      <div style={{ marginBottom: 14 }}>
+        <SiteRouterControl isAdmin={true} onToast={onToast} />
       </div>
 
       {domains.length === 0 ? (

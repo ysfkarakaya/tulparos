@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, User } from '../types';
+import { SiteRouterControl } from './SiteRouterControl';
 import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export interface CloudflareStatus {
@@ -462,6 +463,9 @@ export function CloudflarePanel({ currentUser, domains, onToast, onTunnelCreated
               </div>
             </div>
           </div>
+
+          {/* Built-in Toggleable TulparOS Live Web Server (Site Router) */}
+          <SiteRouterControl isAdmin={isAdmin} onToast={onToast} onChanged={onTunnelCreated} />
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
             <div

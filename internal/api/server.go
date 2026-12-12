@@ -42,9 +42,10 @@ type Server struct {
 	coreSvc    *core.Service
 	hostingSvc *modules.HostingService
 	hookBus    *hooks.Bus
-	pluginMgr *plugin.Manager
-	webDriver webstack.WebDriver
-	bfGuard   *auth.BruteForceGuard
+	pluginMgr  *plugin.Manager
+	webDriver  webstack.WebDriver
+	siteRouter *webstack.SiteRouter
+	bfGuard    *auth.BruteForceGuard
 	uiFS      fs.FS
 	logger    *slog.Logger
 	startedAt time.Time
@@ -82,6 +83,10 @@ func NewServer(
 		logger:    logger,
 		startedAt: time.Now(),
 	}
+	s.siteRouter = webstack.NewSiteRouter(func(ctx context.Context) ([]core.Domain, error) {
+		return s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
+	}, filepath.Join(cfg.DataDir, "runtimes"))
+	s.restoreSiteRouter(context.Background())
 	s.hostingSvc.SetSandboxMode(cfg.Sandbox)
 	s.hostingSvc.RestoreCloudflareConnectors(context.Background())
 	s.hostingSvc.SeedDefaultRuntimes(context.Background(), filepath.Join(cfg.DataDir, "runtimes"))
@@ -312,6 +317,9 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/cloudflare/connector/mode", s.handleCloudflareConnectorMode)
 			r.Post("/cloudflare/connector/install", s.handleCloudflareConnectorInstall)
 			r.Get("/tunnels/{id}/logs", s.handleGetTunnelLogs)
+			r.Get("/webstack/router/status", s.handleSiteRouterStatus)
+			r.Post("/webstack/router/toggle", s.handleSiteRouterToggle)
+			r.Get("/webstack/router/logs", s.handleSiteRouterLogs)
 			r.Get("/mail/queue", s.handleListMailQueue)
 			r.Post("/mail/queue", s.handleEnqueueMail)
 			r.Post("/mail/queue/{id}/retry", s.handleRetryMailQueue)

@@ -145,6 +145,9 @@ func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if req.LocalTarget == "" || req.LocalTarget == "http://127.0.0.1:80" {
+		req.LocalTarget = s.defaultTunnelTarget()
+	}
 	res, err := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, req.DomainID, req.Hostname, req.LocalTarget)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -213,8 +216,11 @@ func (s *Server) handleGetTunnelLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 }
 
-// Close stops all background managed connector child processes cleanly.
+// Close stops all background managed connector child processes and the built-in Site Router cleanly.
 func (s *Server) Close() {
+	if s.siteRouter != nil {
+		s.siteRouter.Stop()
+	}
 	if s.hostingSvc != nil {
 		s.hostingSvc.StopAllConnectors()
 	}

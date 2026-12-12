@@ -73,7 +73,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 			wantTunnel = *req.AutoCloudflareTunnel
 		}
 		if wantTunnel {
-			if _, tErr := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, created.ID, created.Name, "http://127.0.0.1:80"); tErr == nil {
+			if _, tErr := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, created.ID, created.Name, s.defaultTunnelTarget()); tErr == nil {
 				cfTunnelCreated = true
 			}
 		}
