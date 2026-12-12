@@ -31,11 +31,29 @@ func RunRealGitDeploy(ctx context.Context, repoURL, branch, workDir, buildCmd st
 	var logBuf bytes.Buffer
 	gitDir := filepath.Join(workDir, ".git")
 	if _, statErr := os.Stat(gitDir); statErr != nil {
-		cmd := exec.CommandContext(cctx, "git", "clone", "--depth", "1", "--branch", branch, repoURL, workDir)
-		out, cErr := cmd.CombinedOutput()
-		logBuf.Write(out)
-		if cErr != nil {
-			return "", logBuf.String(), fmt.Errorf("git clone failed: %w", cErr)
+		// Check whether workDir already contains files (e.g. default index.html); if so, init+fetch+checkout cleanly.
+		entries, _ := os.ReadDir(workDir)
+		if len(entries) == 0 {
+			cmd := exec.CommandContext(cctx, "git", "clone", "--depth", "1", "--branch", branch, repoURL, workDir)
+			out, cErr := cmd.CombinedOutput()
+			logBuf.Write(out)
+			if cErr != nil {
+				return "", logBuf.String(), fmt.Errorf("git clone failed: %w", cErr)
+			}
+		} else {
+			for _, step := range [][]string{
+				{"-C", workDir, "init"},
+				{"-C", workDir, "remote", "add", "origin", repoURL},
+				{"-C", workDir, "fetch", "--depth", "1", "origin", branch},
+				{"-C", workDir, "checkout", "-f", "FETCH_HEAD"},
+			} {
+				cmd := exec.CommandContext(cctx, "git", step...)
+				out, sErr := cmd.CombinedOutput()
+				logBuf.Write(out)
+				if sErr != nil {
+					return "", logBuf.String(), fmt.Errorf("git %s failed: %w", step[2], sErr)
+				}
+			}
 		}
 	} else {
 		cmd := exec.CommandContext(cctx, "git", "-C", workDir, "fetch", "origin", branch)

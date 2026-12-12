@@ -217,15 +217,19 @@ func (l *NativeAdapter) RemoveUser(ctx context.Context, username string) error {
 
 // ApplyResourceLimit configures Linux cgroups v2 systemd slice ceilings (plan.md §10).
 func (l *NativeAdapter) ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (string, error) {
-	if l.IsElevated() {
-		slice := "tulpar-" + spec.Tenant + ".slice"
-		_ = exec.CommandContext(
-			ctx, "systemctl", "set-property", slice,
-			fmt.Sprintf("CPUQuota=%d%%", spec.CPUQuotaPct),
-			fmt.Sprintf("MemoryMax=%dM", spec.RAMLimitMB),
-			fmt.Sprintf("IOWeight=%d", spec.IOWeight),
-			fmt.Sprintf("TasksMax=%d", spec.MaxProcs),
-		).Run()
+	if !l.IsElevated() {
+		return "linux-cgroups-v2", fmt.Errorf("applying Linux cgroups v2 limits requires root/elevated privileges")
+	}
+	slice := "tulpar-" + spec.Tenant + ".slice"
+	out, err := exec.CommandContext(
+		ctx, "systemctl", "set-property", slice,
+		fmt.Sprintf("CPUQuota=%d%%", spec.CPUQuotaPct),
+		fmt.Sprintf("MemoryMax=%dM", spec.RAMLimitMB),
+		fmt.Sprintf("IOWeight=%d", spec.IOWeight),
+		fmt.Sprintf("TasksMax=%d", spec.MaxProcs),
+	).CombinedOutput()
+	if err != nil {
+		return "linux-cgroups-v2", fmt.Errorf("systemctl set-property %s failed: %w (%s)", slice, err, strings.TrimSpace(string(out)))
 	}
 	return "linux-cgroups-v2", nil
 }

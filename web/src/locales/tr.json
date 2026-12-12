@@ -600,5 +600,31 @@
     "refreshMetrics": "Canlı Metrikleri Yenile",
     "noResults": "Eşleşen komut bulunamadı."
   },
+  "systemHealth": {
+    "tabUpdates": "Sistem & Güncellemeler",
+    "tabReconcile": "Gerçeklik Denetimi & Yetenekler",
+    "tabJobs": "Görev Geçmişi",
+    "reconcileTitle": "DB ↔ İşletim Sistemi Gerçeklik Denetimi",
+    "reconcileDesc": "Panel veritabanındaki kayıtlar ile disk ve işletim sistemindeki gerçek durum karşılaştırılır.",
+    "reconcileBtn": "Yeniden Doğrula",
+    "colResource": "Kaynak",
+    "colPanel": "Panel Kaydı",
+    "colActual": "Gerçek Sistem",
+    "colResult": "Sonuç",
+    "sumOk": "Doğrulandı",
+    "sumDrift": "Uyumsuzluk (Drift)",
+    "sumSimulated": "Simülasyon",
+    "noChecks": "Henüz denetlenecek kaynak yok.",
+    "capsTitle": "Platform Yetenek Matrisi",
+    "capsDesc": "Mevcut işletim sistemi ve ortam modunda her modülün gerçek hazırlık durumu.",
+    "jobsTitle": "Kalıcı Görev Geçmişi (Job Manager)",
+    "jobsDesc": "Yedekleme, migration, PHP kurulumu, WordPress ve Git deploy işlemlerinin kalıcı kayıtları.",
+    "colKind": "İşlem Türü",
+    "colTarget": "Hedef",
+    "colStatus": "Durum",
+    "colMessage": "Özet",
+    "colTime": "Zaman",
+    "noJobs": "Henüz kayıtlı görev yok."
+  },
   "phaseToast": "{{feature}} modülü yol haritasına göre Faz 2–4'te eklenecek."
 }

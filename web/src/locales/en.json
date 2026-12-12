@@ -600,5 +600,31 @@
     "refreshMetrics": "Refresh Live Metrics",
     "noResults": "No matching commands."
   },
+  "systemHealth": {
+    "tabUpdates": "System & Updates",
+    "tabReconcile": "Reality Audit & Capabilities",
+    "tabJobs": "Job History",
+    "reconcileTitle": "DB ↔ Operating System Reality Audit",
+    "reconcileDesc": "Compares panel database records against actual disk, binary, and OS process state.",
+    "reconcileBtn": "Re-Verify Now",
+    "colResource": "Resource",
+    "colPanel": "Panel Record",
+    "colActual": "Actual OS State",
+    "colResult": "Result",
+    "sumOk": "Verified",
+    "sumDrift": "Drift",
+    "sumSimulated": "Simulated",
+    "noChecks": "No resources to reconcile yet.",
+    "capsTitle": "Platform Capability Matrix",
+    "capsDesc": "Honest readiness state of every TulparOS module on the current OS and runtime mode.",
+    "jobsTitle": "Persistent Job History",
+    "jobsDesc": "Durable operation log for backups, migrations, PHP runtimes, WordPress installs, and Git deploys.",
+    "colKind": "Operation",
+    "colTarget": "Target",
+    "colStatus": "Status",
+    "colMessage": "Summary",
+    "colTime": "Started",
+    "noJobs": "No recorded jobs yet."
+  },
   "phaseToast": "{{feature}} is scheduled for Phases 2–4 per plan.md."
 }

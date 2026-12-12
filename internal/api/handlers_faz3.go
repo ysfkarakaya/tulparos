@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -17,6 +19,36 @@ import (
 
 func (s *Server) sitesBaseDir() string {
 	return filepath.Join(s.cfg.DataDir, "sites")
+}
+
+// syncDomainCaddy renders the Caddy site config and applies it via Validate-Before-Reload.
+// In Sandbox mode, writes the candidate site file under <DataDir>/caddy/sites without touching any host Caddy process.
+func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated bool, err error) {
+	if d == nil {
+		return false, nil
+	}
+	rendered, err := s.webDriver.RenderConfig(ctx, webstack.SiteConfig{
+		Domain:          d.Name,
+		DocumentRoot:    d.DocumentRoot,
+		RuntimeType:     d.RuntimeType,
+		RuntimeVersion:  d.RuntimeVersion,
+		ProxyTarget:     d.ProxyTarget,
+		SSLEnabled:      d.SSLEnabled,
+		ForceHTTPS:      d.ForceHTTPS,
+		MaintenanceMode: d.MaintenanceMode,
+		IPAddress:       d.IPAddress,
+	})
+	if err != nil {
+		return false, err
+	}
+	caddyBin := ""
+	if !s.cfg.Sandbox {
+		if p, lErr := exec.LookPath("caddy"); lErr == nil {
+			caddyBin = p
+		}
+	}
+	sitesDir := filepath.Join(s.cfg.DataDir, "caddy", "sites")
+	return webstack.WriteValidateAndReload(ctx, sitesDir, caddyBin, d.Name, rendered)
 }
 
 // --- Domains & Web/Caddy ---
@@ -47,6 +79,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	caddyValidated, _ := s.syncDomainCaddy(r.Context(), created)
 
 	// Optional automatic Cloudflare Zone + DNS sync + Automatic Tunnel if connected
 	cfSynced := 0
@@ -87,6 +120,13 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		"user":    ac.User.Username,
 	})
 
+	s.coreSvc.EmitWebhookEvent(r.Context(), "domain.created", map[string]any{
+		"id":      created.ID,
+		"name":    created.Name,
+		"runtime": created.RuntimeType,
+		"user":    ac.User.Username,
+	})
+
 	impName := ""
 	if ac.Impersonator != nil {
 		impName = ac.Impersonator.Username
@@ -94,6 +134,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName, "domain.created", created.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"domain":            created,
+		"caddy_validated":   caddyValidated,
 		"cloudflare_synced": cfSynced,
 		"cloudflare_tunnel": cfTunnelCreated,
 	})
@@ -142,8 +183,9 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	caddyValidated, _ := s.syncDomainCaddy(r.Context(), updated)
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.updated", updated.Name, r.RemoteAddr, "")
-	writeJSON(w, http.StatusOK, map[string]any{"domain": updated})
+	writeJSON(w, http.StatusOK, map[string]any{"domain": updated, "caddy_validated": caddyValidated})
 }
 
 func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +197,7 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	_ = os.Remove(filepath.Join(s.cfg.DataDir, "caddy", "sites", d.Name+".caddy"))
 	s.hookBus.DoAction(r.Context(), "domain.deleted", map[string]any{"id": d.ID, "name": d.Name})
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.deleted", d.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})

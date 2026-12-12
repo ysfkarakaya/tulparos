@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/tulparos/tulparos/internal/osadapter"
 	"github.com/tulparos/tulparos/internal/version"
@@ -22,6 +26,8 @@ type InstallOptions struct {
 	SourceBinary    string
 	RegisterService bool
 	AddFirewall     bool
+	OSUsers         []string
+	ScheduledTasks  []string
 }
 
 // UninstallOptions configures a Zero-Trace TulparOS removal.
@@ -110,17 +116,33 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		}
 	}
 
-	// 3. Write default tulpar.yaml config.
-	cfgYAML := fmt.Sprintf("host: 0.0.0.0\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
-		opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
-	if err := os.WriteFile(filepath.Join(absRoot, "config", "tulpar.yaml"), []byte(cfgYAML), 0o640); err != nil {
-		return nil, fmt.Errorf("write tulpar.yaml: %w", err)
+	// 3. Preserve pre-existing tulpar.yaml if present; otherwise write default config.
+	cfgPath := filepath.Join(absRoot, "config", "tulpar.yaml")
+	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
+		cfgYAML := fmt.Sprintf("host: 0.0.0.0\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
+			opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o640); err != nil {
+			return nil, fmt.Errorf("write tulpar.yaml: %w", err)
+		}
 	}
 
+	// Incremental manifest persistence: save immediately so any subsequent failure can be cleanly rolled back.
 	manifest := NewManifest(absRoot, version.Version, opts.PanelPort)
 	manifest.RecordPathEntry(filepath.Join(absRoot, "bin"))
+	for _, u := range opts.OSUsers {
+		if err := m.adapter.EnsureUser(ctx, u); err != nil {
+			return nil, fmt.Errorf("ensure OS user %s: %w", u, err)
+		}
+		manifest.RecordOSUser(u)
+	}
+	for _, tName := range opts.ScheduledTasks {
+		manifest.RecordTask(tName)
+	}
+	if err := manifest.Save(); err != nil {
+		return nil, fmt.Errorf("save initial install-manifest.json: %w", err)
+	}
 
-	// 4. Register firewall rules (recorded in manifest BEFORE/ON creation for Zero-Trace rollback).
+	// 4. Register firewall rules (recorded & saved incrementally in manifest for Zero-Trace rollback).
 	if opts.AddFirewall {
 		ruleName := fmt.Sprintf("TulparOS-Panel-%d", opts.PanelPort)
 		if err := m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
@@ -133,6 +155,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("add firewall rule: %w", err)
 		}
 		manifest.RecordFirewallRule(ruleName)
+		_ = manifest.Save()
 	}
 
 	// 5. Register TulparOS-Core OS service.
@@ -161,6 +184,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("register core service: %w", err)
 		}
 		manifest.RecordService(svcName)
+		_ = manifest.Save()
 	}
 
 	if err := manifest.Save(); err != nil {
@@ -187,7 +211,7 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 
 	report := &UninstallReport{RootDir: absRoot}
 
-	// 1. Optional --keep-data backup of sites/ and data/backups/.
+	// 1. Optional --keep-data backup of sites/, data/backups/, WAL-safe tulpar.db, master.key, and tulpar.yaml.
 	if opts.KeepData {
 		backupDir := opts.BackupDir
 		if backupDir == "" {
@@ -198,6 +222,20 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		}
 		if err := copyDirIfExists(filepath.Join(absRoot, "data", "backups"), filepath.Join(backupDir, "backups")); err != nil {
 			return nil, fmt.Errorf("preserve backups: %w", err)
+		}
+		dbSrc := filepath.Join(absRoot, "data", "tulpar.db")
+		if _, statErr := os.Stat(dbSrc); statErr == nil {
+			if err := snapshotSQLiteWAL(ctx, dbSrc, filepath.Join(backupDir, "data", "tulpar.db")); err != nil {
+				return nil, fmt.Errorf("preserve tulpar.db: %w", err)
+			}
+		}
+		keySrc := filepath.Join(absRoot, "data", "master.key")
+		if _, statErr := os.Stat(keySrc); statErr == nil {
+			_ = copyFile(keySrc, filepath.Join(backupDir, "data", "master.key"), 0o600)
+		}
+		cfgSrc := filepath.Join(absRoot, "config", "tulpar.yaml")
+		if _, statErr := os.Stat(cfgSrc); statErr == nil {
+			_ = copyFile(cfgSrc, filepath.Join(backupDir, "config", "tulpar.yaml"), 0o640)
 		}
 		report.BackupSavedTo = backupDir
 	}
@@ -265,11 +303,11 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 		return err
 	}
 
-	// 1. Snapshot tulpar.db before upgrading (plan.md §11.1).
+	// 1. WAL-safe snapshot of tulpar.db before upgrading (plan.md §11.1).
 	dbFile := filepath.Join(absRoot, "data", "tulpar.db")
 	dbBackup := fmt.Sprintf("%s.pre-update-%d.bak", dbFile, time.Now().Unix())
 	if _, err := os.Stat(dbFile); err == nil {
-		if err := copyFile(dbFile, dbBackup, 0o640); err != nil {
+		if err := snapshotSQLiteWAL(ctx, dbFile, dbBackup); err != nil {
 			return fmt.Errorf("backup tulpar.db: %w", err)
 		}
 	}
@@ -338,6 +376,36 @@ func sameFile(a, b string) bool {
 	ai, err1 := os.Stat(a)
 	bi, err2 := os.Stat(b)
 	return err1 == nil && err2 == nil && os.SameFile(ai, bi)
+}
+
+// snapshotSQLiteWAL performs a consistent WAL-safe SQLite snapshot via VACUUM INTO,
+// falling back to copyFile if the source file is not a valid SQLite database.
+func snapshotSQLiteWAL(ctx context.Context, srcDB, dstDB string) error {
+	if err := os.MkdirAll(filepath.Dir(dstDB), 0o750); err != nil {
+		return err
+	}
+	_ = os.Remove(dstDB)
+	hdr := make([]byte, 16)
+	if f, err := os.Open(srcDB); err == nil {
+		_, _ = io.ReadFull(f, hdr)
+		_ = f.Close()
+	}
+	if !strings.HasPrefix(string(hdr), "SQLite format 3") {
+		return copyFile(srcDB, dstDB, 0o640)
+	}
+	dsn := "file:" + filepath.ToSlash(srcDB) + "?_pragma=busy_timeout(5000)&mode=ro"
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return copyFile(srcDB, dstDB, 0o640)
+	}
+	escaped := strings.ReplaceAll(filepath.ToSlash(dstDB), "'", "''")
+	_, vErr := conn.ExecContext(ctx, "VACUUM INTO '"+escaped+"'")
+	_ = conn.Close()
+	if vErr != nil {
+		_ = os.Remove(dstDB)
+		return copyFile(srcDB, dstDB, 0o640)
+	}
+	return nil
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {

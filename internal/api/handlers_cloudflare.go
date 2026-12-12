@@ -216,8 +216,14 @@ func (s *Server) handleGetTunnelLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 }
 
-// Close stops all background managed connector child processes and the built-in Site Router cleanly.
+// Close stops all background workers, watchdog, managed connector child processes, and the Site Router cleanly.
 func (s *Server) Close() {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	if s.fcgiPool != nil {
+		s.fcgiPool.Stop()
+	}
 	if s.siteRouter != nil {
 		s.siteRouter.Stop()
 	}

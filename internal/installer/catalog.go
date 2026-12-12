@@ -44,6 +44,22 @@ func LoadCatalog() (*ServiceCatalog, error) {
 	return &c, nil
 }
 
+// Find looks up a pinned artifact for a service and OS/architecture pair (e.g. "windows-amd64").
+func (c *ServiceCatalog) Find(service, goos, goarch string) (CatalogArtifact, bool) {
+	if c == nil {
+		return CatalogArtifact{}, false
+	}
+	svc, ok := c.Services[service]
+	if !ok {
+		return CatalogArtifact{}, false
+	}
+	art, ok := svc.Artifacts[goos+"-"+goarch]
+	if !ok || art.URL == "" {
+		return CatalogArtifact{}, false
+	}
+	return art, true
+}
+
 // ComputeSHA256 returns the lowercase hex SHA-256 hash of a file on disk.
 func ComputeSHA256(filePath string) (string, error) {
 	f, err := os.Open(filePath)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tulparos/tulparos/internal/db"
 	"github.com/tulparos/tulparos/internal/hooks"
@@ -62,20 +63,22 @@ type Manager struct {
 	logger     *slog.Logger
 	safeMode   bool
 
-	mu       sync.RWMutex
-	runtimes map[string]*SandboxJSRuntime
+	mu          sync.RWMutex
+	runtimes    map[string]*SandboxJSRuntime
+	rpcRuntimes map[string]*ProcessRPCRuntime
 }
 
 // NewManager constructs a Plugin Manager and boots active plugins (unless safeMode is true).
 func NewManager(store *db.Store, bus *hooks.Bus, pluginsDir string, safeMode bool, logger *slog.Logger) *Manager {
 	_ = os.MkdirAll(pluginsDir, 0o750)
 	m := &Manager{
-		store:      store,
-		bus:        bus,
-		pluginsDir: pluginsDir,
-		logger:     logger,
-		safeMode:   safeMode,
-		runtimes:   make(map[string]*SandboxJSRuntime),
+		store:       store,
+		bus:         bus,
+		pluginsDir:  pluginsDir,
+		logger:      logger,
+		safeMode:    safeMode,
+		runtimes:    make(map[string]*SandboxJSRuntime),
+		rpcRuntimes: make(map[string]*ProcessRPCRuntime),
 	}
 	if !safeMode {
 		m.bootActivePlugins(context.Background())
@@ -273,6 +276,27 @@ func (m *Manager) Activate(ctx context.Context, id string) error {
 		m.mu.Lock()
 		m.runtimes[id] = rt
 		m.mu.Unlock()
+	} else if rec.Runtime == "process-rpc" {
+		entryPath := filepath.Join(m.pluginsDir, id, filepath.Clean(rec.Manifest.Entry))
+		rpcRt, err := StartProcessRPC(context.Background(), id, entryPath)
+		if err != nil {
+			m.setError(ctx, id, err.Error())
+			return err
+		}
+		hCtx, hCancel := context.WithTimeout(ctx, 5*time.Second)
+		_, hErr := rpcRt.Call(hCtx, "health", nil)
+		hCancel()
+		if hErr != nil {
+			_ = rpcRt.Close()
+			m.setError(ctx, id, "process-rpc health check failed: "+hErr.Error())
+			return fmt.Errorf("process-rpc health check failed: %w", hErr)
+		}
+		m.mu.Lock()
+		if prev, ok := m.rpcRuntimes[id]; ok {
+			_ = prev.Close()
+		}
+		m.rpcRuntimes[id] = rpcRt
+		m.mu.Unlock()
 	}
 
 	_, err = m.store.Writer.ExecContext(ctx, `UPDATE plugins SET status='active', last_error='', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, id)
@@ -284,6 +308,10 @@ func (m *Manager) Deactivate(ctx context.Context, id string) error {
 	m.bus.UnregisterPlugin(id)
 	m.mu.Lock()
 	delete(m.runtimes, id)
+	if rpcRt, ok := m.rpcRuntimes[id]; ok {
+		_ = rpcRt.Close()
+		delete(m.rpcRuntimes, id)
+	}
 	m.mu.Unlock()
 	_, err := m.store.Writer.ExecContext(ctx, `UPDATE plugins SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, id)
 	return err

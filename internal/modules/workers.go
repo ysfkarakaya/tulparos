@@ -247,6 +247,22 @@ func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox boo
 			}
 		}
 	}()
+
+	// Automatic periodic DDNS Watcher every 5 minutes (only fires when ddns_config.enabled == 1)
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if cfg, err := h.GetDDNSConfig(ctx); err == nil && cfg.Enabled {
+					_, _, _ = h.SyncDDNSIP(ctx, "")
+				}
+			}
+		}
+	}()
 }
 
 // --- 3. Real Outbound Alert & Webhook HTTP Dispatcher (Telegram / Discord / HMAC Webhook) ---

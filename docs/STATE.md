@@ -20,14 +20,18 @@
   - Gerçek `git clone/fetch/reset` + Build Komutu Yürütücüsü (`internal/modules/git_runner.go`).
   - Tier 2 `process-rpc` Harici Binary Eklenti Çalıştırıcısı (`internal/plugin/runtime_rpc.go`).
 - **Paket C (Pro UI & Otomatik Yayın):**
-  - **CodeMirror 6** sözdizimi renklendirmeli kod editörü (`web/src/components/CodeEditor.tsx`).
-  - **xterm.js + Go WebSocket (`/api/v1/terminal/ws`)** gerçek etkileşimli alt konsol (`web/src/components/WebTerminal.tsx`).
-  - **Mail Queue** yönetimi (`007_queue_ddns.sql` + `HostingModulesView.tsx`) ve **DDNS** arayüzü.
-  - **TulparOS Sistem & Git Güncelleme Merkezi (`updater.go`, `handlers_updater.go`, `TulparOSAboutView.tsx`):** Sol menü altındaki tıklanabilir `TulparOS` butonu üzerinden sürüm/sistem/Git bilgileri, GitHub'dan anlık commit & release denetimi (`/system/update/check`) ve temiz çalışma dizininde tek tıkla `git pull` güncellemesi (`/system/update/apply`).
-  - **TulparOS Canlı Web Sunucusu (`011_site_router.sql`, `internal/webstack/site_router.go`, `SiteRouterControl.tsx`):** Tek tıkla açılıp kapatılabilen dahili çoklu-domain HTTP/PHP/Proxy sunucusu (`127.0.0.1:8088`), açıldığında aktif Cloudflare tünellerini otomatik bu porta senkronlar ve canlı trafik loglarını gösterir.
-  - **Birleşik Cloudflare Entegrasyonu & Hibrit Canlı/Simülasyon `cloudflared` (`008_cloudflare.sql`, `009_cf_autotunnel.sql`, `010_cf_live_connector.sql`, `cloudflare.go`, `cloudflared_runner.go`, `CloudflarePanel.tsx`):** Gerçek Cloudflare API v4 doğrulaması (AES-256-GCM Vault), `.com.tr` uyumlu Zone eşleme, özel LAN IP koruması, kök domainde otomatik `@ + www` Tunnel Ingress/CNAME, 4 adımlı Token Rehberi, tek tıkla açılıp kapatılabilen **Gerçek `cloudflared` / Simülasyon** anahtarı, izole `.dev-data/bin/cloudflared` indirici ve canlı tünel logları (`/tunnels/{id}/logs`).
-  - **`React.lazy` + `manualChunks` Code-Splitting** (ana bundle `537 kB → 94 kB`, gzip `29 kB`).
-  - **GitHub Release Pipeline** (`.github/workflows/release.yml`: Windows `amd64`, Linux `amd64` & `arm64`, `SHA256SUMS.txt`).
+  - **CodeMirror 6** sözdizimi renklendirmeli kod editörü, **xterm.js + WebSocket** alt konsol, **Mail Queue**, **DDNS** ve **`React.lazy` Code-Splitting**.
+  - **TulparOS Sistem, Güncelleme & Denetim Merkezi (`/tulparos`):** GitHub commit/release denetimi, tek tıkla `git pull`, **DB ↔ OS Gerçeklik Denetimi (`/api/v1/system/reconcile`)**, **Platform Yetenek Matrisi** ve **Kalıcı Görev Geçmişi (`/api/v1/jobs`)**.
+  - **TulparOS Canlı Web Sunucusu (`011_site_router.sql`, `site_router.go`):** Tek tıkla açılıp kapatılabilen dahili çoklu-domain HTTP/PHP/Proxy sunucusu (`127.0.0.1:8088`), aktif Cloudflare tünellerini otomatik senkronlar.
+  - **Birleşik Cloudflare Entegrasyonu & Hibrit Canlı/Simülasyon `cloudflared` (`TunnelsWorkspace.tsx`):** Temiz 4 sekmeli tünel çalışma alanı, `.com.tr` uyumlu Zone eşleme, `@ + www` otomatik ingress/CNAME, tek tıkla Canlı/Simülasyon `cloudflared` anahtarı.
+  - **Modern Domain Hub (`DomainHubTabs.tsx`):** Sakin 6 sekmeli yönetim merkezi (Genel & Hızlı Kurulum, Dosyalar, Web & SSL, DNS & Cloudflare, Servisler, Geliştirici).
+- **Üretim Sertleştirme & Gerçek Motor Bağlantıları (Denetim Düzeltmeleri):**
+  - **HATA 01 (Yedekleme):** Sahte `completed` kaldırıldı; kaynak dizini / uzak hedef (`RESTIC_REPOSITORY`) doğrulaması, `VACUUM INTO` WAL SQLite anlık görüntüsü ve `zip.OpenReader` bütünlük doğrulaması eklendi (`engine='zip-local'` / `'restic'`).
+  - **HATA 02 (Migration):** 32 MiB sessiz kesme kaldırıldı; diskten akışlı okuma (1 GiB arşiv / 512 MiB dosya), taşmada açık hata + otomatik staging geri alma (`rolled_back`) ve gerçek BIND `.db` DNS içe aktarma eklendi.
+  - **HATA 03 & 06 (PHP & WordPress):** `LoadCatalog` + `DownloadAndExtract` + gerçek `--version` doğrulaması (`VerifyRuntimeBinary`) ve gerçek `wordpress.org/latest.zip` indirme/açma + tuzlu `wp-config.php` + staging URL dönüşümü bağlandı; kurulum yoksa dürüstçe `simulated` işaretlenir.
+  - **HATA 04 & 05 (Git Deploy & OS Limitleri):** `TriggerGitDeploy` gerçek `RunRealGitDeploy`'a bağlandı; Windows Job Objects (`SetInformationJobObject` + açık handle haritası) ve Linux cgroups v2 (`systemctl` hata kontrolü) dürüst `enforced` takibiyle sertleştirildi.
+  - **Motor Bağlantıları & Zero-Trace:** `TestAlertChannel → DispatchAlertHTTP`, `EmitWebhookEvent → DispatchWebhook`, 5 dk periyodik DDNS işçisi, `supervisor.NewWatchdog`, `WriteValidateAndReload` + `NewFastCGIPool`, Tier-2 `StartProcessRPC` ve WAL-güvenli (`VACUUM INTO`) artımlı manifest kurucu (`installer.go`) bağlandı.
+  - **Kalıcı Görev Yöneticisi (`012_jobs.sql`, `jobs.go`) & Gerçeklik Denetleyicisi (`reconciler.go`) + Gerçek-Çıktı Testleri (`hardening_test.go`).**
 
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).

@@ -39,3 +39,32 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 	info := modules.CheckForUpdates(r.Context(), s.serverModeLabel(), s.cfg.DataDir)
 	writeJSON(w, http.StatusOK, map[string]any{"result": res, "about": info})
 }
+
+func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.hostingSvc.ListJobs(r.Context(), 60)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *Server) handleSystemReconcile(w http.ResponseWriter, r *http.Request) {
+	srRunning := false
+	srAddr := ""
+	if s.siteRouter != nil {
+		st := s.siteRouter.Status()
+		srRunning = st.Running
+		srAddr = st.ListenAddr
+	}
+	rep, err := s.hostingSvc.ReconcileSystem(r.Context(), modules.ReconcileInput{
+		Sandbox:           s.cfg.Sandbox,
+		SiteRouterRunning: srRunning,
+		SiteRouterAddr:    srAddr,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+}

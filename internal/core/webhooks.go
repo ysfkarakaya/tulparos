@@ -54,3 +54,65 @@ func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data 
 	}
 	return resp.StatusCode, nil
 }
+
+// EmitWebhookEvent delivers an HMAC-SHA256 signed event to all enabled webhooks subscribed to event (or "*").
+func (s *Service) EmitWebhookEvent(ctx context.Context, event string, data any) {
+	rows, err := s.store.Reader.QueryContext(ctx, `
+		SELECT url, events, secret_enc FROM webhooks WHERE active = 1
+	`)
+	if err != nil {
+		return
+	}
+	type wh struct{ url, events, sec string }
+	var targets []wh
+	for rows.Next() {
+		var w wh
+		if rows.Scan(&w.url, &w.events, &w.sec) == nil {
+			targets = append(targets, w)
+		}
+	}
+	_ = rows.Close()
+
+	for _, w := range targets {
+		if w.events != "*" && w.events != "" && !containsEvent(w.events, event) {
+			continue
+		}
+		sec := w.sec
+		if s.vault != nil && sec != "" {
+			if dec, dErr := s.vault.Decrypt(sec); dErr == nil {
+				sec = dec
+			}
+		}
+		go func(targetURL, secret string) {
+			_, _ = DispatchWebhook(context.Background(), targetURL, secret, event, data)
+		}(w.url, sec)
+	}
+}
+
+func containsEvent(csv, target string) bool {
+	for _, part := range splitComma(csv) {
+		if part == target || part == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func splitComma(s string) []string {
+	var out []string
+	cur := ""
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' || s[i] == ' ' {
+			if cur != "" {
+				out = append(out, cur)
+				cur = ""
+			}
+		} else {
+			cur += string(s[i])
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}

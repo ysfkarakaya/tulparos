@@ -39,13 +39,13 @@ func TestRuntimeManagerLifecycle(t *testing.T) {
 		t.Fatalf("expected error setting available runtime as default")
 	}
 
-	// Install php-8.4
+	// Install php-8.4 (marks 'installed' ONLY if a real executable php binary is verified, else honestly 'simulated')
 	rt, err := svc.InstallOrUpdateRuntime(ctx, "php-8.4", rtDir)
 	if err != nil {
 		t.Fatalf("install php-8.4: %v", err)
 	}
-	if rt.Status != "installed" || rt.InstalledVersion != "8.4.5" {
-		t.Fatalf("unexpected installed state: %+v", rt)
+	if (rt.Status != "installed" && rt.Status != "simulated") || rt.InstalledVersion != "8.4.5" {
+		t.Fatalf("unexpected runtime install state: %+v", rt)
 	}
 
 	// Set php-8.4 as default
@@ -81,8 +81,8 @@ func TestRuntimeManagerLifecycle(t *testing.T) {
 		if r.ID == "php-8.5" {
 			found85 = true
 		}
-		if r.ID == "php-8.3" && r.Status != "installed" {
-			t.Fatalf("expected php-8.3 to be installed after auto-update, got %s", r.Status)
+		if r.ID == "php-8.3" && r.Status != "installed" && r.Status != "simulated" {
+			t.Fatalf("expected php-8.3 to be installed or simulated after auto-update, got %s", r.Status)
 		}
 	}
 	if !found85 {

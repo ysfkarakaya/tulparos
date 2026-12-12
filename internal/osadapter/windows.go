@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -16,11 +18,14 @@ import (
 )
 
 // NativeAdapter implements OSAdapter for Windows using Windows SCM and Defender Firewall.
-type NativeAdapter struct{}
+type NativeAdapter struct {
+	mu   sync.Mutex
+	jobs map[string]windows.Handle
+}
 
 // NewNative returns the platform-native OSAdapter for Windows.
 func NewNative() OSAdapter {
-	return &NativeAdapter{}
+	return &NativeAdapter{jobs: make(map[string]windows.Handle)}
 }
 
 func (w *NativeAdapter) Mode() string           { return "windows" }
@@ -285,6 +290,7 @@ func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error {
 }
 
 // ApplyResourceLimit enforces CPU & Memory caps via Windows Job Objects (plan.md §10).
+// Keeps the Job Object handle open in memory so OS-level memory/process limits remain active.
 func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimitSpec) (string, error) {
 	jobName, err := windows.UTF16PtrFromString("Local\\TulparOS-" + spec.Tenant)
 	if err != nil {
@@ -292,9 +298,38 @@ func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimit
 	}
 	handle, err := windows.CreateJobObject(nil, jobName)
 	if err != nil {
-		return "windows-job-objects", err
+		return "windows-job-objects", fmt.Errorf("create windows job object: %w", err)
 	}
-	_ = windows.CloseHandle(handle)
+
+	var ext windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	ext.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if spec.RAMLimitMB > 0 {
+		ext.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		ext.JobMemoryLimit = uintptr(spec.RAMLimitMB) * 1024 * 1024
+	}
+	if spec.MaxProcs > 0 {
+		ext.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+		ext.BasicLimitInformation.ActiveProcessLimit = uint32(spec.MaxProcs)
+	}
+	if _, err := windows.SetInformationJobObject(
+		handle,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&ext)),
+		uint32(unsafe.Sizeof(ext)),
+	); err != nil {
+		_ = windows.CloseHandle(handle)
+		return "windows-job-objects", fmt.Errorf("set job object limits: %w", err)
+	}
+
+	w.mu.Lock()
+	if w.jobs == nil {
+		w.jobs = make(map[string]windows.Handle)
+	}
+	if prev, ok := w.jobs[spec.Tenant]; ok && prev != 0 && prev != handle {
+		_ = windows.CloseHandle(prev)
+	}
+	w.jobs[spec.Tenant] = handle
+	w.mu.Unlock()
 	return "windows-job-objects", nil
 }
 

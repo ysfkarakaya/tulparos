@@ -28,6 +28,7 @@ import (
 	"github.com/tulparos/tulparos/internal/osadapter"
 	"github.com/tulparos/tulparos/internal/plugin"
 	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/supervisor"
 	"github.com/tulparos/tulparos/internal/version"
 	"github.com/tulparos/tulparos/internal/webstack"
 )
@@ -45,6 +46,9 @@ type Server struct {
 	pluginMgr  *plugin.Manager
 	webDriver  webstack.WebDriver
 	siteRouter *webstack.SiteRouter
+	fcgiPool   *webstack.FastCGIPool
+	watchdog   *supervisor.Watchdog
+	bgCancel   context.CancelFunc
 	bfGuard    *auth.BruteForceGuard
 	uiFS      fs.FS
 	logger    *slog.Logger
@@ -83,14 +87,36 @@ func NewServer(
 		logger:    logger,
 		startedAt: time.Now(),
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	s.bgCancel = bgCancel
 	s.siteRouter = webstack.NewSiteRouter(func(ctx context.Context) ([]core.Domain, error) {
 		return s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
 	}, filepath.Join(cfg.DataDir, "runtimes"))
-	s.restoreSiteRouter(context.Background())
+	phpCGIBin := "php-cgi"
+	if runtime.GOOS == "windows" {
+		phpCGIBin = "php-cgi.exe"
+	}
+	s.fcgiPool = webstack.NewFastCGIPool(webstack.FastCGIPoolConfig{
+		Channel:    "8.3",
+		BinaryPath: filepath.Join(cfg.DataDir, "runtimes", "php", "8.3", phpCGIBin),
+		BasePort:   9100,
+		Workers:    4,
+	})
+	if !cfg.Sandbox {
+		_ = s.fcgiPool.Start(bgCtx)
+	}
+	s.restoreSiteRouter(bgCtx)
 	s.hostingSvc.SetSandboxMode(cfg.Sandbox)
-	s.hostingSvc.RestoreCloudflareConnectors(context.Background())
-	s.hostingSvc.SeedDefaultRuntimes(context.Background(), filepath.Join(cfg.DataDir, "runtimes"))
-	s.hostingSvc.StartBackgroundWorkers(context.Background(), cfg.Sandbox)
+	s.hostingSvc.RestoreCloudflareConnectors(bgCtx)
+	s.hostingSvc.SeedDefaultRuntimes(bgCtx, filepath.Join(cfg.DataDir, "runtimes"))
+	s.hostingSvc.StartBackgroundWorkers(bgCtx, cfg.Sandbox)
+	s.watchdog = supervisor.NewWatchdog(adapter, 30*time.Second, func(svcName string, failures int, lastErr error) {
+		msg := fmt.Sprintf("Service %s failed %d consecutive times: %v", svcName, failures, lastErr)
+		s.coreSvc.RecordAudit(context.Background(), "watchdog", "", "service.alert", svcName, "127.0.0.1", msg)
+		s.hostingSvc.NotifyAlertChannels(context.Background(), "TulparOS Watchdog Alert", msg)
+	})
+	s.watchdog.Watch("tulpar-web-caddy")
+	go s.watchdog.Start(bgCtx)
 	s.seedInitialAudit()
 	s.router = s.buildRouter()
 	return s
@@ -323,6 +349,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/system/about", s.handleSystemAbout)
 			r.Post("/system/update/check", s.handleSystemUpdateCheck)
 			r.Post("/system/update/apply", s.handleSystemUpdateApply)
+			r.Get("/system/reconcile", s.handleSystemReconcile)
+			r.Get("/jobs", s.handleListJobs)
 			r.Get("/mail/queue", s.handleListMailQueue)
 			r.Post("/mail/queue", s.handleEnqueueMail)
 			r.Post("/mail/queue/{id}/retry", s.handleRetryMailQueue)

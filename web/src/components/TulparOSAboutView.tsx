@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Copy,
@@ -8,6 +9,8 @@ import {
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
+  Layers,
+  ListChecks,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -72,6 +75,48 @@ interface UpdateApplyResult {
   needs_rebuild: boolean;
 }
 
+interface ReconcileItem {
+  resource: string;
+  category: string;
+  panel_state: string;
+  actual_state: string;
+  status: 'ok' | 'drift' | 'simulated' | 'missing';
+  detail?: string;
+}
+
+interface PlatformCapability {
+  module: string;
+  label: string;
+  status: 'ready' | 'needs_install' | 'needs_config' | 'simulated' | 'unsupported';
+  platform: string;
+  detail: string;
+}
+
+interface SystemReconcileReport {
+  summary: {
+    total: number;
+    ok: number;
+    drift: number;
+    simulated: number;
+    os: string;
+    arch: string;
+    sandbox: boolean;
+    checked_at: string;
+  };
+  checks: ReconcileItem[];
+  capabilities: PlatformCapability[];
+}
+
+interface PersistentJob {
+  id: string;
+  kind: string;
+  target: string;
+  status: string;
+  message: string;
+  started_at: string;
+  finished_at?: string;
+}
+
 interface Props {
   currentUser: User;
   onToast: (msg: string) => void;
@@ -82,10 +127,39 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
   const { t } = useTranslation();
   const isAdmin = currentUser.role === 'admin';
 
+  const [aboutTab, setAboutTab] = useState<'updates' | 'reconcile' | 'jobs'>('updates');
   const [about, setAbout] = useState<SystemAboutInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyRes, setApplyRes] = useState<UpdateApplyResult | null>(null);
+  const [reconcile, setReconcile] = useState<SystemReconcileReport | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [jobs, setJobs] = useState<PersistentJob[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+
+  const loadReconcile = useCallback(async () => {
+    setReconciling(true);
+    try {
+      const res = await api<{ report: SystemReconcileReport }>('/api/v1/system/reconcile');
+      setReconcile(res.report);
+    } catch {
+      // ignore
+    } finally {
+      setReconciling(false);
+    }
+  }, []);
+
+  const loadJobs = useCallback(async () => {
+    setLoadingJobs(true);
+    try {
+      const res = await api<{ jobs: PersistentJob[] }>('/api/v1/jobs');
+      setJobs(res.jobs || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingJobs(false);
+    }
+  }, []);
 
   const checkUpdates = useCallback(
     async (silent = false) => {
@@ -124,7 +198,9 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
         // ignore
       }
     })();
-  }, [checkUpdates, onUpdateStatus]);
+    void loadReconcile();
+    void loadJobs();
+  }, [checkUpdates, loadJobs, loadReconcile, onUpdateStatus]);
 
   const applyGitUpdate = async () => {
     setApplying(true);
@@ -334,7 +410,48 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
         )}
       </section>
 
-      {/* 2-Column Grid: System Info + Upstream GitHub Changelog */}
+      {/* Section Tabs: Updates | Reality Audit & Capabilities | Persistent Jobs */}
+      <div className="tabs-bar" style={{ marginBottom: 0 }}>
+        <button
+          type="button"
+          className={`tab-btn ${aboutTab === 'updates' ? 'active' : ''}`}
+          onClick={() => setAboutTab('updates')}
+        >
+          <ShieldCheck size={13} />
+          <span>{t('systemHealth.tabUpdates')}</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${aboutTab === 'reconcile' ? 'active' : ''}`}
+          onClick={() => {
+            setAboutTab('reconcile');
+            void loadReconcile();
+          }}
+        >
+          <Activity size={13} />
+          <span>{t('systemHealth.tabReconcile')}</span>
+          {reconcile && reconcile.summary.drift > 0 && (
+            <span className="badge badge-danger mono" style={{ fontSize: 10 }}>
+              {reconcile.summary.drift}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${aboutTab === 'jobs' ? 'active' : ''}`}
+          onClick={() => {
+            setAboutTab('jobs');
+            void loadJobs();
+          }}
+        >
+          <ListChecks size={13} />
+          <span>{t('systemHealth.tabJobs')}</span>
+          <span className="badge mono" style={{ fontSize: 10 }}>{jobs.length}</span>
+        </button>
+      </div>
+
+      {/* Tab 1: System Info + Upstream GitHub Changelog */}
+      {aboutTab === 'updates' && (
       <div className="form-grid-2" style={{ alignItems: 'start' }}>
         {/* Left: System & Architecture Details */}
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -453,6 +570,208 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
           </div>
         </section>
       </div>
+      )}
+
+      {/* Tab 2: DB <-> OS Reconciler & Platform Capability Matrix */}
+      {aboutTab === 'reconcile' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <div>
+                <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <Activity size={15} color="var(--accent-primary)" />
+                  <span>{t('systemHealth.reconcileTitle')}</span>
+                </h3>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {t('systemHealth.reconcileDesc')}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                disabled={reconciling}
+                onClick={() => void loadReconcile()}
+              >
+                {reconciling ? <Loader2 size={13} className="t-spin" /> : <RefreshCw size={13} />}
+                <span>{t('systemHealth.reconcileBtn')}</span>
+              </button>
+            </div>
+
+            {reconcile && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <span className="badge badge-ok mono">
+                  {t('systemHealth.sumOk')}: {reconcile.summary.ok}
+                </span>
+                <span className={`badge mono ${reconcile.summary.drift > 0 ? 'badge-danger' : ''}`}>
+                  {t('systemHealth.sumDrift')}: {reconcile.summary.drift}
+                </span>
+                <span className="badge badge-warn mono">
+                  {t('systemHealth.sumSimulated')}: {reconcile.summary.simulated}
+                </span>
+                <span className="badge mono">
+                  {reconcile.summary.os}/{reconcile.summary.arch} {reconcile.summary.sandbox ? '· sandbox' : '· native'}
+                </span>
+              </div>
+            )}
+
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>{t('systemHealth.colResource')}</th>
+                    <th>{t('systemHealth.colPanel')}</th>
+                    <th>{t('systemHealth.colActual')}</th>
+                    <th>{t('systemHealth.colResult')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(reconcile?.checks || []).map((c, idx) => (
+                    <tr key={`${c.resource}-${idx}`}>
+                      <td style={{ fontWeight: 500 }}>{c.resource}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>{c.panel_state}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        <div>{c.actual_state}</div>
+                        {c.detail && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.detail}</div>}
+                      </td>
+                      <td>
+                        <span
+                          className={`badge mono ${
+                            c.status === 'ok'
+                              ? 'badge-ok'
+                              : c.status === 'simulated'
+                                ? 'badge-warn'
+                                : 'badge-danger'
+                          }`}
+                        >
+                          {c.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!reconcile || reconcile.checks.length === 0) && (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                        {t('systemHealth.noChecks')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Layers size={15} color="var(--accent-primary)" />
+                <span>{t('systemHealth.capsTitle')}</span>
+              </h3>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {t('systemHealth.capsDesc')}
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+              {(reconcile?.capabilities || []).map((cap) => (
+                <div
+                  key={cap.module}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 9,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-canvas)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{cap.label}</span>
+                    <span
+                      className={`badge mono ${
+                        cap.status === 'ready'
+                          ? 'badge-ok'
+                          : cap.status === 'simulated' || cap.status === 'needs_config'
+                            ? 'badge-warn'
+                            : 'badge-danger'
+                      }`}
+                      style={{ fontSize: 10 }}
+                    >
+                      {cap.status}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>{cap.detail}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 3: Persistent Background Jobs */}
+      {aboutTab === 'jobs' && (
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <div>
+              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <ListChecks size={15} color="var(--accent-primary)" />
+                <span>{t('systemHealth.jobsTitle')}</span>
+              </h3>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {t('systemHealth.jobsDesc')}
+              </div>
+            </div>
+            <button type="button" className="btn" disabled={loadingJobs} onClick={() => void loadJobs()}>
+              {loadingJobs ? <Loader2 size={13} className="t-spin" /> : <RefreshCw size={13} />}
+              <span>{t('systemHealth.reconcileBtn')}</span>
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('systemHealth.colKind')}</th>
+                  <th>{t('systemHealth.colTarget')}</th>
+                  <th>{t('systemHealth.colStatus')}</th>
+                  <th>{t('systemHealth.colMessage')}</th>
+                  <th>{t('systemHealth.colTime')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.map((j) => (
+                  <tr key={j.id}>
+                    <td className="mono" style={{ fontSize: 12 }}>{j.kind}</td>
+                    <td className="mono" style={{ fontSize: 12 }}>{j.target || '—'}</td>
+                    <td>
+                      <span
+                        className={`badge mono ${
+                          j.status === 'completed'
+                            ? 'badge-ok'
+                            : j.status === 'simulated' || j.status === 'running' || j.status === 'verifying'
+                              ? 'badge-warn'
+                              : 'badge-danger'
+                        }`}
+                      >
+                        {j.status}
+                      </span>
+                    </td>
+                    <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{j.message}</td>
+                    <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {j.started_at ? new Date(j.started_at).toLocaleString() : '—'}
+                    </td>
+                  </tr>
+                ))}
+                {jobs.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
+                      {t('systemHealth.noJobs')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

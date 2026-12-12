@@ -298,6 +298,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hookBus.DoAction(r.Context(), "backup.completed", map[string]any{"id": bk.ID, "domain": bk.DomainName, "target": bk.Target})
+	s.coreSvc.EmitWebhookEvent(r.Context(), "backup.created", bk)
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "backup.created", bk.DomainName+" ("+bk.Scope+")", r.RemoteAddr, "")
 	writeJSON(w, http.StatusCreated, map[string]any{"backup": bk})
 }

@@ -7,7 +7,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tulparos/tulparos/internal/core"
@@ -55,22 +60,73 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 		t.Fatalf("toggle tunnel: %v %s", err, nextStatus)
 	}
 
-	// 2. WordPress Toolkit: Install -> Clone Staging -> Push to Live
+	// 2. WordPress Toolkit: Real ZIP download/extract -> wp-includes/version.php parse -> Clone Staging -> Push to Live
+	var wpBuf bytes.Buffer
+	wpZW := zip.NewWriter(&wpBuf)
+	wf1, _ := wpZW.Create("wordpress/wp-includes/version.php")
+	_, _ = wf1.Write([]byte("<?php\n$wp_version = '6.8.1';\n"))
+	wf2, _ := wpZW.Create("wordpress/index.php")
+	_, _ = wf2.Write([]byte("<?php define('WP_USE_THEMES', true);"))
+	_ = wpZW.Close()
+	wpZipBytes := wpBuf.Bytes()
+	wpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(wpZipBytes)
+	}))
+	defer wpSrv.Close()
+	origWPURL := WordPressDownloadURL
+	WordPressDownloadURL = wpSrv.URL + "/latest.zip"
+	defer func() { WordPressDownloadURL = origWPURL }()
+
 	wp, err := svc.InstallWordPress(ctx, admin.ID, dom.ID, "Tulpar Blog", "wpadmin", "admin@faz5.test")
 	if err != nil {
 		t.Fatalf("install wp: %v", err)
 	}
+	if wp.WPVersion != "6.8.1" {
+		t.Fatalf("expected real extracted WP version 6.8.1, got %q", wp.WPVersion)
+	}
+	wpCfgRaw, err := os.ReadFile(filepath.Join(wp.InstallPath, "wp-config.php"))
+	if err != nil || !strings.Contains(string(wpCfgRaw), "AUTH_KEY") || !strings.Contains(string(wpCfgRaw), "https://faz5.test") {
+		t.Fatalf("expected complete salted wp-config.php, err=%v", err)
+	}
 	stg, err := svc.CloneWordPressStaging(ctx, wp.ID)
 	if err != nil || !stg.IsStaging {
 		t.Fatalf("clone staging: %v", err)
+	}
+	stgCfgRaw, err := os.ReadFile(filepath.Join(stg.InstallPath, "wp-config.php"))
+	if err != nil || !strings.Contains(string(stgCfgRaw), stg.SiteURL) {
+		t.Fatalf("expected staging wp-config.php URL rewrite to %s, err=%v", stg.SiteURL, err)
 	}
 	liveURL, err := svc.PushStagingToLive(ctx, stg.ID)
 	if err != nil || liveURL != wp.SiteURL {
 		t.Fatalf("push staging to live: %v %s", err, liveURL)
 	}
 
-	// 3. Git Auto-Deploy + HMAC-SHA256 webhook verification
-	gd, secret, err := svc.CreateGitDeploy(ctx, admin.ID, dom.ID, "https://github.com/tulparos/demo.git", "main", "npm run build")
+	// 3. REAL Git Auto-Deploy (local bare/work repo -> verified real commit SHA) + HMAC-SHA256 webhook
+	srcRepo := filepath.Join(tmp, "origin-repo")
+	_ = os.MkdirAll(srcRepo, 0o755)
+	for _, args := range [][]string{
+		{"-C", srcRepo, "init", "-b", "main"},
+		{"-C", srcRepo, "config", "user.email", "ci@tulparos.dev"},
+		{"-C", srcRepo, "config", "user.name", "TulparCI"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git setup %v failed: %s (%v)", args, string(out), err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(srcRepo, "hello.txt"), []byte("real-git-deploy-ok"), 0o644)
+	for _, args := range [][]string{
+		{"-C", srcRepo, "add", "."},
+		{"-C", srcRepo, "commit", "-m", "initial"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git commit %v failed: %s (%v)", args, string(out), err)
+		}
+	}
+	expectedSHAOut, _ := exec.Command("git", "-C", srcRepo, "rev-parse", "--short", "HEAD").Output()
+	expectedSHA := strings.TrimSpace(string(expectedSHAOut))
+
+	gd, secret, err := svc.CreateGitDeploy(ctx, admin.ID, dom.ID, srcRepo, "main", "")
 	if err != nil || secret == "" {
 		t.Fatalf("create git deploy: %v", err)
 	}
@@ -79,28 +135,33 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 	_, _ = mac.Write(payload)
 	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	deployed, err := svc.VerifyAndTriggerGitWebhook(ctx, gd.WebhookToken, sig, "", payload)
-	if err != nil || deployed.LastStatus != "success" {
-		t.Fatalf("verify git webhook: %v", err)
+	if err != nil || deployed.LastStatus != "completed" || deployed.LastCommit != expectedSHA {
+		t.Fatalf("verify real git webhook failed: deployed=%+v expectedSHA=%s err=%v", deployed, expectedSHA, err)
 	}
 	if _, err := svc.VerifyAndTriggerGitWebhook(ctx, gd.WebhookToken, "sha256=bad", "", payload); err == nil {
 		t.Fatalf("expected invalid HMAC signature to fail")
 	}
 
-	// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection)
+	// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection + 33 MiB lossless check)
 	var zbuf bytes.Buffer
 	zw := zip.NewWriter(&zbuf)
 	f1, _ := zw.Create("public_html/index.php")
 	_, _ = f1.Write([]byte("<?php echo 'hello';"))
 	f2, _ := zw.Create("mysql/site.sql")
-	_, _ = f2.Write([]byte("CREATE TABLE t(id INT);"))
+	bigSQL := bytes.Repeat([]byte("INSERT INTO t VALUES (1);\n"), 1330885) // ~34.6 MiB > old 32 MiB bug!
+	_, _ = f2.Write(bigSQL)
 	_ = zw.Close()
 
 	mig, err := svc.RunMigrationImport(ctx, admin.ID, "cpanel", "cpmove-demo.zip", "migrated.test", zbuf.Bytes())
-	if err != nil || mig.FilesCount != 2 || mig.DBsCount != 1 {
+	if err != nil || mig.FilesCount != 2 || mig.DBsCount != 1 || mig.Status != "completed" {
 		t.Fatalf("migration import: %v %+v", err, mig)
 	}
+	extractedSQL := filepath.Join(tmp, "sites", "migrated_test", "mysql", "site.sql")
+	if st, sErr := os.Stat(extractedSQL); sErr != nil || st.Size() != int64(len(bigSQL)) {
+		t.Fatalf("33 MiB SQL truncation regression! expected=%d got=%v err=%v", len(bigSQL), st, sErr)
+	}
 
-	// 5. Security Advisor 0-100 + 1-Click Fix + Alert Channel
+	// 5. Security Advisor 0-100 + 1-Click Fix + REAL Alert HTTP Delivery
 	rep1, err := svc.GetSecurityAdvisor(ctx, true, false, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -112,12 +173,20 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 	if rep2.Score <= rep1.Score {
 		t.Fatalf("expected score to increase after fix: before=%d after=%d", rep1.Score, rep2.Score)
 	}
-	alrt, err := svc.CreateAlertChannel(ctx, admin.ID, "telegram", "Ops Bot", "-100123456", "bot_token_xyz", "uptime,security")
+	alertHit := false
+	alertSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Tulpar-Signature") != "" {
+			alertHit = true
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer alertSrv.Close()
+	alrt, err := svc.CreateAlertChannel(ctx, admin.ID, "webhook", "Ops Hook", alertSrv.URL, "wh_sec_123", "uptime,security")
 	if err != nil || !alrt.HasSecret {
 		t.Fatalf("alert channel: %v", err)
 	}
-	if _, err := svc.TestAlertChannel(ctx, alrt.ID); err != nil {
-		t.Fatal(err)
+	if _, err := svc.TestAlertChannel(ctx, alrt.ID); err != nil || !alertHit {
+		t.Fatalf("expected real HTTP alert dispatch, hit=%v err=%v", alertHit, err)
 	}
 
 	// 6. Multi-Server RemoteAgent & Resource Isolation
@@ -130,7 +199,7 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	rl, err := svc.ApplyUserResourceLimit(ctx, adapter, admin.ID, 80, 2048, 100, 128)
-	if err != nil || rl.Engine != "sandbox-limiter" {
-		t.Fatalf("apply resource limit: %v %+v", err, rl)
+	if err != nil || rl.Engine != "sandbox-limiter" || rl.Enforced {
+		t.Fatalf("apply resource limit (expected honest simulated enforced=false in sandbox): %v %+v", err, rl)
 	}
 }

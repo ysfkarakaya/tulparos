@@ -1,13 +1,16 @@
 package modules
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,7 +21,6 @@ import (
 	"github.com/tulparos/tulparos/internal/auth"
 	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/filemgr"
 	"github.com/tulparos/tulparos/internal/secrets"
 )
 
@@ -565,46 +567,237 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		scope = "full"
 	}
 
+	// Remote targets require real restic binary + RESTIC_REPOSITORY configuration; never fake remote uploads.
+	resticBin, hasRestic := findExecutable("restic")
+	resticRepo := strings.TrimSpace(os.Getenv("RESTIC_REPOSITORY"))
+	if target != "local" {
+		if !hasRestic || resticRepo == "" {
+			return nil, fmt.Errorf("remote backup target %q requires restic CLI and RESTIC_REPOSITORY to be configured", target)
+		}
+	}
+
+	if err := os.MkdirAll(h.backupsDir, 0o750); err != nil {
+		return nil, fmt.Errorf("prepare backups dir: %w", err)
+	}
+
 	snapID := uuid.NewString()[:8]
 	domID := ""
 	domName := "panel-all"
-	archivePath := ""
-	sizeMB := 0.1
-
 	if domain != nil {
 		domID = domain.ID
 		domName = domain.Name
-		archiveFile := fmt.Sprintf("%s-%s-%s.zip", domain.Name, scope, snapID)
-		archivePath = filepath.Join(h.backupsDir, archiveFile)
-		// Create a real compressed snapshot archive from the domain's DocumentRoot!
-		parentDir := filepath.Dir(domain.DocumentRoot)
-		relLeaf := filepath.Base(domain.DocumentRoot)
-		if err := filemgr.Zip(parentDir, relLeaf, archiveFile); err == nil {
-			srcZip := filepath.Join(parentDir, archiveFile)
-			if raw, rErr := os.ReadFile(srcZip); rErr == nil {
-				_ = os.WriteFile(archivePath, raw, 0o640)
-				_ = os.Remove(srcZip)
-				sizeMB = float64(len(raw)) / (1024 * 1024)
-				if sizeMB < 0.01 {
-					sizeMB = 0.01
-				}
+	}
+	jobID := h.StartJob(ctx, "backup", domName, fmt.Sprintf("Creating %s backup (%s)", scope, target))
+	failJob := func(err error) (*BackupRecord, error) {
+		h.FinishJob(ctx, jobID, JobStatusFailed, err.Error(), map[string]any{"target": target, "scope": scope})
+		return nil, err
+	}
+
+	// Determine source directory and verify it actually exists on disk before claiming success.
+	srcDir := ""
+	if domain != nil {
+		srcDir = domain.DocumentRoot
+		if scope != "database" {
+			st, err := os.Stat(srcDir)
+			if err != nil || !st.IsDir() {
+				return failJob(fmt.Errorf("backup source directory does not exist: %s", srcDir))
 			}
 		}
 	}
 
+	// If restic is configured and requested (or remote target), run real restic backup and verify snapshot.
+	if hasRestic && resticRepo != "" && (target != "local" || scope == "snapshot") {
+		backupTargetPath := srcDir
+		if backupTargetPath == "" {
+			backupTargetPath = filepath.Dir(h.backupsDir)
+		}
+		cmd := exec.CommandContext(ctx, resticBin, "backup", backupTargetPath, "--tag", domName)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("restic backup failed: %s (%w)", strings.TrimSpace(string(out)), err)
+		}
+		id := uuid.NewString()
+		_, err = h.store.Writer.ExecContext(ctx, `
+			INSERT INTO backups (id, user_id, domain_id, domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status)
+			VALUES (?, ?, NULLIF(?,''), ?, 'restic', ?, ?, ?, ?, ?, 'completed')
+		`, id, actor.ID, domID, domName, target, scope, resticRepo, 0.0, snapID)
+		if err != nil {
+			return nil, err
+		}
+		return &BackupRecord{
+			ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "restic",
+			Target: target, Scope: scope, ArchivePath: resticRepo, SizeMB: 0, SnapshotID: snapID,
+			Status: "completed", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	// Local verified ZIP archive engine (honestly recorded as engine = 'zip-local').
+	archiveFile := fmt.Sprintf("%s-%s-%s.zip", sanitizeIdent(domName), scope, snapID)
+	archivePath := filepath.Join(h.backupsDir, archiveFile)
+	tmpZip := archivePath + ".tmp"
+
+	zf, err := os.OpenFile(tmpZip, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return nil, fmt.Errorf("create backup archive: %w", err)
+	}
+	zw := zip.NewWriter(zf)
+	filesArchived := 0
+
+	addFileToZip := func(diskPath, zipName string) error {
+		info, sErr := os.Stat(diskPath)
+		if sErr != nil || info.IsDir() {
+			return sErr
+		}
+		hdr, hErr := zip.FileInfoHeader(info)
+		if hErr != nil {
+			return hErr
+		}
+		hdr.Name = filepath.ToSlash(zipName)
+		hdr.Method = zip.Deflate
+		w, wErr := zw.CreateHeader(hdr)
+		if wErr != nil {
+			return wErr
+		}
+		in, oErr := os.Open(diskPath)
+		if oErr != nil {
+			return oErr
+		}
+		defer func() { _ = in.Close() }()
+		if _, cErr := io.Copy(w, in); cErr != nil {
+			return cErr
+		}
+		filesArchived++
+		return nil
+	}
+
+	addDirToZip := func(dirPath, prefix string) error {
+		return filepath.Walk(dirPath, func(p string, info os.FileInfo, wErr error) error {
+			if wErr != nil || info == nil || info.IsDir() {
+				return wErr
+			}
+			rel, rErr := filepath.Rel(dirPath, p)
+			if rErr != nil {
+				return rErr
+			}
+			return addFileToZip(p, filepath.Join(prefix, rel))
+		})
+	}
+
+	var buildErr error
+	// 1. Include site files for files/full/snapshot scopes
+	if scope != "database" {
+		if domain != nil {
+			buildErr = addDirToZip(srcDir, "files")
+		} else {
+			sitesDir := filepath.Join(filepath.Dir(h.backupsDir), "sites")
+			if st, sErr := os.Stat(sitesDir); sErr == nil && st.IsDir() {
+				buildErr = addDirToZip(sitesDir, "sites")
+			}
+		}
+	}
+
+	// 2. Include WAL-safe SQLite panel snapshot for panel-all or full/database backups
+	if buildErr == nil && (domain == nil || scope == "database" || scope == "full") {
+		snapDB := filepath.Join(h.backupsDir, ".snap-"+snapID+".sqlite")
+		_ = os.Remove(snapDB)
+		// Escape single quotes in path for VACUUM INTO
+		escaped := strings.ReplaceAll(snapDB, "'", "''")
+		if _, vErr := h.store.Writer.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); vErr == nil {
+			buildErr = addFileToZip(snapDB, "database/tulparos-panel.sqlite")
+			_ = os.Remove(snapDB)
+		} else if scope == "database" {
+			buildErr = fmt.Errorf("database snapshot failed: %w", vErr)
+		}
+	}
+
+	closeZipErr := zw.Close()
+	closeFileErr := zf.Close()
+	if buildErr != nil || closeZipErr != nil || closeFileErr != nil || filesArchived == 0 {
+		_ = os.Remove(tmpZip)
+		if buildErr != nil {
+			return nil, fmt.Errorf("backup archive failed: %w", buildErr)
+		}
+		if closeZipErr != nil {
+			return nil, fmt.Errorf("finalize backup zip: %w", closeZipErr)
+		}
+		if closeFileErr != nil {
+			return nil, fmt.Errorf("close backup file: %w", closeFileErr)
+		}
+		return nil, errors.New("backup archive contained zero files; refusing to mark completed")
+	}
+
+	if err := os.Rename(tmpZip, archivePath); err != nil {
+		_ = os.Remove(tmpZip)
+		return nil, fmt.Errorf("commit backup archive: %w", err)
+	}
+
+	// Mandatory Verification Gate: verify archive exists, size > 0, and ZIP central directory is readable.
+	h.UpdateJob(ctx, jobID, JobStatusVerifying, "Verifying ZIP archive integrity")
+	sizeBytes, err := verifyZipArchive(archivePath)
+	if err != nil {
+		_ = os.Remove(archivePath)
+		return failJob(fmt.Errorf("backup verification failed: %w", err))
+	}
+	sizeMB := float64(sizeBytes) / (1024 * 1024)
+	if sizeMB < 0.01 {
+		sizeMB = 0.01
+	}
+
 	id := uuid.NewString()
-	_, err := h.store.Writer.ExecContext(ctx, `
+	_, err = h.store.Writer.ExecContext(ctx, `
 		INSERT INTO backups (id, user_id, domain_id, domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status)
-		VALUES (?, ?, NULLIF(?,''), ?, 'restic', ?, ?, ?, ?, ?, 'completed')
+		VALUES (?, ?, NULLIF(?,''), ?, 'zip-local', ?, ?, ?, ?, ?, 'completed')
 	`, id, actor.ID, domID, domName, target, scope, archivePath, sizeMB, snapID)
 	if err != nil {
-		return nil, err
+		return failJob(err)
 	}
+	h.FinishJob(ctx, jobID, JobStatusCompleted, fmt.Sprintf("Verified local ZIP backup (%d files, %d B)", filesArchived, sizeBytes), map[string]any{
+		"backup_id": id, "archive_path": archivePath, "size_bytes": sizeBytes,
+	})
 	return &BackupRecord{
-		ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "restic",
+		ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "zip-local",
 		Target: target, Scope: scope, ArchivePath: archivePath, SizeMB: sizeMB, SnapshotID: snapID,
 		Status: "completed", CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// VerifyBackup checks that a backup archive exists on disk and can be opened cleanly for restore.
+func (h *HostingService) VerifyBackup(ctx context.Context, id string) (int64, error) {
+	var archivePath, engine string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT archive_path, engine FROM backups WHERE id = ?`, id).Scan(&archivePath, &engine); err != nil {
+		return 0, errors.New("backup record not found")
+	}
+	if archivePath == "" {
+		return 0, errors.New("backup has no archive path")
+	}
+	if engine == "restic" {
+		return 0, nil
+	}
+	return verifyZipArchive(archivePath)
+}
+
+func verifyZipArchive(path string) (int64, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("archive missing on disk: %w", err)
+	}
+	if st.Size() <= 0 {
+		return 0, errors.New("archive is empty (0 bytes)")
+	}
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return 0, fmt.Errorf("corrupt zip archive: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+	if len(zr.File) == 0 {
+		return 0, errors.New("zip archive has zero entries")
+	}
+	return st.Size(), nil
+}
+
+func findExecutable(name string) (string, bool) {
+	p, err := exec.LookPath(name)
+	return p, err == nil
 }
 
 func (h *HostingService) DeleteBackup(ctx context.Context, id string) error {

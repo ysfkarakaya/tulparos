@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
 )
 
 func impName(ac *core.AuthContext) string {
@@ -252,11 +254,12 @@ func (s *Server) handleListMigrations(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var sourcePanel, archiveName, targetDomain string
-	var zipBytes []byte
+	var tmpZipPath string
 
 	if r.Header.Get("Content-Type") != "" && len(r.Header.Get("Content-Type")) >= 19 && r.Header.Get("Content-Type")[:19] == "multipart/form-data" {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart form"})
+		r.Body = http.MaxBytesReader(w, r.Body, modules.MaxMigrationArchiveBytes)
+		if err := r.ParseMultipartForm(16 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or oversized multipart archive: " + err.Error()})
 			return
 		}
 		sourcePanel = r.FormValue("source_panel")
@@ -264,7 +267,19 @@ func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 		if f, fh, err := r.FormFile("archive"); err == nil {
 			defer func() { _ = f.Close() }()
 			archiveName = fh.Filename
-			zipBytes, _ = io.ReadAll(io.LimitReader(f, 32<<20))
+			tmp, tErr := os.CreateTemp("", "tulpar-mig-*.zip")
+			if tErr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "temp staging failed"})
+				return
+			}
+			tmpZipPath = tmp.Name()
+			defer func() { _ = os.Remove(tmpZipPath) }()
+			if _, cErr := io.Copy(tmp, f); cErr != nil {
+				_ = tmp.Close()
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "upload interrupted: " + cErr.Error()})
+				return
+			}
+			_ = tmp.Close()
 		}
 	} else {
 		var req struct {
@@ -281,7 +296,15 @@ func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 		targetDomain = req.TargetDomain
 	}
 
-	job, err := s.hostingSvc.RunMigrationImport(r.Context(), ac.User.ID, sourcePanel, archiveName, targetDomain, zipBytes)
+	var (
+		job *modules.MigrationJob
+		err error
+	)
+	if tmpZipPath != "" {
+		job, err = s.hostingSvc.RunMigrationImportFile(r.Context(), ac.User.ID, sourcePanel, archiveName, targetDomain, tmpZipPath)
+	} else {
+		job, err = s.hostingSvc.RunMigrationImport(r.Context(), ac.User.ID, sourcePanel, archiveName, targetDomain, nil)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
