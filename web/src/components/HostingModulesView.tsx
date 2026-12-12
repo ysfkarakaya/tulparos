@@ -102,9 +102,11 @@ interface Props {
   currentUser: User;
   onToast: (msg: string) => void;
   onGoDomains: () => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
 }
 
-export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: Props) {
+export function HostingModulesView({ page, currentUser, onToast, onGoDomains, routeTab, onTabChange }: Props) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [domainId, setDomainId] = useState('');
@@ -136,7 +138,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
   const [dbPass, setDbPass] = useState('');
 
   // Backups & SFTP
-  const [bkTab, setBkTab] = useState<'backups' | 'sftp'>('backups');
+  const [bkTab, setBkTab] = useState<'backups' | 'sftp'>(() => (routeTab === 'sftp' ? 'sftp' : 'backups'));
   const [backups, setBackups] = useState<BackupRec[]>([]);
   const [bkTarget, setBkTarget] = useState<'local' | 's3' | 'r2' | 'sftp'>('local');
   const [bkScope, setBkScope] = useState<'full' | 'snapshot' | 'files' | 'database'>('snapshot');
@@ -145,7 +147,12 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
   const [sftpPass, setSftpPass] = useState('');
 
   // Firewall & Cron
-  const [fwTab, setFwTab] = useState<'firewall' | 'cron'>('firewall');
+  const [fwTab, setFwTab] = useState<'firewall' | 'cron'>(() => (routeTab === 'cron' ? 'cron' : 'firewall'));
+
+  useEffect(() => {
+    if (page === 'backups') setBkTab(routeTab === 'sftp' ? 'sftp' : 'backups');
+    if (page === 'firewall') setFwTab(routeTab === 'cron' ? 'cron' : 'firewall');
+  }, [page, routeTab]);
   const [fwRules, setFwRules] = useState<FWRule[]>([]);
   const [fwName, setFwName] = useState('');
   const [fwPort, setFwPort] = useState(8080);
@@ -634,10 +641,24 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Restic Encrypted Snapshots (Local/S3/R2/SFTP) & SFTPGo Chroot</div>
           </div>
           <div className="tabs">
-            <button type="button" className={`tab-btn ${bkTab === 'backups' ? 'active' : ''}`} onClick={() => setBkTab('backups')}>
+            <button
+              type="button"
+              className={`tab-btn ${bkTab === 'backups' ? 'active' : ''}`}
+              onClick={() => {
+                setBkTab('backups');
+                onTabChange?.(undefined);
+              }}
+            >
               Restic Backups ({backups.length})
             </button>
-            <button type="button" className={`tab-btn ${bkTab === 'sftp' ? 'active' : ''}`} onClick={() => setBkTab('sftp')}>
+            <button
+              type="button"
+              className={`tab-btn ${bkTab === 'sftp' ? 'active' : ''}`}
+              onClick={() => {
+                setBkTab('sftp');
+                onTabChange?.('sftp');
+              }}
+            >
               SFTPGo Chroot ({sftps.length})
             </button>
           </div>
@@ -779,10 +800,24 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Windows Defender / Linux UFW + Task Scheduler / Cron (Run Now & History)</div>
         </div>
         <div className="tabs">
-          <button type="button" className={`tab-btn ${fwTab === 'firewall' ? 'active' : ''}`} onClick={() => setFwTab('firewall')}>
+          <button
+            type="button"
+            className={`tab-btn ${fwTab === 'firewall' ? 'active' : ''}`}
+            onClick={() => {
+              setFwTab('firewall');
+              onTabChange?.(undefined);
+            }}
+          >
             <Shield size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} /> Firewall ({fwRules.length})
           </button>
-          <button type="button" className={`tab-btn ${fwTab === 'cron' ? 'active' : ''}`} onClick={() => setFwTab('cron')}>
+          <button
+            type="button"
+            className={`tab-btn ${fwTab === 'cron' ? 'active' : ''}`}
+            onClick={() => {
+              setFwTab('cron');
+              onTabChange?.('cron');
+            }}
+          >
             <Clock size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} /> Cron Jobs ({crons.length})
           </button>
         </div>

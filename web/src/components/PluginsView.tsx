@@ -8,11 +8,24 @@ interface PluginsViewProps {
   currentUser: User;
   onSlotsChanged: () => void;
   onToast: (msg: string) => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
 }
 
-export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsViewProps) {
+export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, onTabChange }: PluginsViewProps) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<'installed' | 'marketplace'>('installed');
+  const [tab, setTab] = useState<'installed' | 'marketplace'>(() =>
+    routeTab === 'marketplace' ? 'marketplace' : 'installed',
+  );
+
+  useEffect(() => {
+    setTab(routeTab === 'marketplace' ? 'marketplace' : 'installed');
+  }, [routeTab]);
+
+  const switchTab = (next: 'installed' | 'marketplace') => {
+    setTab(next);
+    onTabChange?.(next === 'installed' ? undefined : next);
+  };
   const [installed, setInstalled] = useState<PluginRecord[]>([]);
   const [marketplace, setMarketplace] = useState<MarketplaceItem[]>([]);
   const [pendingInstall, setPendingInstall] = useState<MarketplaceItem | null>(null);
@@ -138,10 +151,10 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div className="tabs">
-            <button type="button" className={`tab-btn ${tab === 'installed' ? 'active' : ''}`} onClick={() => setTab('installed')}>
+            <button type="button" className={`tab-btn ${tab === 'installed' ? 'active' : ''}`} onClick={() => switchTab('installed')}>
               {t('plugins.tabInstalled')} ({installed.length})
             </button>
-            <button type="button" className={`tab-btn ${tab === 'marketplace' ? 'active' : ''}`} onClick={() => setTab('marketplace')}>
+            <button type="button" className={`tab-btn ${tab === 'marketplace' ? 'active' : ''}`} onClick={() => switchTab('marketplace')}>
               {t('plugins.tabMarketplace')} ({marketplace.length})
             </button>
           </div>
@@ -160,7 +173,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
           <div className="card" style={{ background: 'var(--bg-elevated)', textAlign: 'center', padding: 28 }}>
             <Puzzle size={22} color="var(--text-muted)" />
             <div style={{ marginTop: 8, fontWeight: 500 }}>{t('plugins.emptyInstalled')}</div>
-            <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => setTab('marketplace')}>
+            <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => switchTab('marketplace')}>
               {t('plugins.browseMarketplace')}
             </button>
           </div>

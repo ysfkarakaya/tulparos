@@ -26,16 +26,29 @@ interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
   onToast: (msg: string) => void;
   onOpenRuntimes?: () => void;
+  routeSub?: string;
+  routeTab?: string;
+  onRouteChange?: (sub?: string, tab?: string) => void;
 }
 
 const ALL_PHP_EXTS = ['opcache', 'mbstring', 'zip', 'gd', 'imagick', 'intl', 'pdo_mysql', 'pdo_pgsql', 'redis', 'curl'];
 
-export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewProps) {
+export function DomainsView({
+  uiSlots,
+  onToast,
+  onOpenRuntimes,
+  routeSub,
+  routeTab,
+  onRouteChange,
+}: DomainsViewProps) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeVersion[]>([]);
   const [selected, setSelected] = useState<DomainItem | null>(null);
-  const [hubTab, setHubTab] = useState<'web' | 'files' | 'ssh' | 'plugins'>('web');
+  const [hubTab, setHubTab] = useState<'web' | 'files' | 'ssh' | 'plugins'>(() => {
+    if (routeTab === 'files' || routeTab === 'ssh' || routeTab === 'plugins') return routeTab;
+    return 'web';
+  });
   const [createOpen, setCreateOpen] = useState(false);
 
   // Create form
@@ -96,6 +109,39 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Sync selected domain & tab with browser URL (supports Back/Forward & F5 reload)
+  useEffect(() => {
+    if (!routeSub) {
+      setSelected(null);
+    } else if (domains.length > 0) {
+      const match = domains.find((d) => d.name.toLowerCase() === routeSub.toLowerCase() || d.id === routeSub) || null;
+      setSelected(match);
+    }
+    if (routeTab === 'files' || routeTab === 'ssh' || routeTab === 'plugins' || routeTab === 'web') {
+      setHubTab(routeTab);
+    } else if (!routeTab) {
+      setHubTab('web');
+    }
+  }, [routeSub, routeTab, domains]);
+
+  const openDomain = (d: DomainItem, tab: 'web' | 'files' | 'ssh' | 'plugins' = 'web') => {
+    setSelected(d);
+    setHubTab(tab);
+    onRouteChange?.(d.name, tab === 'web' ? undefined : tab);
+  };
+
+  const closeDomain = () => {
+    setSelected(null);
+    onRouteChange?.(undefined, undefined);
+  };
+
+  const changeHubTab = (tab: 'web' | 'files' | 'ssh' | 'plugins') => {
+    setHubTab(tab);
+    if (selected) {
+      onRouteChange?.(selected.name, tab === 'web' ? undefined : tab);
+    }
+  };
+
   const loadCaddyfile = useCallback(async (domainId: string) => {
     const res = await fetch(`/api/v1/domains/${domainId}/caddyfile`);
     if (res.ok) setCaddyfile(((await res.json()) as { caddyfile: string }).caddyfile);
@@ -146,7 +192,7 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
     setNewName('');
     onToast(t('domains.createdOk'));
     await loadDomains();
-    if (data.domain) setSelected(data.domain);
+    if (data.domain) openDomain(data.domain);
   };
 
   const patchDomain = async (patch: Partial<DomainItem>) => {
@@ -169,7 +215,7 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
   const deleteDomain = async (d: DomainItem) => {
     const res = await fetch(`/api/v1/domains/${d.id}`, { method: 'DELETE' });
     if (res.ok) {
-      setSelected(null);
+      closeDomain();
       onToast(t('domains.deletedOk'));
       void loadDomains();
     }
@@ -277,7 +323,7 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
         <section className="hero-strip">
           <div className="hero-top">
             <div className="hero-identity">
-              <button type="button" className="btn" onClick={() => setSelected(null)}>
+              <button type="button" className="btn" onClick={closeDomain}>
                 <ArrowLeft size={13} />
                 {t('nav.domains')}
               </button>
@@ -312,17 +358,17 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
           </div>
 
           <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
-            <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => setHubTab('web')}>
+            <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
               {t('domains.tabWeb')}
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => setHubTab('files')}>
+            <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
               {t('domains.tabFiles')} ({files.length})
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'ssh' ? 'active' : ''}`} onClick={() => setHubTab('ssh')}>
+            <button type="button" className={`tab-btn ${hubTab === 'ssh' ? 'active' : ''}`} onClick={() => changeHubTab('ssh')}>
               {t('domains.tabSSH')} ({sshKeys.length})
             </button>
             {domainPluginSlots.length > 0 && (
-              <button type="button" className={`tab-btn ${hubTab === 'plugins' ? 'active' : ''}`} onClick={() => setHubTab('plugins')}>
+              <button type="button" className={`tab-btn ${hubTab === 'plugins' ? 'active' : ''}`} onClick={() => changeHubTab('plugins')}>
                 {t('nav.plugins')} ({domainPluginSlots.length})
               </button>
             )}
@@ -646,7 +692,7 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
             </thead>
             <tbody>
               {domains.map((d) => (
-                <tr key={d.id} style={{ cursor: 'pointer' }} onClick={() => setSelected(d)}>
+                <tr key={d.id} style={{ cursor: 'pointer' }} onClick={() => openDomain(d)}>
                   <td><strong className="mono">{d.name}</strong></td>
                   <td><span className="badge badge-accent mono">{d.runtime_type} {d.runtime_version}</span></td>
                   <td>
@@ -656,7 +702,7 @@ export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewPro
                   </td>
                   <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{d.document_root}</td>
                   <td style={{ textAlign: 'right' }}>
-                    <button type="button" className="btn" onClick={() => setSelected(d)}>
+                    <button type="button" className="btn" onClick={() => openDomain(d)}>
                       {t('domains.openHub')}
                     </button>
                   </td>

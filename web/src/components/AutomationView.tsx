@@ -8,11 +8,32 @@ interface AutomationViewProps {
   currentUser: User;
   onRefreshMe: () => void;
   onToast: (msg: string) => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
 }
 
-export function AutomationView({ currentUser, onRefreshMe, onToast }: AutomationViewProps) {
+const VALID_AUTO_TABS = new Set(['apikeys', 'webhooks', '2fa', 'templates', 'branding']);
+
+export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, onTabChange }: AutomationViewProps) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding'>('apikeys');
+  const [tab, setTab] = useState<'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding'>(() =>
+    routeTab && VALID_AUTO_TABS.has(routeTab)
+      ? (routeTab as 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding')
+      : 'apikeys',
+  );
+
+  useEffect(() => {
+    if (routeTab && VALID_AUTO_TABS.has(routeTab)) {
+      setTab(routeTab as 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding');
+    } else if (!routeTab) {
+      setTab('apikeys');
+    }
+  }, [routeTab]);
+
+  const switchTab = (next: 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding') => {
+    setTab(next);
+    onTabChange?.(next === 'apikeys' ? undefined : next);
+  };
 
   const [keys, setKeys] = useState<APIKeyItem[]>([]);
   const [keyName, setKeyName] = useState('');
@@ -179,7 +200,7 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
 
       <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
         {(['apikeys', 'webhooks', '2fa', 'templates', 'branding'] as const).map((k) => (
-          <button key={k} type="button" className={`tab-btn ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
+          <button key={k} type="button" className={`tab-btn ${tab === k ? 'active' : ''}`} onClick={() => switchTab(k)}>
             {t(`automation.tab_${k}`)}
           </button>
         ))}

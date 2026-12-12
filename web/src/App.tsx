@@ -41,11 +41,12 @@ import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { DomainsView } from './components/DomainsView';
-import { HostingModulesView, type HostingModulePage } from './components/HostingModulesView';
+import { HostingModulesView } from './components/HostingModulesView';
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
 import { PluginsView } from './components/PluginsView';
 import { RuntimesView } from './components/RuntimesView';
+import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './router';
 import type {
   ActiveSlotItem,
   AuditItem,
@@ -59,7 +60,7 @@ import type {
   User,
 } from './types';
 
-type PageId = 'overview' | 'domains' | 'runtimes' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
+type PageId = AppPageId;
 
 function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
@@ -99,7 +100,8 @@ export function App() {
   const [impersonator, setImpersonator] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
-  const [activePage, setActivePage] = useState<PageId>('overview');
+  const [route, setRoute] = useState<ParsedRoute>(() => parseRoute());
+  const activePage = route.page;
 
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [samples, setSamples] = useState<TelemetrySample[]>([]);
@@ -219,6 +221,14 @@ export function App() {
   }, [selectedSvc]);
 
   useEffect(() => {
+    const onPopState = () => {
+      setRoute(parseRoute());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -262,7 +272,8 @@ export function App() {
     const res = await fetch(`/api/v1/auth/impersonate/${targetId}`, { method: 'POST' });
     if (res.ok) {
       await checkSession();
-      setActivePage('overview');
+      pushRoute('overview');
+      setRoute({ page: 'overview' });
     } else {
       const d = (await res.json()) as { error?: string };
       showToast(d.error || 'Forbidden');
@@ -272,7 +283,8 @@ export function App() {
   const handleStopImpersonate = async () => {
     if ((await fetch('/api/v1/auth/stop-impersonate', { method: 'POST' })).ok) {
       await checkSession();
-      setActivePage('accounts');
+      pushRoute('accounts');
+      setRoute({ page: 'accounts' });
     }
   };
 
@@ -400,8 +412,9 @@ export function App() {
     );
   }
 
-  const goPage = (p: PageId) => {
-    setActivePage(p);
+  const goPage = (p: PageId, sub?: string, tab?: string, replace = false) => {
+    pushRoute(p, sub, tab, replace);
+    setRoute({ page: p, sub, tab });
     setMobileMenuOpen(false);
   };
 
@@ -419,6 +432,11 @@ export function App() {
     backups: t('nav.backups'),
     firewall: t('nav.firewall'),
   };
+
+  const activeTitle = route.sub ? `${route.sub} · ${pageTitleMap[activePage]}` : pageTitleMap[activePage];
+  if (typeof document !== 'undefined') {
+    document.title = `${activeTitle} — TulparOS`;
+  }
 
   const cmdItems = [
     { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
@@ -539,17 +557,17 @@ export function App() {
 
           <div className="nav-label">{t('nav.resources')}</div>
           {[
-            { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId },
-            { icon: Database, label: t('nav.databases'), page: 'databases' as PageId },
-            { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId },
-            { icon: Network, label: t('nav.dns'), page: 'dns' as PageId },
-            { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId },
-            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId },
+            { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId, highlight: false },
+            { icon: Database, label: t('nav.databases'), page: 'databases' as PageId, highlight: true },
+            { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId, highlight: true },
+            { icon: Network, label: t('nav.dns'), page: 'dns' as PageId, highlight: true },
+            { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId, highlight: true },
+            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId, highlight: true },
           ].map((item) => (
             <button
               key={item.label}
               type="button"
-              className={`nav-item ${activePage === item.page ? 'active' : ''}`}
+              className={`nav-item ${item.highlight && activePage === item.page ? 'active' : ''}`}
               onClick={() => goPage(item.page)}
             >
               <span className="nav-item-left">
@@ -748,7 +766,14 @@ export function App() {
 
         <main className="content-scroll">
           {activePage === 'domains' && (
-            <DomainsView uiSlots={uiSlots} onToast={showToast} onOpenRuntimes={() => goPage('runtimes')} />
+            <DomainsView
+              uiSlots={uiSlots}
+              onToast={showToast}
+              onOpenRuntimes={() => goPage('runtimes')}
+              routeSub={route.sub}
+              routeTab={route.tab}
+              onRouteChange={(sub, tab) => goPage('domains', sub, tab)}
+            />
           )}
 
           {activePage === 'runtimes' && <RuntimesView me={currentUser} onToast={showToast} />}
@@ -763,11 +788,19 @@ export function App() {
               currentUser={currentUser}
               onToast={showToast}
               onGoDomains={() => goPage('domains')}
+              routeTab={route.tab}
+              onTabChange={(tab) => goPage(activePage, undefined, tab)}
             />
           )}
 
           {activePage === 'plugins' && (
-            <PluginsView currentUser={currentUser} onSlotsChanged={() => void fetchDashboard()} onToast={showToast} />
+            <PluginsView
+              currentUser={currentUser}
+              onSlotsChanged={() => void fetchDashboard()}
+              onToast={showToast}
+              routeTab={route.tab}
+              onTabChange={(tab) => goPage('plugins', undefined, tab)}
+            />
           )}
 
           {activePage === 'accounts' && (
@@ -795,6 +828,8 @@ export function App() {
               currentUser={currentUser}
               onRefreshMe={() => void checkSession()}
               onToast={showToast}
+              routeTab={route.tab}
+              onTabChange={(tab) => goPage('automation', undefined, tab)}
             />
           )}
 
