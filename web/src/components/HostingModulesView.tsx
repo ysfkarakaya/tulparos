@@ -1,3 +1,4 @@
+import { DriveSettings } from './DriveSettings';
 import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -152,6 +153,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
   const [dbPass, setDbPass] = useState('');
 
   // Backups & SFTP
+  const [driveActive, setDriveActive] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
+  useEffect(() => {
+    if (page !== 'backups' || currentUser.role !== 'admin') return;
+    const controller = new AbortController();
+    void fetch('/api/v1/plugins', { signal: controller.signal })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => setDriveActive(!!data?.plugins?.some((p: {id: string; status: string}) =>
+        p.id === 'tulpar-google-drive' && p.status === 'active')))
+      .catch(() => setDriveActive(false));
+    return () => controller.abort();
+  }, [page, currentUser.role]);
   const [bkTab, setBkTab] = useState<'backups' | 'sftp'>(() => (routeTab === 'sftp' ? 'sftp' : 'backups'));
   const [backups, setBackups] = useState<BackupRec[]>([]);
   const [bkTarget, setBkTarget] = useState<'local' | 's3' | 'r2' | 'sftp'>('local');
@@ -1067,7 +1080,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               <span>{t('modules.backupTitle')}</span>
               <InfoTip text={bkTab === 'backups' ? t('tips.resticBackup') : t('tips.sftpChroot')} />
             </h2>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Restic Encrypted Snapshots (Local/S3/R2/SFTP) & SFTPGo Chroot</div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>ZIP · Restic (Local/S3/R2/SFTP) · SFTPGo</div>
           </div>
           <div className="tabs">
             <button
@@ -1078,7 +1091,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                 onTabChange?.(undefined);
               }}
             >
-              Restic Backups ({backups.length})
+              {t('nav.backups')} ({backups.length})
             </button>
             <button
               type="button"
@@ -1134,9 +1147,17 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                 ]}
               />
               <button type="submit" className="btn btn-primary"><Archive size={13} /> {t('modules.createBackup')}</button>
+              {driveActive && currentUser.role === 'admin' && (
+                <button type="button" className="btn" onClick={() => setDriveOpen(true)}>
+                  <Cloud size={14} /> Google Drive
+                </button>
+              )}
             </form>
+            {driveOpen && driveActive && currentUser.role === 'admin' && (
+              <DriveSettings close={() => { setDriveOpen(false); void loadModuleData(); }} />
+            )}
 
-            <div className="table-wrap">
+            <div className="table-wrap backup-table">
               <table className="table">
                 <thead>
                   <tr><th>Snapshot</th><th>Domain</th><th>Scope / Target</th><th>Size</th><th>Date</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>

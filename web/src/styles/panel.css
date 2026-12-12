@@ -680,3 +680,98 @@
       sans-serif;
   }
 }
+
+.drive-panel {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.drive-panel,
+.drive-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.drive-panel section {
+  background: var(--wash);
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  gap: 10px;
+}
+.drive-panel strong {
+  font-size: 14px;
+}
+.drive-panel small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.drive-panel a {
+  color: var(--ink-accent);
+  text-decoration: none;
+  font-weight: 550;
+}
+.drive-panel a:hover {
+  text-decoration: underline;
+}
+.drive-panel .tabs,
+.drive-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.drive-panel .tab-btn {
+  flex: 1;
+  padding: 8px;
+}
+.drive-row .input {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.drive-row > div:has(> .drive-select) {
+  min-width: 0;
+  flex: 1 1 180px;
+  max-width: 100%;
+}
+
+/* Keep restore and delete in reach on a phone. */
+@media (max-width: 760px) {
+  .backup-table .table,
+  .backup-table tbody {
+    display: block;
+    min-width: 0;
+  }
+  .backup-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .backup-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    border-top: 1px solid var(--border-subtle);
+    padding: 14px;
+  }
+  .content-scroll .backup-table td {
+    border: 0;
+    padding: 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .backup-table td:first-child {
+    width: 100%;
+  }
+  .backup-table td:last-child {
+    margin-left: auto;
+  }
+}

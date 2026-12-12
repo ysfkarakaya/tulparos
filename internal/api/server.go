@@ -27,6 +27,7 @@ import (
 	"github.com/tulparos/tulparos/internal/modules"
 	"github.com/tulparos/tulparos/internal/osadapter"
 	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/plugin/gdrive"
 	"github.com/tulparos/tulparos/internal/secrets"
 	"github.com/tulparos/tulparos/internal/supervisor"
 	"github.com/tulparos/tulparos/internal/version"
@@ -35,11 +36,12 @@ import (
 
 // Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
 type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
+	drive      *gdrive.Service
+	cfg        config.Config
+	store      *db.Store
+	vault      *secrets.Vault
+	adapter    osadapter.OSAdapter
+	collector  *metrics.Collector
 	coreSvc    *core.Service
 	hostingSvc *modules.HostingService
 	hookBus    *hooks.Bus
@@ -50,10 +52,10 @@ type Server struct {
 	watchdog   *supervisor.Watchdog
 	bgCancel   context.CancelFunc
 	bfGuard    *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
+	uiFS       fs.FS
+	logger     *slog.Logger
+	startedAt  time.Time
+	router     chi.Router
 }
 
 // NewServer builds the TulparOS HTTP server router.
@@ -72,23 +74,25 @@ func NewServer(
 	bus := hooks.NewBus()
 	pluginsDir := filepath.Join(cfg.DataDir, "plugins")
 	s := &Server{
-		cfg:       cfg,
-		store:     store,
-		vault:     vault,
-		adapter:   adapter,
-		collector: collector,
+		cfg:        cfg,
+		store:      store,
+		vault:      vault,
+		adapter:    adapter,
+		collector:  collector,
 		coreSvc:    core.NewService(store, vault),
 		hostingSvc: modules.NewHostingService(store, vault, filepath.Join(cfg.DataDir, "backups")),
 		hookBus:    bus,
-		pluginMgr: plugin.NewManager(store, bus, pluginsDir, false, logger),
-		webDriver: webstack.NewCaddyDriver(bus),
-		bfGuard:   auth.NewBruteForceGuard(5, 5*time.Minute, 10*time.Minute),
-		uiFS:      uiFS,
-		logger:    logger,
-		startedAt: time.Now(),
+		pluginMgr:  plugin.NewManager(store, bus, pluginsDir, false, logger),
+		webDriver:  webstack.NewCaddyDriver(bus),
+		bfGuard:    auth.NewBruteForceGuard(5, 5*time.Minute, 10*time.Minute),
+		uiFS:       uiFS,
+		logger:     logger,
+		startedAt:  time.Now(),
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s.bgCancel = bgCancel
+	s.drive = gdrive.New(store, vault, filepath.Join(cfg.DataDir, "backups"))
+	go s.drive.Run(bgCtx)
 	s.siteRouter = webstack.NewSiteRouter(func(ctx context.Context) ([]core.Domain, error) {
 		return s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
 	}, filepath.Join(cfg.DataDir, "runtimes"))
@@ -256,6 +260,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Delete("/ssh-keys/{id}", s.handleDeleteSSHKey)
 
 			// Faz 3: WordPress-style Plugins & Marketplace
+			r.Get("/drive/callback", s.handleDrive)
+			r.Post("/drive/{action}", s.handleDrive)
 			r.Get("/plugins", s.handleListPlugins)
 			r.Get("/plugins/marketplace", s.handlePluginMarketplace)
 			r.Get("/plugins/ui-slots", s.handlePluginUISlots)
@@ -747,4 +753,17 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) handleDrive(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin || ac.Impersonator != nil || ac.SessionHash == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin"})
+		return
+	}
+	action := chi.URLParam(r, "action")
+	if r.Method == http.MethodGet {
+		action = "callback"
+	}
+	s.drive.Handle(w, r, ac.User.ID, ac.SessionHash, action)
 }

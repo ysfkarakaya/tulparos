@@ -36,11 +36,11 @@ type PluginRecord struct {
 
 // MarketplaceItem describes an official or community plugin installable in 1 click.
 type MarketplaceItem struct {
-	Manifest    Manifest `json:"manifest"`
-	Official    bool     `json:"official"`
-	Category    string   `json:"category"`
-	ScriptJS    string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
-	Installed   bool     `json:"installed"`
+	Manifest  Manifest `json:"manifest"`
+	Official  bool     `json:"official"`
+	Category  string   `json:"category"`
+	ScriptJS  string   `json:"-"` // Built-in runnable source for official sandbox-js starter plugins
+	Installed bool     `json:"installed"`
 }
 
 // ActiveSlotItem is returned to the React frontend to dynamically mount UI slots without recompiling.
@@ -179,6 +179,9 @@ func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPe
 		return nil, err
 	}
 
+	if manifest.ID == "tulpar-google-drive" {
+		return nil, errors.New("Google Drive must be installed from the official catalog")
+	}
 	destDir := filepath.Join(m.pluginsDir, manifest.ID)
 	_ = os.RemoveAll(destDir)
 	if err := os.MkdirAll(destDir, 0o750); err != nil {
@@ -419,6 +422,16 @@ func (m *Manager) setError(ctx context.Context, id, msg string) {
 
 func officialStarterCatalog() []MarketplaceItem {
 	return []MarketplaceItem{
+		{
+			Official: true, Category: "backup",
+			Manifest: Manifest{
+				ID: "tulpar-google-drive", Name: "Google Drive", Version: "1.0.0", Author: "TulparOS Team", License: "Apache-2.0",
+				Description: "Connect Google Drive and copy verified local ZIP backups manually or automatically.",
+				Runtime:     "sandbox-js", Entry: "main.js",
+				Permissions: []string{"backups:read", "network:google-drive", "vault:drive"},
+			},
+			ScriptJS: `tulpar.log("Google Drive backup provider enabled");`,
+		},
 		{
 			Official: true,
 			Category: "security",

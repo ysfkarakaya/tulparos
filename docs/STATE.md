@@ -56,3 +56,5 @@
 - RowActions satır menüsü hesap, domain ve servis listelerinde kullanılır. Hesap ve domain listeleri 880 px, paketler 940 px kapsayıcı genişliğinde kart düzenine geçer.
 - Sandbox görüntüleri ve karşılaştırma docs/panel-preview/README.md içinde.
 - Üst menüde 640 px ve altında konsol, yenileme, dil ve tema profil menüsündedir. Hızlı oluşturma dar ekranda artı simgesiyle açılır.
+- Domain ve genel yedek ekranları RestoreBackup kullanır. Panel arşivleri tek bir domaine yüklenemez.
+- Google Drive eklentisi internal/plugin/gdrive, 018_google_drive.sql ve DriveSettings ile çalışır. Kurulum ve test görüntüleri docs/google-drive/README.md içinde. Canlı Google hesabı denenmedi.

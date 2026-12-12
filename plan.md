@@ -610,3 +610,5 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] İçerik kartları, tablolar, sekmeler, form kontrolleri ve işlem menüleri
 - [x] Dar ekranlarda hesap, domain ve paket kartları
 - [x] Mobil üst menü, ekran içinde kalan açılır listeler ve kısa Hızlı etiketi
+- [x] Genel Yedekler sayfasında domain geri yükleme, doğrulanmış işlem öncesi dosya kopyası ve SQL özeti
+- [x] Google Drive eklentisi, OAuth bağlantısı, token yenileme, klasör yönetimi, yerel ZIP aktarımı ve doğrulanmış yerel kopya

@@ -1,3 +1,4 @@
+import { DriveSettings } from './DriveSettings';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload } from 'lucide-react';
@@ -26,6 +27,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
     setTab(next);
     onTabChange?.(next === 'installed' ? undefined : next);
   };
+  const [driveOpen,setDriveOpen] = useState(() => new URLSearchParams(location.search).has('drive'));
   const [installed, setInstalled] = useState<PluginRecord[]>([]);
   const [marketplace, setMarketplace] = useState<MarketplaceItem[]>([]);
   const [pendingInstall, setPendingInstall] = useState<MarketplaceItem | null>(null);
@@ -187,7 +189,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
             </button>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(310px, 100%), 1fr))', gap: 12 }}>
             {installed.map((p) => {
               const active = p.status === 'active';
               return (
@@ -224,6 +226,11 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
                         type="button"
                         className="btn"
                         onClick={() => {
+                          if (p.id === 'tulpar-google-drive') {
+                            if (active) setDriveOpen(true);
+                            else onToast(t('drive.errors.inactive'));
+                            return;
+                          }
                           setSettingsPlugin(p);
                           setDraftConfig(p.config || {});
                         }}
@@ -244,7 +251,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
       )}
 
       {tab === 'marketplace' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(310px, 100%), 1fr))', gap: 12 }}>
           {marketplace.map((item) => (
             <div key={item.manifest.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
@@ -285,6 +292,15 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
             </div>
           ))}
         </div>
+      )}
+
+      {driveOpen && isAdmin && installed.some(p => p.id === 'tulpar-google-drive' && p.status === 'active') && (
+        <DriveSettings close={() => {
+          setDriveOpen(false);
+          const url = new URL(location.href);
+          url.searchParams.delete('drive');
+          history.replaceState(history.state, '', url);
+        }} />
       )}
 
       {/* Permission Approval Modal */}
