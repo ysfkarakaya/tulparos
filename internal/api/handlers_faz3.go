@@ -14,11 +14,36 @@ import (
 
 	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/modules"
 	"github.com/tulparos/tulparos/internal/webstack"
 )
 
 func (s *Server) sitesBaseDir() string {
 	return filepath.Join(s.cfg.DataDir, "sites")
+}
+
+func (s *Server) buildSiteConfig(ctx context.Context, d *core.Domain) webstack.SiteConfig {
+	rules, _ := s.coreSvc.ListDomainRedirects(ctx, d.ID)
+	rds := make([]webstack.SiteRedirect, 0, len(rules))
+	for _, r := range rules {
+		if r.Enabled {
+			rds = append(rds, webstack.SiteRedirect{SourcePath: r.SourcePath, TargetURL: r.TargetURL, StatusCode: r.StatusCode})
+		}
+	}
+	return webstack.SiteConfig{
+		Domain:           d.Name,
+		DocumentRoot:     d.EffectiveDocumentRoot(),
+		RuntimeType:      d.RuntimeType,
+		RuntimeVersion:   d.RuntimeVersion,
+		ProxyTarget:      d.ProxyTarget,
+		SSLEnabled:       d.SSLEnabled,
+		ForceHTTPS:       d.ForceHTTPS,
+		MaintenanceMode:  d.MaintenanceMode,
+		SecurityHeaders:  d.SecurityHeaders,
+		DirectoryListing: d.DirectoryListing,
+		IPAddress:        d.IPAddress,
+		Redirects:        rds,
+	}
 }
 
 // syncDomainCaddy renders the Caddy site config and applies it via Validate-Before-Reload.
@@ -27,17 +52,7 @@ func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated
 	if d == nil {
 		return false, nil
 	}
-	rendered, err := s.webDriver.RenderConfig(ctx, webstack.SiteConfig{
-		Domain:          d.Name,
-		DocumentRoot:    d.DocumentRoot,
-		RuntimeType:     d.RuntimeType,
-		RuntimeVersion:  d.RuntimeVersion,
-		ProxyTarget:     d.ProxyTarget,
-		SSLEnabled:      d.SSLEnabled,
-		ForceHTTPS:      d.ForceHTTPS,
-		MaintenanceMode: d.MaintenanceMode,
-		IPAddress:       d.IPAddress,
-	})
+	rendered, err := s.webDriver.RenderConfig(ctx, s.buildSiteConfig(ctx, d))
 	if err != nil {
 		return false, err
 	}
@@ -160,7 +175,8 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req core.Domain
+	// Decode into a copy of current domain so omitted fields are never wiped!
+	req := *d
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid update payload"})
 		return
@@ -188,6 +204,142 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"domain": updated, "caddy_validated": caddyValidated})
 }
 
+func (s *Server) handleListSubdomains(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	subs, err := s.coreSvc.ListSubdomains(r.Context(), d)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subdomains": subs})
+}
+
+func (s *Server) handleCreateSubdomain(w http.ResponseWriter, r *http.Request) {
+	parent, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Prefix               string `json:"prefix"`
+		Type                 string `json:"type"` // subdomain | alias
+		RuntimeType          string `json:"runtime_type"`
+		RuntimeVersion       string `json:"runtime_version"`
+		ProxyTarget          string `json:"proxy_target"`
+		AutoDNS              *bool  `json:"auto_dns"`
+		AutoCloudflareTunnel bool   `json:"auto_cloudflare_tunnel"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid subdomain payload"})
+		return
+	}
+	created, err := s.coreSvc.CreateSubdomain(r.Context(), &ac.User, parent, s.sitesBaseDir(), req.Prefix, req.Type, req.RuntimeType, req.RuntimeVersion, req.ProxyTarget)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	_, _ = s.syncDomainCaddy(r.Context(), created)
+
+	// Automatically add DNS CNAME/A record to parent zone unless disabled
+	wantDNS := req.AutoDNS == nil || *req.AutoDNS
+	if wantDNS && created.Type == "subdomain" {
+		subLabel := strings.TrimSuffix(created.Name, "."+parent.Name)
+		if subLabel != "" && subLabel != created.Name {
+			_, _ = s.hostingSvc.AddDNSRecord(r.Context(), modules.DNSRecord{
+				DomainID:   parent.ID,
+				RecordType: "CNAME",
+				Name:       subLabel,
+				Value:      parent.Name,
+				TTL:        300,
+				Proxied:    true,
+			})
+		}
+	}
+	cfTunnelCreated := false
+	if req.AutoCloudflareTunnel {
+		if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected {
+			if _, tErr := s.hostingSvc.CreateOneClickCloudflareTunnel(r.Context(), ac.User.ID, created.ID, created.Name, s.defaultTunnelTarget()); tErr == nil {
+				cfTunnelCreated = true
+			}
+		}
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "subdomain.created", created.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"subdomain": created, "cloudflare_tunnel": cfTunnelCreated})
+}
+
+func (s *Server) handleUpdateDomainPHPSettings(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var cfg core.DomainPHPSettings
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid php settings payload"})
+		return
+	}
+	updated, err := s.coreSvc.UpdateDomainPHPSettings(r.Context(), d, cfg)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.php_settings_updated", updated.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"domain": updated})
+}
+
+func (s *Server) handleListDomainRedirects(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.coreSvc.ListDomainRedirects(r.Context(), d.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"redirects": list})
+}
+
+func (s *Server) handleCreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		SourcePath string `json:"source_path"`
+		TargetURL  string `json:"target_url"`
+		StatusCode int    `json:"status_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid redirect payload"})
+		return
+	}
+	rec, err := s.coreSvc.CreateDomainRedirect(r.Context(), d.ID, req.SourcePath, req.TargetURL, req.StatusCode)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	_, _ = s.syncDomainCaddy(r.Context(), d)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.redirect_added", d.Name+" "+rec.SourcePath+" -> "+rec.TargetURL, r.RemoteAddr, "")
+	writeJSON(w, http.StatusCreated, map[string]any{"redirect": rec})
+}
+
+func (s *Server) handleDeleteDomainRedirect(w http.ResponseWriter, r *http.Request) {
+	d, ac, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	rid := chi.URLParam(r, "rid")
+	if err := s.coreSvc.DeleteDomainRedirect(r.Context(), rid); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_, _ = s.syncDomainCaddy(r.Context(), d)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.redirect_deleted", d.Name, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 	d, ac, ok := s.loadAuthorizedDomain(w, r)
 	if !ok {
@@ -208,17 +360,7 @@ func (s *Server) handleDomainCaddyfile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rendered, err := s.webDriver.RenderConfig(r.Context(), webstack.SiteConfig{
-		Domain:          d.Name,
-		DocumentRoot:    d.DocumentRoot,
-		RuntimeType:     d.RuntimeType,
-		RuntimeVersion:  d.RuntimeVersion,
-		ProxyTarget:     d.ProxyTarget,
-		SSLEnabled:      d.SSLEnabled,
-		ForceHTTPS:      d.ForceHTTPS,
-		MaintenanceMode: d.MaintenanceMode,
-		IPAddress:       d.IPAddress,
-	})
+	rendered, err := s.webDriver.RenderConfig(r.Context(), s.buildSiteConfig(r.Context(), d))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tulparos/tulparos/internal/db"
@@ -102,5 +104,69 @@ func TestMultiTenantRBACImpersonationAndQuotas(t *testing.T) {
 	sig := SignWebhookPayload("whsec_test", []byte(`{"event":"user.created"}`))
 	if len(sig) < 20 {
 		t.Fatalf("invalid webhook signature: %s", sig)
+	}
+}
+
+func TestDomainHubProSubdomainsPHPIniAndRedirects(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	store, err := db.Open(filepath.Join(tmp, "tulpar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	vault, err := secrets.OpenOrCreate(filepath.Join(tmp, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, vault)
+	admin, err := svc.SetupAdmin(ctx, "admin", "admin@hub.test", "StrongPass#2026", "tr", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sitesDir := filepath.Join(tmp, "sites")
+	parent, err := svc.CreateDomain(ctx, admin, sitesDir, Domain{
+		Name: "hubpro.test", RuntimeType: "php", RuntimeVersion: "8.3", SSLEnabled: true, ForceHTTPS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Subdomain creation & listing
+	sub, err := svc.CreateSubdomain(ctx, admin, parent, sitesDir, "blog", "subdomain", "php", "8.3", "")
+	if err != nil || sub.Name != "blog.hubpro.test" || sub.ParentDomainID != parent.ID {
+		t.Fatalf("create subdomain failed: sub=%+v err=%v", sub, err)
+	}
+	subs, err := svc.ListSubdomains(ctx, parent)
+	if err != nil || len(subs) != 1 || subs[0].Name != "blog.hubpro.test" {
+		t.Fatalf("list subdomains failed: subs=%+v err=%v", subs, err)
+	}
+
+	// 2. Per-domain PHP.ini -> writes real .user.ini
+	updated, err := svc.UpdateDomainPHPSettings(ctx, parent, DomainPHPSettings{
+		MemoryLimit: "512M", UploadMaxFilesize: "128M", PostMaxSize: "128M",
+		MaxExecutionTime: 180, MaxInputVars: 5000, DisplayErrors: true, Timezone: "Europe/Istanbul",
+	})
+	if err != nil || updated.PHPSettings.MemoryLimit != "512M" {
+		t.Fatalf("update php settings failed: %+v err=%v", updated, err)
+	}
+	iniBytes, err := os.ReadFile(filepath.Join(parent.EffectiveDocumentRoot(), ".user.ini"))
+	if err != nil || !strings.Contains(string(iniBytes), "memory_limit = 512M") || !strings.Contains(string(iniBytes), "upload_max_filesize = 128M") {
+		t.Fatalf("expected real .user.ini with memory_limit=512M, got err=%v content=%s", err, string(iniBytes))
+	}
+
+	// 3. Per-domain 301 Redirects
+	rd, err := svc.CreateDomainRedirect(ctx, parent.ID, "/old-blog", "https://blog.hubpro.test", 301)
+	if err != nil || rd.StatusCode != 301 {
+		t.Fatalf("create redirect failed: %+v err=%v", rd, err)
+	}
+	rds, err := svc.ListDomainRedirects(ctx, parent.ID)
+	if err != nil || len(rds) != 1 {
+		t.Fatalf("list redirects failed: %+v err=%v", rds, err)
+	}
+	if err := svc.DeleteDomainRedirect(ctx, rd.ID); err != nil {
+		t.Fatal(err)
 	}
 }

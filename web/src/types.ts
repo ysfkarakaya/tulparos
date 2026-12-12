@@ -177,20 +177,46 @@ export interface LogLine {
   msg: string;
 }
 
+export interface DomainPHPSettings {
+  memory_limit: string;
+  upload_max_filesize: string;
+  post_max_size: string;
+  max_execution_time: number;
+  max_input_vars: number;
+  display_errors: boolean;
+  timezone: string;
+  custom_directives?: string;
+}
+
+export interface DomainRedirectItem {
+  id: string;
+  domain_id: string;
+  source_path: string;
+  target_url: string;
+  status_code: number;
+  enabled: boolean;
+  created_at: string;
+}
+
 export interface DomainItem {
   id: string;
   user_id: string;
   node_id: string;
+  parent_domain_id?: string;
   name: string;
   type: 'primary' | 'addon' | 'subdomain' | 'alias' | 'redirect';
   document_root: string;
+  custom_root_subpath?: string;
   runtime_type: 'static' | 'php' | 'node' | 'python' | 'proxy';
   runtime_version: string;
   proxy_target?: string;
   php_extensions: string[];
+  php_settings?: DomainPHPSettings;
   ssl_enabled: boolean;
   force_https: boolean;
   maintenance_mode: boolean;
+  security_headers?: boolean;
+  directory_listing?: boolean;
   ip_address: string;
   status: string;
   created_at: string;

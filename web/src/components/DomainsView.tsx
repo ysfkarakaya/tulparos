@@ -55,23 +55,25 @@ export function DomainsView({
   const normalizeHubTab = (raw?: string): DomainHubTabId => {
     switch (raw) {
       case 'overview':
+      case 'subdomains':
       case 'files':
+      case 'web':
       case 'dns':
+      case 'databases':
+      case 'mail':
       case 'apps':
-      case 'services':
-      case 'settings':
+      case 'backups':
         return raw;
       case 'ssh':
         return 'files';
       case 'deploy':
         return 'apps';
-      case 'mail':
-      case 'databases':
-        return 'services';
-      case 'web':
-      case 'backups':
+      case 'services':
+        return 'mail';
+      case 'settings':
+        return 'web';
       case 'plugins':
-        return 'settings';
+        return 'backups';
       default:
         return 'overview';
     }
@@ -79,7 +81,7 @@ export function DomainsView({
   const [hubTab, setHubTab] = useState<DomainHubTabId>(() => normalizeHubTab(routeTab));
   const [domainQuery, setDomainQuery] = useState('');
   const [hubCounts, setHubCounts] = useState<DomainHubCounts>({
-    dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0,
+    subdomains: 0, dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0, redirects: 0, crons: 0,
   });
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmDelDom, setConfirmDelDom] = useState<DomainItem | null>(null);
@@ -456,6 +458,22 @@ export function DomainsView({
             </label>
           )}
 
+          <label className="field">
+            <FieldLabel label={t('hub.customDocroot')} />
+            <input
+              key={selected.id + ':' + (selected.custom_root_subpath || '')}
+              className="input mono"
+              placeholder="public"
+              defaultValue={selected.custom_root_subpath || ''}
+              onBlur={(e) => {
+                const val = e.target.value.trim();
+                if (val !== (selected.custom_root_subpath || '')) {
+                  void patchDomain({ custom_root_subpath: val });
+                }
+              }}
+            />
+          </label>
+
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
             <label className="check-box">
               <input
@@ -474,6 +492,22 @@ export function DomainsView({
               />
               <span>{t('domains.forceHTTPS')}</span>
               <InfoTip text={t('tips.forceHTTPS')} />
+            </label>
+            <label className="check-box">
+              <input
+                type="checkbox"
+                checked={selected.security_headers !== false}
+                onChange={(e) => void patchDomain({ security_headers: e.target.checked })}
+              />
+              <span>{t('hub.securityHeaders')}</span>
+            </label>
+            <label className="check-box">
+              <input
+                type="checkbox"
+                checked={Boolean(selected.directory_listing)}
+                onChange={(e) => void patchDomain({ directory_listing: e.target.checked })}
+              />
+              <span>{t('hub.dirListing')}</span>
             </label>
           </div>
 
@@ -710,20 +744,29 @@ export function DomainsView({
             <button type="button" className={`tab-btn ${hubTab === 'overview' ? 'active' : ''}`} onClick={() => changeHubTab('overview')}>
               {t('hub.tabOverview')}
             </button>
+            <button type="button" className={`tab-btn ${hubTab === 'subdomains' ? 'active' : ''}`} onClick={() => changeHubTab('subdomains')}>
+              {t('hub.tabSubdomains')} ({hubCounts.subdomains})
+            </button>
             <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
               {t('hub.tabFilesSftp')} ({files.length})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
+              {t('hub.tabWebPhp')}
             </button>
             <button type="button" className={`tab-btn ${hubTab === 'dns' ? 'active' : ''}`} onClick={() => changeHubTab('dns')}>
               {t('hub.tabDns')} ({hubCounts.dns})
             </button>
+            <button type="button" className={`tab-btn ${hubTab === 'databases' ? 'active' : ''}`} onClick={() => changeHubTab('databases')}>
+              {t('hub.tabDb')} ({hubCounts.databases})
+            </button>
+            <button type="button" className={`tab-btn ${hubTab === 'mail' ? 'active' : ''}`} onClick={() => changeHubTab('mail')}>
+              {t('hub.tabMail')} ({hubCounts.mail})
+            </button>
             <button type="button" className={`tab-btn ${hubTab === 'apps' ? 'active' : ''}`} onClick={() => changeHubTab('apps')}>
               {t('hub.tabApps')} ({hubCounts.wp + hubCounts.git})
             </button>
-            <button type="button" className={`tab-btn ${hubTab === 'services' ? 'active' : ''}`} onClick={() => changeHubTab('services')}>
-              {t('hub.tabServices')} ({hubCounts.mail + hubCounts.databases})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'settings' ? 'active' : ''}`} onClick={() => changeHubTab('settings')}>
-              {t('hub.tabSettings')}
+            <button type="button" className={`tab-btn ${hubTab === 'backups' ? 'active' : ''}`} onClick={() => changeHubTab('backups')}>
+              {t('hub.tabBackupsCron')} ({hubCounts.backups + hubCounts.crons})
             </button>
           </div>
         </section>
@@ -740,6 +783,8 @@ export function DomainsView({
           renderPluginsSlot={() => <PluginSlotList slots={uiSlots} slotName="domain.tabs" />}
           onChangeTab={changeHubTab}
           onPatchDomain={patchDomain}
+          onOpenDomain={(sub) => openDomain(sub)}
+          onReloadDomains={loadDomains}
           onToast={onToast}
           onCountsChange={setHubCounts}
         />

@@ -36,21 +36,25 @@ type SiteRouterStatus struct {
 // DomainLookupFunc fetches all configured domains for host-based routing.
 type DomainLookupFunc func(ctx context.Context) ([]core.Domain, error)
 
+// RedirectLookupFunc fetches active redirect rules for a matched domain.
+type RedirectLookupFunc func(ctx context.Context, domainID string) ([]core.DomainRedirect, error)
+
 // SiteRouter is TulparOS's lightweight, zero-trace, toggleable multi-domain HTTP server.
 // It binds strictly to 127.0.0.1:<port> (default 8088) so Cloudflare Tunnel or local preview
 // can serve TulparOS domains live without conflicting with port 80 or installing OS services.
 type SiteRouter struct {
-	mu          sync.Mutex
-	lookup      DomainLookupFunc
-	runtimesDir string
-	srv         *http.Server
-	ln          net.Listener
-	running     bool
-	host        string
-	port        int
-	lastErr     string
-	reqs        atomic.Int64
-	logs        []string
+	mu             sync.Mutex
+	lookup         DomainLookupFunc
+	redirectLookup RedirectLookupFunc
+	runtimesDir    string
+	srv            *http.Server
+	ln             net.Listener
+	running        bool
+	host           string
+	port           int
+	lastErr        string
+	reqs           atomic.Int64
+	logs           []string
 }
 
 // NewSiteRouter constructs a new toggleable multi-domain SiteRouter.
@@ -61,6 +65,13 @@ func NewSiteRouter(lookup DomainLookupFunc, runtimesDir string) *SiteRouter {
 		host:        "127.0.0.1",
 		port:        8088,
 	}
+}
+
+// SetRedirectLookup attaches a per-domain HTTP redirect rule provider.
+func (r *SiteRouter) SetRedirectLookup(fn RedirectLookupFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.redirectLookup = fn
 }
 
 // Start binds 127.0.0.1:<port> and starts serving all TulparOS domains by Host header.
@@ -225,6 +236,34 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if matched.SecurityHeaders {
+		rec.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		rec.Header().Set("X-Content-Type-Options", "nosniff")
+		rec.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
+
+	// Check active per-domain 301/302 redirect rules
+	r.mu.Lock()
+	rdLookup := r.redirectLookup
+	r.mu.Unlock()
+	if rdLookup != nil {
+		if rules, rErr := rdLookup(req.Context(), matched.ID); rErr == nil {
+			for _, rule := range rules {
+				if !rule.Enabled {
+					continue
+				}
+				if rule.SourcePath == "/*" || rule.SourcePath == req.URL.Path || (strings.HasSuffix(rule.SourcePath, "/*") && strings.HasPrefix(req.URL.Path, strings.TrimSuffix(rule.SourcePath, "*"))) {
+					code := rule.StatusCode
+					if code != 301 && code != 302 && code != 307 && code != 308 {
+						code = http.StatusMovedPermanently
+					}
+					http.Redirect(rec, req, rule.TargetURL, code)
+					return
+				}
+			}
+		}
+	}
+
 	if matched.MaintenanceMode {
 		rec.Header().Set("Content-Type", "text/html; charset=utf-8")
 		rec.WriteHeader(http.StatusServiceUnavailable)
@@ -251,7 +290,7 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *SiteRouter) serveDocumentRoot(w http.ResponseWriter, req *http.Request, dom *core.Domain) {
-	rootAbs, err := filepath.Abs(dom.DocumentRoot)
+	rootAbs, err := filepath.Abs(dom.EffectiveDocumentRoot())
 	if err != nil {
 		http.Error(w, "Invalid document root", http.StatusInternalServerError)
 		return
@@ -303,7 +342,7 @@ func (r *SiteRouter) serveDocumentRoot(w http.ResponseWriter, req *http.Request,
 	// Dynamic PHP execution if requested file is .php and PHP runtime domain
 	if dom.RuntimeType == "php" && strings.EqualFold(filepath.Ext(target), ".php") {
 		if phpBin, ok := r.findPHPBinary(); ok {
-			r.execPHPFile(w, req, phpBin, target)
+			r.execPHPFile(w, req, phpBin, target, dom.PHPSettings)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -337,10 +376,41 @@ func (r *SiteRouter) findPHPBinary() (string, bool) {
 	return "", false
 }
 
-func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBin, scriptPath string) {
-	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBin, scriptPath string, phpCfg core.DomainPHPSettings) {
+	timeoutSec := 15
+	if phpCfg.MaxExecutionTime > 15 && phpCfg.MaxExecutionTime <= 120 {
+		timeoutSec = phpCfg.MaxExecutionTime
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, phpBin, "-f", scriptPath)
+
+	args := []string{}
+	if phpCfg.MemoryLimit != "" {
+		args = append(args, "-d", "memory_limit="+phpCfg.MemoryLimit)
+	}
+	if phpCfg.UploadMaxFilesize != "" {
+		args = append(args, "-d", "upload_max_filesize="+phpCfg.UploadMaxFilesize)
+	}
+	if phpCfg.PostMaxSize != "" {
+		args = append(args, "-d", "post_max_size="+phpCfg.PostMaxSize)
+	}
+	if phpCfg.MaxExecutionTime > 0 {
+		args = append(args, "-d", fmt.Sprintf("max_execution_time=%d", phpCfg.MaxExecutionTime))
+	}
+	if phpCfg.MaxInputVars > 0 {
+		args = append(args, "-d", fmt.Sprintf("max_input_vars=%d", phpCfg.MaxInputVars))
+	}
+	if phpCfg.DisplayErrors {
+		args = append(args, "-d", "display_errors=1")
+	} else {
+		args = append(args, "-d", "display_errors=0")
+	}
+	if phpCfg.Timezone != "" {
+		args = append(args, "-d", "date.timezone="+phpCfg.Timezone)
+	}
+	args = append(args, "-f", scriptPath)
+
+	cmd := exec.CommandContext(ctx, phpBin, args...)
 	cmd.Dir = filepath.Dir(scriptPath)
 	cmd.Env = append(os.Environ(),
 		"REQUEST_METHOD="+req.Method,

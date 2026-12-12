@@ -20,24 +20,93 @@ import (
 
 var validDomainRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
+// DomainPHPSettings stores per-domain php.ini overrides (written to .user.ini & passed to PHP engine).
+type DomainPHPSettings struct {
+	MemoryLimit      string `json:"memory_limit"`
+	UploadMaxFilesize string `json:"upload_max_filesize"`
+	PostMaxSize      string `json:"post_max_size"`
+	MaxExecutionTime int    `json:"max_execution_time"`
+	MaxInputVars     int    `json:"max_input_vars"`
+	DisplayErrors    bool   `json:"display_errors"`
+	Timezone         string `json:"timezone"`
+	CustomDirectives string `json:"custom_directives,omitempty"`
+}
+
+// DefaultDomainPHPSettings returns production-safe per-domain PHP defaults.
+func DefaultDomainPHPSettings() DomainPHPSettings {
+	return DomainPHPSettings{
+		MemoryLimit:       "256M",
+		UploadMaxFilesize: "64M",
+		PostMaxSize:       "64M",
+		MaxExecutionTime:  60,
+		MaxInputVars:      3000,
+		DisplayErrors:     false,
+		Timezone:          "Europe/Istanbul",
+	}
+}
+
+// DomainRedirect represents a per-domain HTTP 301/302 redirect rule.
+type DomainRedirect struct {
+	ID         string `json:"id"`
+	DomainID   string `json:"domain_id"`
+	SourcePath string `json:"source_path"`
+	TargetURL  string `json:"target_url"`
+	StatusCode int    `json:"status_code"`
+	Enabled    bool   `json:"enabled"`
+	CreatedAt  string `json:"created_at"`
+}
+
 // Domain represents a managed web site / domain inside TulparOS Domain Hub.
 type Domain struct {
-	ID              string   `json:"id"`
-	UserID          string   `json:"user_id"`
-	NodeID          string   `json:"node_id"`
-	Name            string   `json:"name"`
-	Type            string   `json:"type"`
-	DocumentRoot    string   `json:"document_root"`
-	RuntimeType     string   `json:"runtime_type"`
-	RuntimeVersion  string   `json:"runtime_version"`
-	ProxyTarget     string   `json:"proxy_target,omitempty"`
-	PHPExtensions   []string `json:"php_extensions"`
-	SSLEnabled      bool     `json:"ssl_enabled"`
-	ForceHTTPS      bool     `json:"force_https"`
-	MaintenanceMode bool     `json:"maintenance_mode"`
-	IPAddress       string   `json:"ip_address"`
-	Status          string   `json:"status"`
-	CreatedAt       string   `json:"created_at"`
+	ID                string            `json:"id"`
+	UserID            string            `json:"user_id"`
+	NodeID            string            `json:"node_id"`
+	ParentDomainID    string            `json:"parent_domain_id,omitempty"`
+	Name              string            `json:"name"`
+	Type              string            `json:"type"` // primary | subdomain | alias
+	DocumentRoot      string            `json:"document_root"`
+	CustomRootSubpath string            `json:"custom_root_subpath,omitempty"`
+	RuntimeType       string            `json:"runtime_type"`
+	RuntimeVersion    string            `json:"runtime_version"`
+	ProxyTarget       string            `json:"proxy_target,omitempty"`
+	PHPExtensions     []string          `json:"php_extensions"`
+	PHPSettings       DomainPHPSettings `json:"php_settings"`
+	SSLEnabled        bool              `json:"ssl_enabled"`
+	ForceHTTPS        bool              `json:"force_https"`
+	MaintenanceMode   bool              `json:"maintenance_mode"`
+	SecurityHeaders   bool              `json:"security_headers"`
+	DirectoryListing  bool              `json:"directory_listing"`
+	IPAddress         string            `json:"ip_address"`
+	Status            string            `json:"status"`
+	CreatedAt         string            `json:"created_at"`
+}
+
+// EffectiveDocumentRoot returns DocumentRoot joined safely with CustomRootSubpath (e.g. "public" for Laravel).
+func (d *Domain) EffectiveDocumentRoot() string {
+	sub := SanitizeRootSubpath(d.CustomRootSubpath)
+	if sub == "" {
+		return d.DocumentRoot
+	}
+	return filepath.Join(d.DocumentRoot, filepath.FromSlash(sub))
+}
+
+// SanitizeRootSubpath strips leading slashes and blocks path traversal segments.
+func SanitizeRootSubpath(raw string) string {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	cleaned = strings.Trim(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	parts := strings.Split(cleaned, "/")
+	safe := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." || p == ".." {
+			continue
+		}
+		safe = append(safe, p)
+	}
+	return strings.Join(safe, "/")
 }
 
 // SSHKey represents a user SSH public key or per-domain generated ed25519 Deploy Key.
@@ -104,14 +173,23 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 	}
 
 	extJSON, _ := json.Marshal(req.PHPExtensions)
+	phpCfg := normalizePHPSettings(req.PHPSettings)
+	phpJSON, _ := json.Marshal(phpCfg)
+	subpath := SanitizeRootSubpath(req.CustomRootSubpath)
+	if subpath != "" {
+		_ = os.MkdirAll(filepath.Join(docRoot, filepath.FromSlash(subpath)), 0o750)
+	}
 	id := uuid.NewString()
 	_, err := s.store.Writer.ExecContext(ctx, `
 		INSERT INTO domains (
-			id, user_id, node_id, name, type, document_root, runtime_type, runtime_version,
-			proxy_target, php_extensions_json, ssl_enabled, force_https, maintenance_mode, ip_address, status
-		) VALUES (?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
-	`, id, owner.ID, name, req.Type, docRoot, req.RuntimeType, req.RuntimeVersion,
-		req.ProxyTarget, string(extJSON), boolToInt(req.SSLEnabled), boolToInt(req.ForceHTTPS), boolToInt(req.MaintenanceMode), req.IPAddress)
+			id, user_id, node_id, parent_domain_id, name, type, document_root, custom_root_subpath,
+			runtime_type, runtime_version, proxy_target, php_extensions_json, php_ini_json,
+			ssl_enabled, force_https, maintenance_mode, security_headers, directory_listing, ip_address, status
+		) VALUES (?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+	`, id, owner.ID, strings.TrimSpace(req.ParentDomainID), name, req.Type, docRoot, subpath,
+		req.RuntimeType, req.RuntimeVersion, req.ProxyTarget, string(extJSON), string(phpJSON),
+		boolToInt(req.SSLEnabled), boolToInt(req.ForceHTTPS), boolToInt(req.MaintenanceMode),
+		boolToInt(true), boolToInt(req.DirectoryListing), req.IPAddress)
 	if err != nil {
 		return nil, fmt.Errorf("create domain: %w", err)
 	}
@@ -120,26 +198,64 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 	return s.GetDomain(ctx, id)
 }
 
-// GetDomain fetches a single domain by ID.
-func (s *Service) GetDomain(ctx context.Context, id string) (*Domain, error) {
+const domainSelectCols = `id, user_id, node_id, COALESCE(parent_domain_id, ''), name, type, document_root,
+	COALESCE(custom_root_subpath, ''), runtime_type, runtime_version, proxy_target, php_extensions_json,
+	COALESCE(php_ini_json, '{}'), ssl_enabled, force_https, maintenance_mode,
+	COALESCE(security_headers, 1), COALESCE(directory_listing, 0), ip_address, status, created_at`
+
+func scanDomainRow(scanner interface{ Scan(dest ...any) error }) (Domain, error) {
 	var d Domain
-	var extJSON string
-	var ssl, fhttps, maint int
-	err := s.store.Reader.QueryRowContext(ctx, `
-		SELECT id, user_id, node_id, name, type, document_root, runtime_type, runtime_version,
-		       proxy_target, php_extensions_json, ssl_enabled, force_https, maintenance_mode, ip_address, status, created_at
-		FROM domains WHERE id = ?
-	`, id).Scan(
-		&d.ID, &d.UserID, &d.NodeID, &d.Name, &d.Type, &d.DocumentRoot, &d.RuntimeType, &d.RuntimeVersion,
-		&d.ProxyTarget, &extJSON, &ssl, &fhttps, &maint, &d.IPAddress, &d.Status, &d.CreatedAt,
+	var extJSON, phpJSON string
+	var ssl, fhttps, maint, secHdr, dirList int
+	err := scanner.Scan(
+		&d.ID, &d.UserID, &d.NodeID, &d.ParentDomainID, &d.Name, &d.Type, &d.DocumentRoot,
+		&d.CustomRootSubpath, &d.RuntimeType, &d.RuntimeVersion, &d.ProxyTarget, &extJSON,
+		&phpJSON, &ssl, &fhttps, &maint, &secHdr, &dirList, &d.IPAddress, &d.Status, &d.CreatedAt,
 	)
 	if err != nil {
-		return nil, err
+		return d, err
 	}
 	_ = json.Unmarshal([]byte(extJSON), &d.PHPExtensions)
+	var phpCfg DomainPHPSettings
+	_ = json.Unmarshal([]byte(phpJSON), &phpCfg)
+	d.PHPSettings = normalizePHPSettings(phpCfg)
 	d.SSLEnabled = ssl == 1
 	d.ForceHTTPS = fhttps == 1
 	d.MaintenanceMode = maint == 1
+	d.SecurityHeaders = secHdr == 1
+	d.DirectoryListing = dirList == 1
+	return d, nil
+}
+
+func normalizePHPSettings(in DomainPHPSettings) DomainPHPSettings {
+	def := DefaultDomainPHPSettings()
+	if strings.TrimSpace(in.MemoryLimit) == "" {
+		in.MemoryLimit = def.MemoryLimit
+	}
+	if strings.TrimSpace(in.UploadMaxFilesize) == "" {
+		in.UploadMaxFilesize = def.UploadMaxFilesize
+	}
+	if strings.TrimSpace(in.PostMaxSize) == "" {
+		in.PostMaxSize = def.PostMaxSize
+	}
+	if in.MaxExecutionTime <= 0 {
+		in.MaxExecutionTime = def.MaxExecutionTime
+	}
+	if in.MaxInputVars <= 0 {
+		in.MaxInputVars = def.MaxInputVars
+	}
+	if strings.TrimSpace(in.Timezone) == "" {
+		in.Timezone = def.Timezone
+	}
+	return in
+}
+
+// GetDomain fetches a single domain by ID.
+func (s *Service) GetDomain(ctx context.Context, id string) (*Domain, error) {
+	d, err := scanDomainRow(s.store.Reader.QueryRowContext(ctx, `SELECT `+domainSelectCols+` FROM domains WHERE id = ?`, id))
+	if err != nil {
+		return nil, err
+	}
 	return &d, nil
 }
 
@@ -147,14 +263,12 @@ func (s *Service) GetDomain(ctx context.Context, id string) (*Domain, error) {
 func (s *Service) ListDomains(ctx context.Context, actor *User) ([]Domain, error) {
 	var rows *sql.Rows
 	var err error
-	const cols = `id, user_id, node_id, name, type, document_root, runtime_type, runtime_version,
-	              proxy_target, php_extensions_json, ssl_enabled, force_https, maintenance_mode, ip_address, status, created_at`
 	if actor.Role == RoleAdmin {
-		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+cols+` FROM domains ORDER BY created_at DESC`)
+		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+domainSelectCols+` FROM domains ORDER BY created_at DESC`)
 	} else if actor.Role == RoleReseller {
-		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+cols+` FROM domains WHERE user_id = ? OR user_id IN (SELECT id FROM users WHERE parent_id = ?) ORDER BY created_at DESC`, actor.ID, actor.ID)
+		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+domainSelectCols+` FROM domains WHERE user_id = ? OR user_id IN (SELECT id FROM users WHERE parent_id = ?) ORDER BY created_at DESC`, actor.ID, actor.ID)
 	} else {
-		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+cols+` FROM domains WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+		rows, err = s.store.Reader.QueryContext(ctx, `SELECT `+domainSelectCols+` FROM domains WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -163,21 +277,67 @@ func (s *Service) ListDomains(ctx context.Context, actor *User) ([]Domain, error
 
 	out := []Domain{}
 	for rows.Next() {
-		var d Domain
-		var extJSON string
-		var ssl, fhttps, maint int
-		if err := rows.Scan(
-			&d.ID, &d.UserID, &d.NodeID, &d.Name, &d.Type, &d.DocumentRoot, &d.RuntimeType, &d.RuntimeVersion,
-			&d.ProxyTarget, &extJSON, &ssl, &fhttps, &maint, &d.IPAddress, &d.Status, &d.CreatedAt,
-		); err == nil {
-			_ = json.Unmarshal([]byte(extJSON), &d.PHPExtensions)
-			d.SSLEnabled = ssl == 1
-			d.ForceHTTPS = fhttps == 1
-			d.MaintenanceMode = maint == 1
+		if d, err := scanDomainRow(rows); err == nil {
 			out = append(out, d)
 		}
 	}
 	return out, nil
+}
+
+// ListSubdomains returns all subdomains and aliases attached to parentDomainID (or matching *.parentName).
+func (s *Service) ListSubdomains(ctx context.Context, parent *Domain) ([]Domain, error) {
+	suffix := "%." + strings.ToLower(strings.TrimSpace(parent.Name))
+	rows, err := s.store.Reader.QueryContext(ctx, `
+		SELECT `+domainSelectCols+` FROM domains
+		WHERE id != ? AND (parent_domain_id = ? OR LOWER(name) LIKE ?)
+		ORDER BY created_at DESC
+	`, parent.ID, parent.ID, suffix)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []Domain{}
+	for rows.Next() {
+		if d, err := scanDomainRow(rows); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// CreateSubdomain creates a managed subdomain (e.g. blog.example.com) under a parent domain.
+func (s *Service) CreateSubdomain(ctx context.Context, owner *User, parent *Domain, sitesBaseDir, prefix, domType, runtimeType, runtimeVersion, proxyTarget string) (*Domain, error) {
+	prefix = strings.ToLower(strings.TrimSpace(strings.Trim(prefix, ".")))
+	if prefix == "" {
+		return nil, errors.New("subdomain prefix is required (e.g. blog, api, panel)")
+	}
+	if domType != "alias" {
+		domType = "subdomain"
+	}
+	fullName := prefix
+	if domType == "subdomain" && !strings.HasSuffix(prefix, "."+strings.ToLower(parent.Name)) {
+		fullName = prefix + "." + strings.ToLower(parent.Name)
+	}
+	if runtimeType == "" {
+		runtimeType = parent.RuntimeType
+	}
+	if runtimeVersion == "" {
+		runtimeVersion = parent.RuntimeVersion
+	}
+	return s.CreateDomain(ctx, owner, sitesBaseDir, Domain{
+		ParentDomainID: parent.ID,
+		Name:           fullName,
+		Type:           domType,
+		RuntimeType:    runtimeType,
+		RuntimeVersion: runtimeVersion,
+		ProxyTarget:    proxyTarget,
+		PHPExtensions:  parent.PHPExtensions,
+		PHPSettings:    parent.PHPSettings,
+		SSLEnabled:     parent.SSLEnabled,
+		ForceHTTPS:     parent.ForceHTTPS,
+		IPAddress:      parent.IPAddress,
+	})
 }
 
 // CanAccessDomain enforces tenant isolation on domain operations.
@@ -192,21 +352,130 @@ func (s *Service) CanAccessDomain(ctx context.Context, actor *User, d *Domain) b
 	return false
 }
 
-// UpdateDomain updates runtime, PHP extensions, SSL, force HTTPS, maintenance mode, or IP.
+// UpdateDomain updates runtime, PHP extensions, custom docroot, security headers, SSL, force HTTPS, maintenance mode, or IP.
 func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Domain, error) {
 	extJSON, _ := json.Marshal(upd.PHPExtensions)
+	phpCfg := normalizePHPSettings(upd.PHPSettings)
+	phpJSON, _ := json.Marshal(phpCfg)
+	subpath := SanitizeRootSubpath(upd.CustomRootSubpath)
 	_, err := s.store.Writer.ExecContext(ctx, `
 		UPDATE domains SET
 			runtime_type = ?, runtime_version = ?, proxy_target = ?, php_extensions_json = ?,
-			ssl_enabled = ?, force_https = ?, maintenance_mode = ?, ip_address = ?,
+			php_ini_json = ?, custom_root_subpath = ?,
+			ssl_enabled = ?, force_https = ?, maintenance_mode = ?,
+			security_headers = ?, directory_listing = ?, ip_address = ?,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?
 	`, upd.RuntimeType, upd.RuntimeVersion, upd.ProxyTarget, string(extJSON),
-		boolToInt(upd.SSLEnabled), boolToInt(upd.ForceHTTPS), boolToInt(upd.MaintenanceMode), upd.IPAddress, id)
+		string(phpJSON), subpath,
+		boolToInt(upd.SSLEnabled), boolToInt(upd.ForceHTTPS), boolToInt(upd.MaintenanceMode),
+		boolToInt(upd.SecurityHeaders), boolToInt(upd.DirectoryListing), upd.IPAddress, id)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetDomain(ctx, id)
+	d, err := s.GetDomain(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if subpath != "" {
+		_ = os.MkdirAll(d.EffectiveDocumentRoot(), 0o750)
+	}
+	return d, nil
+}
+
+// UpdateDomainPHPSettings persists per-domain php.ini settings and writes a real .user.ini inside DocumentRoot.
+func (s *Service) UpdateDomainPHPSettings(ctx context.Context, d *Domain, settings DomainPHPSettings) (*Domain, error) {
+	norm := normalizePHPSettings(settings)
+	rawJSON, _ := json.Marshal(norm)
+	if _, err := s.store.Writer.ExecContext(ctx, `
+		UPDATE domains SET php_ini_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?
+	`, string(rawJSON), d.ID); err != nil {
+		return nil, err
+	}
+
+	// Write real .user.ini in effective document root for PHP-FPM / CGI engines
+	effRoot := d.EffectiveDocumentRoot()
+	if err := os.MkdirAll(effRoot, 0o750); err == nil {
+		disp := "Off"
+		if norm.DisplayErrors {
+			disp = "On"
+		}
+		var b strings.Builder
+		b.WriteString("; Managed by TulparOS Domain Hub\n")
+		fmt.Fprintf(&b, "memory_limit = %s\n", norm.MemoryLimit)
+		fmt.Fprintf(&b, "upload_max_filesize = %s\n", norm.UploadMaxFilesize)
+		fmt.Fprintf(&b, "post_max_size = %s\n", norm.PostMaxSize)
+		fmt.Fprintf(&b, "max_execution_time = %d\n", norm.MaxExecutionTime)
+		fmt.Fprintf(&b, "max_input_vars = %d\n", norm.MaxInputVars)
+		fmt.Fprintf(&b, "display_errors = %s\n", disp)
+		fmt.Fprintf(&b, "date.timezone = %s\n", norm.Timezone)
+		if strings.TrimSpace(norm.CustomDirectives) != "" {
+			b.WriteString("\n; Custom directives\n")
+			b.WriteString(strings.TrimSpace(norm.CustomDirectives))
+			b.WriteByte('\n')
+		}
+		_ = os.WriteFile(filepath.Join(effRoot, ".user.ini"), []byte(b.String()), 0o640)
+	}
+	return s.GetDomain(ctx, d.ID)
+}
+
+// ListDomainRedirects returns all HTTP redirect rules configured for domainID.
+func (s *Service) ListDomainRedirects(ctx context.Context, domainID string) ([]DomainRedirect, error) {
+	rows, err := s.store.Reader.QueryContext(ctx, `
+		SELECT id, domain_id, source_path, target_url, status_code, enabled, created_at
+		FROM domain_redirects WHERE domain_id = ? ORDER BY created_at DESC
+	`, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []DomainRedirect{}
+	for rows.Next() {
+		var r DomainRedirect
+		var en int
+		if rows.Scan(&r.ID, &r.DomainID, &r.SourcePath, &r.TargetURL, &r.StatusCode, &en, &r.CreatedAt) == nil {
+			r.Enabled = en == 1
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// CreateDomainRedirect adds a 301/302/307/308 redirect rule for a domain.
+func (s *Service) CreateDomainRedirect(ctx context.Context, domainID, sourcePath, targetURL string, statusCode int) (*DomainRedirect, error) {
+	sourcePath = strings.TrimSpace(sourcePath)
+	targetURL = strings.TrimSpace(targetURL)
+	if sourcePath == "" {
+		sourcePath = "/"
+	}
+	if !strings.HasPrefix(sourcePath, "/") {
+		sourcePath = "/" + sourcePath
+	}
+	if targetURL == "" {
+		return nil, errors.New("target URL is required")
+	}
+	if statusCode != 301 && statusCode != 302 && statusCode != 307 && statusCode != 308 {
+		statusCode = 301
+	}
+	id := uuid.NewString()
+	_, err := s.store.Writer.ExecContext(ctx, `
+		INSERT INTO domain_redirects (id, domain_id, source_path, target_url, status_code, enabled)
+		VALUES (?, ?, ?, ?, ?, 1)
+	`, id, domainID, sourcePath, targetURL, statusCode)
+	if err != nil {
+		return nil, err
+	}
+	return &DomainRedirect{
+		ID: id, DomainID: domainID, SourcePath: sourcePath, TargetURL: targetURL,
+		StatusCode: statusCode, Enabled: true,
+	}, nil
+}
+
+// DeleteDomainRedirect deletes a redirect rule.
+func (s *Service) DeleteDomainRedirect(ctx context.Context, redirectID string) error {
+	_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM domain_redirects WHERE id = ?`, redirectID)
+	return err
 }
 
 // DeleteDomain removes a domain record (and updates used_domains count).

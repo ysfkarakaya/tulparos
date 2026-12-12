@@ -10,17 +10,27 @@ import (
 	"github.com/tulparos/tulparos/internal/hooks"
 )
 
+// SiteRedirect represents an HTTP redirect rendered into Caddyfile.
+type SiteRedirect struct {
+	SourcePath string
+	TargetURL  string
+	StatusCode int
+}
+
 // SiteConfig holds domain parameters rendered by a WebDriver (Caddy, Nginx, IIS).
 type SiteConfig struct {
-	Domain          string
-	DocumentRoot    string
-	RuntimeType     string // static | php | node | python | proxy
-	RuntimeVersion  string
-	ProxyTarget     string
-	SSLEnabled      bool
-	ForceHTTPS      bool
-	MaintenanceMode bool
-	IPAddress       string
+	Domain           string
+	DocumentRoot     string
+	RuntimeType      string // static | php | node | python | proxy
+	RuntimeVersion   string
+	ProxyTarget      string
+	SSLEnabled       bool
+	ForceHTTPS       bool
+	MaintenanceMode  bool
+	SecurityHeaders  bool
+	DirectoryListing bool
+	IPAddress        string
+	Redirects        []SiteRedirect
 }
 
 // WebDriver abstracts web server configuration generation and validation (plan.md §2 #7).
@@ -54,6 +64,22 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 
 	if s.IPAddress != "" && s.IPAddress != "0.0.0.0" {
 		fmt.Fprintf(&b, "\tbind %s\n", s.IPAddress)
+	}
+
+	if s.SecurityHeaders {
+		b.WriteString("\theader {\n")
+		b.WriteString("\t\tX-Frame-Options \"SAMEORIGIN\"\n")
+		b.WriteString("\t\tX-Content-Type-Options \"nosniff\"\n")
+		b.WriteString("\t\tReferrer-Policy \"strict-origin-when-cross-origin\"\n")
+		b.WriteString("\t}\n")
+	}
+
+	for _, rd := range s.Redirects {
+		code := rd.StatusCode
+		if code == 0 {
+			code = 301
+		}
+		fmt.Fprintf(&b, "\tredir %s %s %d\n", rd.SourcePath, rd.TargetURL, code)
 	}
 
 	if s.MaintenanceMode {

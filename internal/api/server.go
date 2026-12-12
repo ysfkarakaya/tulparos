@@ -92,6 +92,7 @@ func NewServer(
 	s.siteRouter = webstack.NewSiteRouter(func(ctx context.Context) ([]core.Domain, error) {
 		return s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
 	}, filepath.Join(cfg.DataDir, "runtimes"))
+	s.siteRouter.SetRedirectLookup(s.coreSvc.ListDomainRedirects)
 	phpCGIBin := "php-cgi"
 	if runtime.GOOS == "windows" {
 		phpCGIBin = "php-cgi.exe"
@@ -209,6 +210,12 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/domains", s.handleCreateDomain)
 			r.Patch("/domains/{id}", s.handleUpdateDomain)
 			r.Delete("/domains/{id}", s.handleDeleteDomain)
+			r.Get("/domains/{id}/subdomains", s.handleListSubdomains)
+			r.Post("/domains/{id}/subdomains", s.handleCreateSubdomain)
+			r.Put("/domains/{id}/php-settings", s.handleUpdateDomainPHPSettings)
+			r.Get("/domains/{id}/redirects", s.handleListDomainRedirects)
+			r.Post("/domains/{id}/redirects", s.handleCreateDomainRedirect)
+			r.Delete("/domains/{id}/redirects/{rid}", s.handleDeleteDomainRedirect)
 			r.Get("/domains/{id}/caddyfile", s.handleDomainCaddyfile)
 			r.Get("/domains/{id}/files", s.handleFilesList)
 			r.Get("/domains/{id}/files/content", s.handleFileRead)
