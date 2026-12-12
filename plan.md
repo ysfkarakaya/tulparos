@@ -601,3 +601,7 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Restic snapshot kimliğini kaydet ve arşivi geri okuyarak doğrula.
 - [x] Bekleyen SQL aktarımını panelde ayır.
 - [ ] Canlı MariaDB ve PostgreSQL geri yükleme testi ile S3, R2 ve SFTP sağlayıcı testleri.
+
+## Geliştirici dosya çalışma alanı
+- [x] Klasör ağacı, çoklu seçim, sekmeli CodeMirror ve toplu kaydetme
+- [x] Sürüm denetimli kayıt, yeni dosya çakışması ve kaydedilmemiş sekme uyarıları

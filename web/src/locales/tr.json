@@ -1,4 +1,31 @@
 {
+  "ide": {
+    "title": "Kod editörü",
+    "files": "Dosyalar",
+    "folders": "Klasörler",
+    "filter": "Açılan dizinlerde ara",
+    "refresh": "Yenile",
+    "loadError": "Dosya okunamadı",
+    "saveError": "Kaydedilemedi",
+    "exists": "Bu dosya zaten var.",
+    "conflict": "Sunucudaki dosya değişti. Düzenlemelerin korunuyor. Kopyanı alıp dosyayı yeniden yükle.",
+    "discard": "Kaydedilmemiş değişiklikler silinsin mi?",
+    "toggle": "Dosya ağacını aç/kapat",
+    "all": "Tümünü kaydet",
+    "close": "Kapat",
+    "create": "Oluştur",
+    "undo": "Geri al",
+    "redo": "Yinele",
+    "find": "Bul ve değiştir",
+    "goto": "Satıra git",
+    "wrap": "Satır kaydırma",
+    "reload": "Sunucudan yeniden yükle",
+    "empty": "Düzenlemek için bir dosya seç",
+    "saving": "Kaydediliyor…",
+    "modified": "Kaydedilmedi",
+    "synced": "Kaydedildi",
+    "open": "Editörde aç"
+  },
   "brand": {
     "subtitle": "Hosting Kontrol Katmanı"
   },

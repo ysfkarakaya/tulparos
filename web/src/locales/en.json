@@ -1,4 +1,31 @@
 {
+  "ide": {
+    "title": "Code editor",
+    "files": "Files",
+    "folders": "Folders",
+    "filter": "Filter loaded folders",
+    "refresh": "Refresh",
+    "loadError": "Could not read file",
+    "saveError": "Save failed",
+    "exists": "File already exists.",
+    "conflict": "The server file changed. Your edits are preserved. Copy them before reloading.",
+    "discard": "Discard unsaved changes?",
+    "toggle": "Toggle explorer",
+    "all": "Save all",
+    "close": "Close",
+    "create": "Create",
+    "undo": "Undo",
+    "redo": "Redo",
+    "find": "Find and replace",
+    "goto": "Go to line",
+    "wrap": "Word wrap",
+    "reload": "Reload from server",
+    "empty": "Choose a file to edit",
+    "saving": "Saving…",
+    "modified": "Unsaved",
+    "synced": "Saved",
+    "open": "Open in editor"
+  },
   "brand": {
     "subtitle": "Hosting Control Layer"
   },

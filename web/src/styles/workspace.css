@@ -1,0 +1,328 @@
+.fx-manager {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.fx-manager .table-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.fx-manager .fx-tree {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  width: 205px;
+  min-height: 240px;
+  max-height: 64vh;
+}
+.fx-ide {
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  inset: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.fx-ide[open],
+.fx-tree,
+.fx-layout > main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.fx-ide::backdrop {
+  background: var(--bg-canvas);
+}
+.fx-ide header,
+.fx-ide footer,
+.fx-tools,
+.fx-tabs,
+.fx-tab,
+.fx-ide form,
+.fx-head,
+.fx-filter,
+.fx-layout {
+  display: flex;
+  align-items: center;
+}
+.fx-ide header,
+.fx-ide footer,
+.fx-tools,
+.fx-ide form {
+  background: var(--bg-surface);
+  padding: 8px 14px;
+  gap: 8px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.fx-ide header {
+  height: 54px;
+}
+.fx-domain,
+.fx-path {
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fx-space,
+.fx-path,
+.fx-layout > main,
+.fx-editors {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.fx-ide button,
+.fx-tree button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font: inherit;
+  color: var(--text-secondary);
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fx-ide button:hover,
+.fx-tree button:hover,
+.fx-ide button[aria-pressed='true'] {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+.fx-ide button:disabled,
+.fx-tree button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.fx-ide button.fx-save {
+  background: var(--accent-primary);
+  color: white;
+  font-weight: 600;
+  padding: 8px 13px;
+}
+.fx-layout {
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.fx-tree {
+  flex: none;
+  width: 260px;
+  min-width: 175px;
+  max-width: 45vw;
+  resize: horizontal;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+.fx-head {
+  justify-content: space-between;
+  padding: 10px 10px 6px 15px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 1.3px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.fx-filter,
+.fx-ide form input {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+.fx-filter {
+  margin: 0 10px 10px;
+  gap: 7px;
+  color: var(--text-muted);
+}
+.fx-filter input {
+  font: inherit;
+  font-size: 12px;
+  border: 0;
+  background: none;
+  outline: none;
+  min-width: 0;
+  width: 100%;
+}
+.fx-filter input,
+.fx-ide form input {
+  color: var(--text-primary);
+}
+.fx-filter:focus-within {
+  border-color: var(--accent-primary);
+}
+.fx-scroll {
+  overflow: auto;
+  flex: 1;
+  padding: 3px 6px;
+}
+.fx-tree .fx-row {
+  justify-content: flex-start;
+  width: 100%;
+  height: 31px;
+  color: var(--text-primary);
+  gap: 6px;
+}
+.fx-tree .fx-row > * {
+  flex-shrink: 0;
+}
+.fx-tree .fx-row span:last-of-type {
+  flex-shrink: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.fx-tree .chosen {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+.fx-scroll small {
+  padding: 12px;
+}
+.fx-tabs {
+  background: var(--bg-canvas);
+  overflow-x: auto;
+  min-height: 40px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+}
+.fx-tab {
+  padding: 0 6px;
+  height: 40px;
+  border-right: 1px solid var(--border-subtle);
+  border-top: 2px solid transparent;
+  gap: 4px;
+}
+.fx-tab.active {
+  background: var(--bg-surface);
+  border-top-color: var(--accent-primary);
+}
+.fx-tab.active button {
+  color: var(--text-primary);
+}
+.fx-tab svg:first-child {
+  color: var(--accent-primary);
+}
+.fx-dot {
+  background: var(--brand-spark);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: 3px;
+}
+.fx-tools {
+  padding: 4px 12px;
+  gap: 2px;
+}
+.fx-path {
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.fx-buffer,
+.fx-buffer .cm-editor {
+  height: 100%;
+  min-height: 0;
+}
+.fx-buffer .cm-editor {
+  background: var(--bg-canvas);
+  font-size: inherit;
+  outline: none;
+}
+.fx-buffer .cm-scroller {
+  font-family: 'Cascadia Code', Consolas, monospace;
+  line-height: 1.65;
+  overflow: auto;
+}
+.fx-buffer .cm-gutters {
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+}
+.fx-buffer .cm-content {
+  padding: 10px 0;
+}
+.fx-buffer .cm-line {
+  padding: 0 12px;
+}
+.fx-ide footer {
+  font-size: 12px;
+  gap: 16px;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border-subtle);
+}
+.fx-ide footer span:first-child {
+  color: var(--accent-hover);
+}
+.fx-error {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.fx-empty {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  color: var(--text-secondary);
+  margin-top: 20vh;
+}
+@media (max-width: 720px) {
+  .fx-manager {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .fx-manager .fx-tree {
+    min-height: 160px;
+    max-height: 220px;
+    width: 100%;
+    max-width: none;
+  }
+  .fx-ide .fx-tree {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 80vw;
+    max-width: 85vw;
+    z-index: 8;
+    box-shadow: 6px 0 18px #0004;
+  }
+  .fx-ide header button span,
+  .fx-domain,
+  .fx-ide header > svg {
+    display: none;
+  }
+  .fx-ide header {
+    padding: 6px;
+    gap: 3px;
+  }
+  .fx-tools {
+    flex-wrap: wrap;
+  }
+  .fx-path {
+    flex-basis: 100%;
+    padding: 4px;
+  }
+  .fx-ide footer {
+    gap: 7px;
+  }
+}
+.fx-error {
+  max-height: 18vh;
+  overflow: auto;
+}
+.fx-ide .cm-search button {
+  color: inherit;
+  background: var(--bg-elevated);
+}

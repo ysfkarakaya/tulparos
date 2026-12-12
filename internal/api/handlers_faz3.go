@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -437,17 +441,30 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": entries})
 }
 
+// Serialize editor reads and conditional writes within this panel process.
+var editorMu sync.RWMutex
+
+func editorETag(text string) string { return fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(text))) }
+
 func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 	d, _, ok := s.loadAuthorizedDomain(w, r)
 	if !ok {
 		return
 	}
 	rel := r.URL.Query().Get("path")
+	editorMu.RLock()
 	content, err := filemgr.ReadFile(d.DocumentRoot, rel)
+	editorMu.RUnlock()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
+		writeJSON(w, 415, map[string]string{"error": "Only UTF-8 text can be edited"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("ETag", editorETag(content))
 	writeJSON(w, http.StatusOK, map[string]string{"path": rel, "content": content})
 }
 
@@ -464,10 +481,35 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if len(req.Content) > 2*1024*1024 {
+		writeJSON(w, 413, map[string]string{"error": "2 MiB editor limit"})
+		return
+	}
+	editorMu.Lock()
+	defer editorMu.Unlock()
+	if expected := r.Header.Get("If-Match"); expected != "" {
+		current, err := filemgr.ReadFile(d.DocumentRoot, req.Path)
+		if err != nil || editorETag(current) != expected {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "file changed"})
+			return
+		}
+	}
+	if r.Header.Get("If-None-Match") == "*" {
+		path, err := filemgr.SafeJoin(d.DocumentRoot, req.Path)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if _, err = os.Lstat(path); !os.IsNotExist(err) {
+			writeJSON(w, 412, map[string]string{"error": "file exists"})
+			return
+		}
+	}
 	if err := filemgr.WriteFile(d.DocumentRoot, req.Path, req.Content); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	w.Header().Set("ETag", editorETag(req.Content))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
 

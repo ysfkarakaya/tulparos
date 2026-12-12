@@ -21,7 +21,7 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
-  Save,
+  PanelLeft,
   Search,
   Trash2,
   Upload,
@@ -29,6 +29,7 @@ import {
 import type { DomainItem, FileEntry } from '../types';
 import { ConfirmModal, FieldLabel, Modal } from './UI';
 
+import { FileExplorer, editable } from './FileExplorer';
 const CodeEditor = lazy(() => import('./CodeEditor'));
 
 interface DomainFileManagerProps {
@@ -42,7 +43,7 @@ const ARCHIVE_EXTS = ['.zip', '.tar.gz', '.tgz'];
 const CODE_EXTS = new Set([
   '.php', '.html', '.htm', '.css', '.scss', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
   '.json', '.xml', '.yml', '.yaml', '.toml', '.ini', '.env', '.htaccess', '.md', '.txt',
-  '.sql', '.sh', '.bash', '.py', '.go', '.conf', '.log', '.gitignore',
+  '.go', '.phtml', '.sql', '.sh', '.bash', '.py', '.conf', '.log', '.gitignore',
 ]);
 
 function fileExt(name: string): string {
@@ -87,7 +88,13 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals
-  const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
+  const [editing,setEditing]=useState<string[]|null>(null);
+  const [showTree,setShowTree]=useState(()=>window.innerWidth>1250);
+  const [revision,setRevision]=useState(0);
+  const countRef=useRef(onFilesCountChange);
+  countRef.current=onFilesCountChange;
+  const request=useRef(0);
+  const curPathRef=useRef('');
   const [previewImg, setPreviewImg] = useState<FileEntry | null>(null);
   const [newEntryModal, setNewEntryModal] = useState<'file' | 'folder' | null>(null);
   const [newEntryName, setNewEntryName] = useState('');
@@ -98,24 +105,29 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
 
   const loadFiles = useCallback(
     async (rel: string) => {
+      const id=++request.current;
       setLoading(true);
       try {
         const res = await fetch(`/api/v1/domains/${domain.id}/files?path=${encodeURIComponent(rel)}`);
         if (res.ok) {
           const data = (await res.json()) as { entries: FileEntry[] };
+          if(id!==request.current)return;
           const list = data.entries || [];
           setFiles(list);
+          if(rel===curPathRef.current)setRevision(v=>v+1);
+          curPathRef.current=rel;
           setCurPath(rel);
+          setQuery('');
           setSelectedPaths([]);
           if (rel === '') {
-            onFilesCountChange?.(list.length);
+            countRef.current?.(list.length);
           }
         }
       } finally {
-        setLoading(false);
+        if(id===request.current)setLoading(false);
       }
     },
-    [domain.id, onFilesCountChange],
+    [domain.id],
   );
 
   useEffect(() => {
@@ -148,33 +160,8 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
     }
   };
 
-  const openEditor = async (rel: string) => {
-    const res = await fetch(`/api/v1/domains/${domain.id}/files/content?path=${encodeURIComponent(rel)}`);
-    const data = (await res.json()) as { content?: string; error?: string };
-    if (!res.ok) {
-      onToast(data.error || 'Dosya okunamadı');
-      return;
-    }
-    setEditingFile({ path: rel, content: data.content || '' });
-  };
-
-  const saveEditor = async () => {
-    if (!editingFile) return;
-    const res = await fetch(`/api/v1/domains/${domain.id}/files/content`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(editingFile),
-    });
-    if (res.ok) {
-      onToast(t('domains.fileSaved'));
-      setEditingFile(null);
-      await loadFiles(curPath);
-    } else {
-      const d = (await res.json()) as { error?: string };
-      onToast(d.error || 'Kaydedilemedi');
-    }
-  };
-
+  const openEditor=(path:string)=>setEditing([path]);
+  const selectedFiles=files.filter(f=>!f.is_dir&&editable(f.name)&&selectedPaths.includes(f.path)).map(f=>f.path);
   const uploadFileList = async (list: FileList | File[]) => {
     const arr = Array.from(list);
     if (arr.length === 0) return;
@@ -219,15 +206,15 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
     } else {
       const res = await fetch(`/api/v1/domains/${domain.id}/files/content`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'If-None-Match': '*' },
         body: JSON.stringify({ path: full, content: '' }),
       });
       if (res.ok) {
         setNewEntryModal(null);
         setNewEntryName('');
         await loadFiles(curPath);
-        await openEditor(full);
-      }
+        openEditor(full);
+      } else onToast(t(res.status===412?'ide.exists':'ide.saveError'));
     }
   };
 
@@ -402,6 +389,8 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
         </div>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button type="button" className="btn" onClick={()=>setShowTree(v=>!v)} title={t('ide.folders')}><PanelLeft size={14}/></button>
+          <button type="button" className="btn" onClick={()=>setEditing(selectedFiles)}><Code2 size={15}/>{t('ide.title')}</button>
           <input
             ref={fileInputRef}
             type="file"
@@ -455,7 +444,7 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
               className="input input-sm"
               placeholder="Bu klasörde ara..."
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {setQuery(e.target.value);setSelectedPaths([])}}
             />
           </div>
           {curPath && (
@@ -479,6 +468,7 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
 
         {selectedPaths.length > 0 ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {selectedFiles.length>0&&<button type="button" className="btn btn-primary" onClick={()=>setEditing(selectedFiles)}><Code2 size={14}/>{t('ide.open')} ({selectedFiles.length})</button>}
             <span className="badge badge-accent mono">{selectedPaths.length} seçili</span>
             <button
               type="button"
@@ -505,7 +495,8 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
         )}
       </div>
 
-      {/* File Table */}
+      <div className="fx-manager">
+      {showTree&&<FileExplorer dir={curPath} base={'/api/v1/domains/'+domain.id+'/files'} revision={revision} onFolder={p=>void loadFiles(p)}/>}
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -629,34 +620,10 @@ export function DomainFileManager({ domain, onToast, onFilesCountChange }: Domai
         </table>
       </div>
 
-      {/* CodeMirror 6 Editor Modal */}
-      <Modal
-        open={Boolean(editingFile)}
-        onClose={() => setEditingFile(null)}
-        title={<span className="mono">{editingFile?.path}</span>}
-        subtitle={t('domains.editFileSub')}
-        icon={<Code2 size={16} />}
-        size="lg"
-        footer={
-          <>
-            <button type="button" className="btn" onClick={() => setEditingFile(null)}>{t('common.cancel')}</button>
-            <button type="button" className="btn btn-primary" onClick={() => void saveEditor()}>
-              <Save size={13} /> {t('packages.save')}
-            </button>
-          </>
-        }
-      >
-        {editingFile && (
-          <Suspense fallback={<div className="mono" style={{ padding: 16, color: 'var(--text-muted)' }}>CodeMirror 6 yükleniyor...</div>}>
-            <CodeEditor
-              path={editingFile.path}
-              value={editingFile.content}
-              onChange={(next) => setEditingFile({ ...editingFile, content: next })}
-              onSave={() => void saveEditor()}
-            />
-          </Suspense>
-        )}
-      </Modal>
+      </div>
+      {editing&&<Suspense fallback={<Loader2 className="t-spin"/>}>
+        <CodeEditor key={domain.id} base={'/api/v1/domains/'+domain.id+'/files'} domain={domain.name} folder={curPath} initial={editing} onClose={()=>{setEditing(null);void loadFiles(curPath)}}/>
+      </Suspense>}
 
       {/* Image Preview Modal */}
       <Modal
