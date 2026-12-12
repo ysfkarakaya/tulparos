@@ -574,3 +574,33 @@ func (s *Server) handleMonitorEnabled(w http.ResponseWriter, r *http.Request) {
 	}
 	s.handleGetDomainMonitor(w, r)
 }
+
+func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "backups", id) {
+		return
+	}
+	size, err := s.hostingSvc.VerifyBackup(r.Context(), id)
+	if err != nil {
+		writeJSON(w, 422, map[string]string{"error": "backup verification failed"})
+		return
+	}
+	ac := getAuth(r)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "backup.verified", id, r.RemoteAddr, "")
+	writeJSON(w, 200, map[string]any{"verified": true, "bytes": size})
+}
+
+func (s *Server) handleRehearseBackup(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "backups", id) {
+		return
+	}
+	report, err := s.hostingSvc.RehearseBackup(r.Context(), id)
+	if err != nil {
+		writeJSON(w, 422, map[string]string{"error": "backup rehearsal failed"})
+		return
+	}
+	ac := getAuth(r)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "backup.rehearsed", id, r.RemoteAddr, "")
+	writeJSON(w, 200, report)
+}

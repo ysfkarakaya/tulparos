@@ -354,6 +354,11 @@
   },
   "archive": {
     "target": "Destination domain",
+    "drill": "Recovery drill",
+    "hint": "Tests the whole archive in a temporary directory without changing the site or executing SQL.",
+    "running": "Testing in a temporary directory…",
+    "report": "Drill passed. Verified {{files}} files and {{sql}} SQL dumps. SQL was not executed.",
+    "failed": "Drill failed. Check the archive and temporary disk space.",
     "inspecting": "Verifying archive and comparing files…",
     "all": "All",
     "files": "Files",

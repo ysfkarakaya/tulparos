@@ -49,6 +49,19 @@ func uploadArchive(ctx context.Context, repo, tag, path string) (string, error) 
 			id = evt.ID
 		}
 	}
+	if len(id) < 64 {
+		if !regexp.MustCompile("^[0-9a-f]{8,63}$").MatchString(id) {
+			return "", errors.New("invalid restic backup ID")
+		}
+		data, e := resticCommand(ctx, repo, "snapshots", "--json", id).Output()
+		var matches []struct {
+			ID string `json:"id"`
+		}
+		if e != nil || json.Unmarshal(data, &matches) != nil || len(matches) != 1 || len(matches[0].ID) != 64 || !strings.HasPrefix(matches[0].ID, id) {
+			return "", errors.New("cannot resolve unique restic snapshot")
+		}
+		id = matches[0].ID
+	}
 	_, err = verifyRemote(ctx, repo, id, fmt.Sprintf("%x", hash.Sum(nil)))
 	return id, err
 }

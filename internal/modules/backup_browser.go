@@ -169,6 +169,10 @@ func (h *HostingService) InspectBackup(ctx context.Context, id string, d *core.D
 // Stage each file beside its destination. A failed copy cannot truncate the live file.
 func restoreFile(root *os.Root, f *zip.File) error {
 	rel := filepath.FromSlash(strings.TrimPrefix(f.Name, "files/"))
+	return extractBackupFile(root, f, rel)
+}
+
+func extractBackupFile(root *os.Root, f *zip.File, rel string) error {
 	dir := filepath.Dir(rel)
 	if err := root.MkdirAll(dir, 0750); err != nil {
 		return err

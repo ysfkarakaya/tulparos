@@ -183,6 +183,11 @@ func (h *HostingService) runScheduledBackup(ctx context.Context, p BackupPolicy,
 	if err != nil {
 		return "retention_warning", err
 	}
+	if domain != nil && os.Getenv("TULPAR_BACKUP_DRILL") == "1" {
+		if _, err = h.RehearseBackup(ctx, b.ID); err != nil {
+			return "failed", err
+		}
+	}
 	if err = h.pruneScheduled(ctx, p, b.Engine); err != nil {
 		return "retention_warning", err
 	}

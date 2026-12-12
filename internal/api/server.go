@@ -391,6 +391,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/webstack/router/status", s.handleSiteRouterStatus)
 
 			// Enterprise Platform Suite: 1-Click Restore, Retention Policies, Uptime/SSL Monitor, Analytics, SQL Explorer, PM2 App Processes, Webmail/Test Mail, Notifications, App Store, .tulparpack
+			r.Post("/backups/{id}/verify", s.handleVerifyBackup)
+			r.Post("/backups/{id}/rehearse", s.handleRehearseBackup)
 			r.Post("/backups/{id}/inspect", s.handleInspectBackup)
 			r.Post("/backups/{id}/restore", s.handleRestoreBackup)
 			r.Get("/backup-policies", s.handleListBackupPolicies)

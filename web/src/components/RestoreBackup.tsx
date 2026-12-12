@@ -15,7 +15,9 @@ interface Props {
 export function RestoreBackup({ backup, domain, refresh, disabled }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [restoring, setBusy] = useState(false);
+  const [drilling, setDrilling] = useState(false);
+  const busy = restoring || drilling;
   const [targets, setTargets] = useState<Target[]>([]);
   const [target, setTarget] = useState(domain.id);
   const [items, setItems] = useState<Entry[]>();
@@ -76,7 +78,26 @@ export function RestoreBackup({ backup, domain, refresh, disabled }: Props) {
   const close = () => {
     if (!busy && !inspecting) setOpen(false);
   };
+  const [drill, setDrill] = useState('');
+  async function rehearse() {
+    setDrilling(true);
+    setConfirmed(false);
+    setError('');
+    setDrill(t('archive.running'));
+    try {
+      const res = await fetch(`/api/v1/backups/${backup.id}/rehearse`, { method: 'POST' });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setDrill(t('archive.report', { files: data.files, sql: data.sql_files }));
+    } catch {
+      setDrill('');
+      setError(t('archive.failed'));
+    } finally {
+      setDrilling(false);
+    }
+  }
   async function inspect(id: string) {
+    setDrill('');
     setTarget(id);
     setItems(undefined);
     setPaths([]);
@@ -165,7 +186,7 @@ export function RestoreBackup({ backup, domain, refresh, disabled }: Props) {
                   disabled={busy || inspecting || !confirmed || !selected.length}
                   onClick={restore}
                 >
-                  {t(busy ? 'restore.busy' : 'restore.action')}
+                  {t(restoring ? 'restore.busy' : 'restore.action')}
                 </button>
               )}
             </>
@@ -276,6 +297,12 @@ export function RestoreBackup({ backup, domain, refresh, disabled }: Props) {
                         count: selected.length,
                         conflicts: selected.filter((f) => f.exists).length,
                       })}
+                    </div>
+                    <div className="restore-drill">
+                      <button type="button" className="btn" disabled={busy} onClick={rehearse}>
+                        {t('archive.drill')}
+                      </button>
+                      <small aria-live="polite">{drill || t('archive.hint')}</small>
                     </div>
                     {numFiles > 0 && <div>{t('restore.warning', { name: dest.name })}</div>}
                     {selected.length > numFiles && <div>{t('restore.sql')}</div>}

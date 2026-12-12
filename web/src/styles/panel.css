@@ -811,3 +811,5 @@
   .restore-list label { flex-wrap: wrap; }
   .restore-list span { flex-basis: 65%; }
 }
+.restore-drill { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.restore-drill small { flex: 1 1 175px; color: var(--text-muted); line-height: 1.45; }

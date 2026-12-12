@@ -68,6 +68,16 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 	_ = doReq(srv, "PUT", "/api/v1/domains/"+domID+"/files/content", tok, map[string]any{
 		"path": "important.txt", "content": "OVERWRITTEN-BY-ACCIDENT",
 	}, nil)
+	for _, action := range []string{"verify", "rehearse"} {
+		rec := doReq(srv, "POST", "/api/v1/backups/"+bkRes.Backup.ID+"/"+action, tok, nil, nil)
+		if rec.Code != 200 {
+			t.Fatal(action, rec.Body.String())
+		}
+	}
+	unchanged := doReq(srv, "GET", "/api/v1/domains/"+domID+"/files/content?path=important.txt", tok, nil, nil)
+	if !strings.Contains(unchanged.Body.String(), "OVERWRITTEN-BY-ACCIDENT") {
+		t.Fatal("drill changed live file")
+	}
 	restRec := doReq(srv, "POST", "/api/v1/backups/"+bkRes.Backup.ID+"/restore", tok, map[string]any{"domain_id": domID}, nil)
 	if restRec.Code != http.StatusOK {
 		t.Fatalf("restore failed: %d %s", restRec.Code, restRec.Body.String())

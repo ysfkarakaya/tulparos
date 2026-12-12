@@ -6,7 +6,8 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 
 - [x] Takvim çalıştırma, aynı dakika için tek kayıt, doğrulanmış kopyadan sonra takvim bazında yerel temizleme, duraklatma ve sürdürme.
 - [x] İsteğe bağlı periyodik HTTP/SSL kontrolü ve kesinti sonrası iyileşme bildirimi. Zamanlama testi yerel sahte HTTP yanıtları kullanır.
-- [ ] Canlı Restic saklama testi, uzak kopya takibi, manuel doğrulama ve zamanlanmış kurtarma provası.
+- [x] Geçici yerel Restic deposunda saklama testi, manuel doğrulama ve site yedeklerinin zamanlanmış dosya kurtarma provası.
+- [ ] Uzak kopya takibi ve harici Restic deposunda saklama doğrulaması.
 - [ ] MariaDB ve PostgreSQL için ayrı içe aktarma yolları, boş sunucuda doğrulama. Gerçek Google Drive, S3, R2 ve SFTP aktarım testleri.
 - [ ] Mail sunucusu hesap eşitleme, gerçek DKIM anahtarları ve dış DNS doğrulama.
 - [ ] WordPress ayarlarının siteye uygulanması ve Git dağıtımında önceki sürüme dönüş.
@@ -25,20 +26,32 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 - [ ] İmzalı kararlı ve beta güncellemeler, sürüm notları, ön yedek, sağlık kontrolü ve otomatik geri dönüş.
 - [ ] Tüm proje türlerinde klonlama. Dosya, site, veritabanı, e-posta ve hesaplar için 7/15/30 gün saklamalı çöp kutusu.
 
-## 4. Koruma ve kaynaklar
+## 4. Güvenlik ve zararlı yazılım taraması
 
 - [ ] ClamAV, karantina, dosya değişikliği ve bütünlük takibi, site bazlı WAF ve bölgesel politikalar, olay zaman çizelgesi.
+
+## 5. Domain bazlı kaynak tüketimi
+
 - [ ] Domain bazlı CPU, RAM, disk, I/O, trafik, ziyaretçiler, PHP tüketimi ve yavaş SQL. 24 saat, 7 ve 30 gün görünümleri ve anormallik bildirimleri.
 
-## 5. Geliştirme araçları
+## 6. Geliştirici merkezi
 
 - [ ] Composer, npm, pip, .env, Artisan, kuyruklar, Supervisor, Redis, OPcache, site bazlı PHP hata kayıtları, Git geçmişi, projede arama ve değiştirme.
-- [ ] Docker ve Compose yönetimi, portlar, disk birimleri, günlükler, reverse proxy, yedekleme ve uygulama kataloğu.
-- [ ] WordPress tema, eklenti ve sürüm yönetimi, deneme ortamı ve veritabanı eşitleme.
 
-## 6. E-posta ve ticari eklentiler
+## 7. Mail Center Pro
 
 - [ ] Spam, antivirüs, otomatik yanıt, catch-all, kuyruk, teslimat takibi, IMAP göçü, posta kutusu yedeği ve Roundcube.
+
+## 8. Docker yönetimi
+
+- [ ] Docker ve Compose yönetimi, portlar, disk birimleri, günlükler, reverse proxy, yedekleme ve uygulama kataloğu.
+
+## 9. Gelişmiş WordPress Toolkit
+
+- [ ] WordPress tema, eklenti ve sürüm yönetimi, deneme ortamı ve veritabanı eşitleme.
+
+## 10. Hosting satış ve abonelik sistemi
+
 - [ ] Abonelik yenileme ve ödeme akışı, askıya alma, destek kayıtları, bayi bakiyesi, özel fiyat, WHMCS ve Blesta.
 
 ## Zamanlayıcıların çalışma sınırları
@@ -63,3 +76,16 @@ Sandbox ve Chromium testinde tek dosya ve klasör birlikte seçildi. Üç dosya 
 
 ![Arşiv seçimi](panel-preview/browser-restore.webp)
 ![Mobil geri yükleme](panel-preview/browser-mobile.webp)
+
+### Kurtarma provası
+
+Geri Yükle penceresindeki **Kurtarma provası** tüm site arşivini geçici bir dizine açar, boyutları ve CRC32 değerlerini diskten tekrar okur. Siteye yazmaz, SQL çalıştırmaz. Geçici diskte açılmış arşiv için yeterli alan gerekir. Panel yedekleri yalnız bütünlük kontrolünü destekler.
+
+- `POST /api/v1/backups/{id}/verify` arşivi okur ve doğrular.
+- `POST /api/v1/backups/{id}/rehearse` site provası yapar. Sonuç iş geçmişine kaydedilir.
+- Sunucu ortamında `TULPAR_BACKUP_DRILL=1` her zamanlanmış site yedeğinden sonra prova yapar. Prova başarısızsa o çalışmada eski kopyalar temizlenmez. Ek disk kullanımı ve uzak indirme nedeniyle varsayılan olarak kapalıdır.
+
+Go testleri, arayüz derlemesi, Chromium sandbox denemesi ve Restic 0.14.0 ile iki yedekten birini saklama testi geçti. Uzak hizmete bağlanılmadı.
+
+![Masaüstü](panel-preview/drill-desktop.webp)
+![Mobil](panel-preview/drill-mobile.webp)

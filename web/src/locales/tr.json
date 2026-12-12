@@ -354,6 +354,11 @@
   },
   "archive": {
     "target": "Hedef domain",
+    "drill": "Kurtarma provası",
+    "hint": "Arşivin tamamını geçici dizinde sınar. Site değişmez, SQL çalıştırılmaz.",
+    "running": "Arşiv geçici dizinde sınanıyor…",
+    "report": "Prova başarılı. {{files}} dosya ve {{sql}} SQL dökümü doğrulandı. SQL çalıştırılmadı.",
+    "failed": "Prova tamamlanamadı. Arşivi ve geçici disk alanını kontrol edin.",
     "inspecting": "Yedek doğrulanıyor ve dosyalar karşılaştırılıyor…",
     "all": "Tümü",
     "files": "Dosyalar",
