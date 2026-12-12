@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 func TestZeroTraceInstallAndUninstall(t *testing.T) {

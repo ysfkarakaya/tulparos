@@ -143,9 +143,10 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 		t.Fatalf("uptime check failed: %d %s", monRec.Code, monRec.Body.String())
 	}
 
-	// 6. Site Analytics after hitting SiteRouter
+	// 6. Site Analytics after hitting SiteRouter via trusted local proxy
 	sr1 := httptest.NewRequest("GET", "http://ent.test/", nil)
 	sr1.Host = "ent.test"
+	sr1.RemoteAddr = "127.0.0.1:4444"
 	sr1.Header.Set("CF-Connecting-IP", "198.51.100.44")
 	srv.siteRouter.ServeHTTP(httptest.NewRecorder(), sr1)
 	anRec := doReq(srv, "GET", "/api/v1/domains/"+domID+"/analytics", tok, nil, nil)

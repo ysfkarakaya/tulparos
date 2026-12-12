@@ -17,15 +17,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/tulparos/tulparos/internal/api"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/installer"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/web"
+	"github.com/ysfkarakaya/tulparos/internal/api"
+	"github.com/ysfkarakaya/tulparos/internal/config"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
+	"github.com/ysfkarakaya/tulparos/internal/metrics"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/version"
+	"github.com/ysfkarakaya/tulparos/web"
 )
 
 func main() {

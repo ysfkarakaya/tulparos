@@ -182,9 +182,14 @@ func ExecuteCronCommand(ctx context.Context, command string, sandbox bool) (exit
 	return 0, dur, outStr
 }
 
-// RunDueCrons checks all enabled cron jobs for the given timestamp and executes matching ones.
+// RunDueCrons checks all enabled admin-owned cron jobs for the given timestamp and executes matching ones.
 func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox bool) int {
-	rows, err := h.store.Reader.QueryContext(ctx, `SELECT id, schedule, command FROM cron_jobs WHERE enabled = 1`)
+	rows, err := h.store.Reader.QueryContext(ctx, `
+		SELECT c.id, c.schedule, c.command
+		FROM cron_jobs c
+		JOIN users u ON u.id = c.user_id
+		WHERE c.enabled = 1 AND u.role = 'admin'
+	`)
 	if err != nil {
 		return 0
 	}

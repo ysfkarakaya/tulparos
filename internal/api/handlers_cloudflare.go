@@ -6,7 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 func (s *Server) handleCloudflareStatus(w http.ResponseWriter, r *http.Request) {

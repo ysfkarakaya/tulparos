@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 const (

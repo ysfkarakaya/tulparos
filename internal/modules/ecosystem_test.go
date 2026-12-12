@@ -15,10 +15,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 func TestFaz5EcosystemEndToEnd(t *testing.T) {
@@ -116,6 +116,8 @@ func TestFaz5EcosystemEndToEnd(t *testing.T) {
 		t.Fatal("live config overwritten")
 	}
 	// 3. REAL Git Auto-Deploy (local bare/work repo -> verified real commit SHA) + HMAC-SHA256 webhook
+	allowLocalGitForTesting = true
+	t.Cleanup(func() { allowLocalGitForTesting = false })
 	srcRepo := filepath.Join(tmp, "origin-repo")
 	_ = os.MkdirAll(srcRepo, 0o755)
 	for _, args := range [][]string{

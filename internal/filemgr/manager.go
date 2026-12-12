@@ -23,7 +23,37 @@ type Entry struct {
 	ModTime string `json:"mod_time"`
 }
 
-// SafeJoin resolves relPath strictly inside rootDir and blocks any Path Traversal escape (plan.md §11.2).
+func isWithinRoot(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func resolveExistingBase(path string) (string, error) {
+	cur := path
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path, nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// SafeJoin resolves relPath strictly inside rootDir and blocks both lexical path traversal
+// and symlink escapes (including dangling symlinks pointing outside rootDir).
 func SafeJoin(rootDir, relPath string) (string, error) {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -39,13 +69,51 @@ func SafeJoin(rootDir, relPath string) (string, error) {
 		return "", err
 	}
 
-	rootPrefix := absRoot
-	if !strings.HasSuffix(rootPrefix, string(os.PathSeparator)) {
-		rootPrefix += string(os.PathSeparator)
-	}
-	if absTarget != absRoot && !strings.HasPrefix(absTarget, rootPrefix) {
+	if !isWithinRoot(absRoot, absTarget) {
 		return "", errors.New("path traversal blocked")
 	}
+
+	realRoot, err := resolveExistingBase(absRoot)
+	if err != nil {
+		return "", err
+	}
+
+	// Walk every segment inside rootDir with Lstat so symlinks (including dangling ones)
+	// cannot escape realRoot on read, write, upload, or archive extraction.
+	if cleaned != "" && cleaned != "." {
+		cur := absRoot
+		for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
+			if seg == "" || seg == "." {
+				continue
+			}
+			cur = filepath.Join(cur, seg)
+			info, lErr := os.Lstat(cur)
+			if lErr != nil {
+				if os.IsNotExist(lErr) {
+					break
+				}
+				return "", lErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				resolved, rErr := filepath.EvalSymlinks(cur)
+				if rErr != nil {
+					return "", errors.New("symlink traversal blocked")
+				}
+				if !isWithinRoot(realRoot, resolved) {
+					return "", errors.New("symlink traversal blocked")
+				}
+			}
+		}
+	}
+
+	if resolvedTarget, rErr := filepath.EvalSymlinks(absTarget); rErr == nil {
+		if !isWithinRoot(realRoot, resolvedTarget) {
+			return "", errors.New("symlink traversal blocked")
+		}
+	} else if !os.IsNotExist(rErr) {
+		return "", rErr
+	}
+
 	return absTarget, nil
 }
 
@@ -168,7 +236,7 @@ func Zip(rootDir, sourceRel, destZipRel string) error {
 
 	baseDir := filepath.Dir(src)
 	return filepath.Walk(src, func(p string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil || info.IsDir() {
+		if walkErr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return walkErr
 		}
 		rel, err := filepath.Rel(baseDir, p)
@@ -189,7 +257,7 @@ func Zip(rootDir, sourceRel, destZipRel string) error {
 	})
 }
 
-// Unzip extracts a zip archive inside rootDir with Zip-Slip protection.
+// Unzip extracts a zip archive inside rootDir with Zip-Slip and symlink protection.
 func Unzip(rootDir, zipRel, destDirRel string) error {
 	zipPath, err := SafeJoin(rootDir, zipRel)
 	if err != nil {
@@ -207,6 +275,9 @@ func Unzip(rootDir, zipRel, destDirRel string) error {
 	defer func() { _ = zr.Close() }()
 
 	for _, f := range zr.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		target, err := SafeJoin(destDir, f.Name)
 		if err != nil {
 			return fmt.Errorf("zip-slip blocked: %s", f.Name)
@@ -271,9 +342,12 @@ func Copy(rootDir, fromRel, toRel string) error {
 	if strings.HasPrefix(dst, src+string(os.PathSeparator)) {
 		return errors.New("cannot copy a directory inside itself")
 	}
-	info, err := os.Stat(src)
+	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("copying symlinks is not allowed")
 	}
 	if !info.IsDir() {
 		return copySingleFile(src, dst)
@@ -281,6 +355,9 @@ func Copy(rootDir, fromRel, toRel string) error {
 	return filepath.Walk(src, func(p string, st os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil
 		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
@@ -343,7 +420,7 @@ func ZipMultiple(rootDir string, sourceRels []string, destZipRel string) error {
 		}
 		baseDir := filepath.Dir(src)
 		err := filepath.Walk(src, func(p string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info.IsDir() {
+			if walkErr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 				return walkErr
 			}
 			absP, _ := filepath.Abs(p)

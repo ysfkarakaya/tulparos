@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
 
 func TestPluginMarketplaceInstallActivateFilterAndUninstall(t *testing.T) {

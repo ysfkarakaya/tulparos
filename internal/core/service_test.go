@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 func TestMultiTenantRBACImpersonationAndQuotas(t *testing.T) {

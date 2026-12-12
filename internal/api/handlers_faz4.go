@@ -6,9 +6,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 // --- DNS ---
@@ -405,6 +405,9 @@ func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request) {
 // --- Cron / Task Scheduler with Run Now & Execution History ---
 
 func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	list, err := s.hostingSvc.ListCrons(r.Context(), &ac.User)
 	if err != nil {
@@ -415,6 +418,9 @@ func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		Name     string `json:"name"`
@@ -430,11 +436,14 @@ func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.created", c.Name, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.created", c.Name, extractClientIP(r), "")
 	writeJSON(w, http.StatusCreated, map[string]any{"cron": c})
 }
 
 func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
@@ -445,11 +454,14 @@ func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.run_now", c.Name, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "cron.run_now", c.Name, extractClientIP(r), "")
 	writeJSON(w, http.StatusOK, map[string]any{"cron": c})
 }
 
 func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
 		return

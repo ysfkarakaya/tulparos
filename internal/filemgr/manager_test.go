@@ -1,7 +1,9 @@
 package filemgr
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -40,5 +42,57 @@ func TestFileManagerCRUDZipAndTraversalGuard(t *testing.T) {
 
 	if err := Delete(root, ""); err == nil {
 		t.Fatalf("must refuse deleting site root")
+	}
+}
+
+func TestFileManagerBlocksSymlinkEscape(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "site")
+	outsideDir := filepath.Join(parent, "outside")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP-SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// File symlink pointing outside root
+	fileLink := filepath.Join(root, "leak.txt")
+	if err := os.Symlink(secretFile, fileLink); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation requires elevated privilege on Windows: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(root, "leak.txt"); err == nil {
+		t.Fatalf("expected ReadFile via external symlink to be blocked")
+	}
+	if err := WriteFile(root, "leak.txt", "overwrite"); err == nil {
+		t.Fatalf("expected WriteFile via external symlink to be blocked")
+	}
+
+	// Directory symlink pointing outside root
+	dirLink := filepath.Join(root, "extdir")
+	if err := os.Symlink(outsideDir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SafeJoin(root, "extdir/secret.txt"); err == nil {
+		t.Fatalf("expected SafeJoin through external directory symlink to be blocked")
+	}
+	if err := WriteFile(root, "extdir/newfile.txt", "pwned"); err == nil {
+		t.Fatalf("expected WriteFile through external directory symlink to be blocked")
+	}
+
+	// Dangling symlink pointing outside root
+	danglingLink := filepath.Join(root, "dangling.txt")
+	if err := os.Symlink(filepath.Join(outsideDir, "created-outside.txt"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(root, "dangling.txt", "pwned"); err == nil {
+		t.Fatalf("expected WriteFile through dangling external symlink to be blocked")
 	}
 }

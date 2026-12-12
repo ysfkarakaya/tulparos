@@ -18,20 +18,20 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/plugin"
-	"github.com/tulparos/tulparos/internal/plugin/gdrive"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/supervisor"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/internal/webstack"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/config"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/metrics"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/plugin"
+	"github.com/ysfkarakaya/tulparos/internal/plugin/gdrive"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/supervisor"
+	"github.com/ysfkarakaya/tulparos/internal/version"
+	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
 
 // Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
@@ -161,7 +161,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(s.accessShieldMiddleware)
 	r.Use(s.securityHeaders)

@@ -2,7 +2,6 @@ package modules
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,17 +12,22 @@ import (
 	"net/smtp"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/filemgr"
 )
 
 // =========================================================================
-// 1. BUILT-IN SQL DATABASE EXPLORER (MariaDB / PostgreSQL)
+// 1. BUILT-IN SQL DATABASE EXPLORER (MariaDB / PostgreSQL via database/sql)
 // =========================================================================
 
 type DBQueryResult struct {
@@ -51,6 +55,115 @@ func (h *HostingService) loadDBCreds(ctx context.Context, dbID string) (engine, 
 	return engine, dbName, dbUser, pass, nil
 }
 
+func openHostedSQLDB(engine, dbName, dbUser, pass string, multiStatements bool, timeout time.Duration) (*sql.DB, error) {
+	switch engine {
+	case "mariadb":
+		host := dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1")
+		port := dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306")
+		cfg := mysql.NewConfig()
+		cfg.User = dbUser
+		cfg.Passwd = pass
+		cfg.Net = "tcp"
+		cfg.Addr = net.JoinHostPort(host, port)
+		cfg.DBName = dbName
+		cfg.Timeout = timeout
+		cfg.ReadTimeout = timeout
+		cfg.WriteTimeout = timeout
+		cfg.MultiStatements = multiStatements
+		cfg.ParseTime = false
+		return sql.Open("mysql", cfg.FormatDSN())
+	case "postgresql":
+		host := dumpSetting("PGHOST", "127.0.0.1")
+		portStr := dumpSetting("PGPORT", "5432")
+		portNum, pErr := strconv.Atoi(portStr)
+		if pErr != nil || portNum <= 0 || portNum > 65535 {
+			portNum = 5432
+		}
+		connCfg, err := pgx.ParseConfig("")
+		if err != nil {
+			return nil, err
+		}
+		connCfg.Host = host
+		connCfg.Port = uint16(portNum)
+		connCfg.User = dbUser
+		connCfg.Password = pass
+		connCfg.Database = dbName
+		connCfg.ConnectTimeout = timeout
+		// Simple protocol allows arbitrary SQL scripts without invoking psql or shell meta-commands.
+		connCfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+		return stdlib.OpenDB(*connCfg), nil
+	default:
+		return nil, fmt.Errorf("SQL gezgini %s motoru için desteklenmiyor", engine)
+	}
+}
+
+func formatSQLValue(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return "NULL"
+	case []byte:
+		return string(val)
+	case time.Time:
+		return val.UTC().Format(time.RFC3339)
+	default:
+		return fmt.Sprint(val)
+	}
+}
+
+func executeExplorerQuery(ctx context.Context, db *sql.DB, engine, dbName, query string) (*DBQueryResult, error) {
+	res := &DBQueryResult{Engine: engine, DBName: dbName, Columns: []string{}, Rows: [][]string{}}
+	start := time.Now()
+	if err := db.PingContext(ctx); err != nil {
+		res.DurationMs = time.Since(start).Milliseconds()
+		res.Message = err.Error()
+		return res, nil
+	}
+	res.Connected = true
+
+	rows, err := db.QueryContext(ctx, query)
+	res.DurationMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Message = err.Error()
+		return res, nil
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols, colErr := rows.Columns()
+	if colErr != nil {
+		res.Message = colErr.Error()
+		return res, nil
+	}
+	if len(cols) == 0 {
+		res.Message = "OK"
+		return res, nil
+	}
+	res.Columns = cols
+	rawVals := make([]any, len(cols))
+	scanDest := make([]any, len(cols))
+	for i := range rawVals {
+		scanDest[i] = &rawVals[i]
+	}
+	for rows.Next() {
+		if len(res.Rows) >= 500 {
+			break
+		}
+		if err := rows.Scan(scanDest...); err != nil {
+			res.Message = err.Error()
+			return res, nil
+		}
+		row := make([]string, len(cols))
+		for i, v := range rawVals {
+			row[i] = formatSQLValue(v)
+		}
+		res.Rows = append(res.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		res.Message = err.Error()
+	}
+	res.RowCount = len(res.Rows)
+	return res, nil
+}
+
 // ListDatabaseTables returns tables inside a hosted MariaDB or PostgreSQL database.
 func (h *HostingService) ListDatabaseTables(ctx context.Context, dbID string) (*DBQueryResult, error) {
 	engine, dbName, _, _, err := h.loadDBCreds(ctx, dbID)
@@ -71,7 +184,7 @@ func (h *HostingService) ListDatabaseTables(ctx context.Context, dbID string) (*
 	return h.RunDatabaseQuery(ctx, dbID, q)
 }
 
-// RunDatabaseQuery executes an SQL query against a hosted MariaDB/PostgreSQL database with 10s timeout.
+// RunDatabaseQuery executes an SQL query against a hosted MariaDB/PostgreSQL database via database/sql with a 10s timeout.
 func (h *HostingService) RunDatabaseQuery(ctx context.Context, dbID, query string) (*DBQueryResult, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -82,68 +195,23 @@ func (h *HostingService) RunDatabaseQuery(ctx context.Context, dbID, query strin
 		return nil, err
 	}
 	res := &DBQueryResult{Engine: engine, DBName: dbName, Columns: []string{}, Rows: [][]string{}}
-
-	qCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	var cmd *exec.Cmd
-	switch engine {
-	case "mariadb":
-		bin, ok := findExecutable("mysql")
-		if !ok {
-			bin, ok = findExecutable("mariadb")
-		}
-		if !ok {
-			res.Message = "MariaDB/MySQL istemci (mysql/mariadb) sunucuda kurulu değil — canlı sorgu için MariaDB motorunu kurun."
-			return res, nil
-		}
-		cmd = exec.CommandContext(qCtx, bin, "--batch", "-h", dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1"), "-P"+dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306"), "-u", dbUser, dbName, "-e", query)
-		cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
-	case "postgresql":
-		bin, ok := findExecutable("psql")
-		if !ok {
-			res.Message = "PostgreSQL istemci (psql) sunucuda kurulu değil — canlı sorgu için PostgreSQL kurun."
-			return res, nil
-		}
-		cmd = exec.CommandContext(qCtx, bin, "-w", "-A", "-F", "\t", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", dbUser, "-d", dbName, "-c", query)
-		cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
-	default:
+	if engine != "mariadb" && engine != "postgresql" {
 		res.Message = fmt.Sprintf("SQL gezgini %s motoru için desteklenmiyor.", engine)
 		return res, nil
 	}
 
-	start := time.Now()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	res.DurationMs = time.Since(start).Milliseconds()
-	if runErr != nil {
-		errTxt := strings.TrimSpace(stderr.String())
-		if errTxt == "" {
-			errTxt = runErr.Error()
-		}
-		res.Message = errTxt
+	qCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	sqlDB, err := openHostedSQLDB(engine, dbName, dbUser, pass, false, 10*time.Second)
+	if err != nil {
+		res.Message = err.Error()
 		return res, nil
 	}
+	defer func() { _ = sqlDB.Close() }()
+	sqlDB.SetMaxOpenConns(1)
 
-	res.Connected = true
-	lines := strings.Split(strings.TrimRight(stdout.String(), "\r\n"), "\n")
-	if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
-		res.Columns = strings.Split(strings.TrimRight(lines[0], "\r"), "\t")
-		for _, ln := range lines[1:] {
-			ln = strings.TrimRight(ln, "\r")
-			if engine == "postgresql" && strings.HasPrefix(ln, "(") && strings.HasSuffix(ln, "rows)") {
-				continue
-			}
-			res.Rows = append(res.Rows, strings.Split(ln, "\t"))
-			if len(res.Rows) >= 500 {
-				break
-			}
-		}
-	}
-	res.RowCount = len(res.Rows)
-	return res, nil
+	return executeExplorerQuery(qCtx, sqlDB, engine, dbName, query)
 }
 
 // ExportDatabaseSQL dumps a single hosted database as raw SQL text.
@@ -183,7 +251,7 @@ func (h *HostingService) ExportDatabaseSQL(ctx context.Context, dbID string) (st
 	return string(out), dbName, nil
 }
 
-// ImportDatabaseSQL imports SQL text directly into the hosted database.
+// ImportDatabaseSQL imports SQL text directly into the hosted database via database/sql (never invoking CLI clients).
 func (h *HostingService) ImportDatabaseSQL(ctx context.Context, dbID, sqlText string) error {
 	if strings.TrimSpace(sqlText) == "" {
 		return errors.New("empty SQL input")
@@ -192,34 +260,24 @@ func (h *HostingService) ImportDatabaseSQL(ctx context.Context, dbID, sqlText st
 	if err != nil {
 		return err
 	}
-	iCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	var cmd *exec.Cmd
-	switch engine {
-	case "mariadb":
-		bin, ok := findExecutable("mysql")
-		if !ok {
-			bin, ok = findExecutable("mariadb")
-		}
-		if !ok {
-			return errors.New("mysql/mariadb CLI not installed")
-		}
-		cmd = exec.CommandContext(iCtx, bin, "-h", dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1"), "-P"+dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306"), "-u", dbUser, dbName)
-		cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
-	case "postgresql":
-		bin, ok := findExecutable("psql")
-		if !ok {
-			return errors.New("psql CLI not installed")
-		}
-		cmd = exec.CommandContext(iCtx, bin, "-w", "-v", "ON_ERROR_STOP=1", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", dbUser, "-d", dbName)
-		cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
-	default:
+	if engine != "mariadb" && engine != "postgresql" {
 		return errors.New("import only supported for MariaDB and PostgreSQL")
 	}
-	cmd.Stdin = strings.NewReader(sqlText)
-	out, err := cmd.CombinedOutput()
+	iCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	sqlDB, err := openHostedSQLDB(engine, dbName, dbUser, pass, true, 60*time.Second)
 	if err != nil {
-		return fmt.Errorf("SQL import failed: %s (%w)", strings.TrimSpace(string(out)), err)
+		return err
+	}
+	defer func() { _ = sqlDB.Close() }()
+	sqlDB.SetMaxOpenConns(1)
+
+	if err := sqlDB.PingContext(iCtx); err != nil {
+		return fmt.Errorf("SQL import connection failed: %w", err)
+	}
+	if _, err := sqlDB.ExecContext(iCtx, sqlText); err != nil {
+		return fmt.Errorf("SQL import failed: %w", err)
 	}
 	return nil
 }
@@ -361,6 +419,25 @@ func (h *HostingService) CreateAppProcess(ctx context.Context, actor *core.User,
 	workDir := strings.TrimSpace(req.WorkingDir)
 	if workDir == "" {
 		workDir = domain.DocumentRoot
+	} else if domain.DocumentRoot != "" {
+		rel := workDir
+		if filepath.IsAbs(workDir) {
+			absRoot, rErr := filepath.Abs(domain.DocumentRoot)
+			absWork, wErr := filepath.Abs(workDir)
+			if rErr != nil || wErr != nil {
+				return nil, errors.New("invalid working_dir")
+			}
+			relPath, relErr := filepath.Rel(absRoot, absWork)
+			if relErr != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
+				return nil, errors.New("working_dir must be inside the domain document root")
+			}
+			rel = relPath
+		}
+		safeDir, sErr := filemgr.SafeJoin(domain.DocumentRoot, rel)
+		if sErr != nil {
+			return nil, fmt.Errorf("invalid working_dir: %w", sErr)
+		}
+		workDir = safeDir
 	}
 	port := allocateFreeLocalPort(req.Port)
 	envEnc := ""

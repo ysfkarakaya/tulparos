@@ -175,14 +175,25 @@ func TestDomainsProFileManagerBulkCloneProtectionsAndLogs(t *testing.T) {
 		t.Fatalf("create protection failed: %d %s", protRec.Code, protRec.Body.String())
 	}
 
-	// 6a. Blocked IP -> 403 Forbidden
+	// 6a. Blocked IP via trusted local cloudflared proxy -> 403 Forbidden
 	srReq := httptest.NewRequest("GET", "http://prosite.test/", nil)
 	srReq.Host = "prosite.test"
+	srReq.RemoteAddr = "127.0.0.1:4444"
 	srReq.Header.Set("CF-Connecting-IP", "203.0.113.99")
 	srRec := httptest.NewRecorder()
 	srv.siteRouter.ServeHTTP(srRec, srReq)
 	if srRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for blocked IP, got %d", srRec.Code)
+	}
+	// 6a-2. Blocked peer trying to spoof CF-Connecting-IP to an allowed IP MUST still be blocked (403)
+	srSpoof := httptest.NewRequest("GET", "http://prosite.test/", nil)
+	srSpoof.Host = "prosite.test"
+	srSpoof.RemoteAddr = "203.0.113.99:55555"
+	srSpoof.Header.Set("CF-Connecting-IP", "127.0.0.1")
+	srSpoofRec := httptest.NewRecorder()
+	srv.siteRouter.ServeHTTP(srSpoofRec, srSpoof)
+	if srSpoofRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when blocked peer spoofs CF-Connecting-IP, got %d", srSpoofRec.Code)
 	}
 
 	// 6b. Protected /admin without credentials -> 401 Unauthorized

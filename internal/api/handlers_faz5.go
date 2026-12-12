@@ -8,8 +8,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 )
 
 func impName(ac *core.AuthContext) string {
@@ -189,6 +189,9 @@ func (s *Server) handleDeleteWordPress(w http.ResponseWriter, r *http.Request) {
 // --- 3. Git Auto-Deploy ---
 
 func (s *Server) handleListGitDeploys(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	list, err := s.hostingSvc.ListGitDeploys(r.Context(), ac.User.ID, ac.User.Role == core.RoleAdmin)
 	if err != nil {
@@ -199,6 +202,9 @@ func (s *Server) handleListGitDeploys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		DomainID string `json:"domain_id"`
@@ -218,11 +224,14 @@ func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.created", item.DomainName+"@"+item.Branch, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.created", item.DomainName+"@"+item.Branch, extractClientIP(r), "")
 	writeJSON(w, http.StatusCreated, map[string]any{"deploy": item, "webhook_secret": secret})
 }
 
 func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "git_deploys", id) {
@@ -233,11 +242,14 @@ func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.deployed", item.DomainName+"#"+item.LastCommit, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.deployed", item.DomainName+"#"+item.LastCommit, extractClientIP(r), "")
 	writeJSON(w, http.StatusOK, map[string]any{"deploy": item})
 }
 
 func (s *Server) handleDeleteGitDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "git_deploys", id) {
 		return
@@ -529,6 +541,9 @@ func (s *Server) handleApplyResourceLimit(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRollbackGit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "git_deploys", id) {
 		return

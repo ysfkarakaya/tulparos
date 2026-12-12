@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 type RestoreOptions struct {

@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 // SiteRouterStatus reports the live state of TulparOS's built-in multi-domain HTTP site router.
@@ -665,20 +665,88 @@ func (r *SiteRouter) serveUnmappedHostPage(w http.ResponseWriter, host string) {
 	_, _ = w.Write([]byte(core.RenderUnmappedHostPage(host, brandName)))
 }
 
-func routerClientIP(req *http.Request) string {
-	if cf := strings.TrimSpace(req.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
+var siteRouterCloudflareCIDRs = func() []*net.IPNet {
+	raw := []string{
+		"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+		"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+		"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+		"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+		"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+		"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 	}
-	if xff := strings.TrimSpace(req.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		if p := strings.TrimSpace(parts[0]); p != "" {
-			return p
+	out := make([]*net.IPNet, 0, len(raw))
+	for _, c := range raw {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
 		}
 	}
-	if h, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		return h
+	return out
+}()
+
+func isRouterTrustedProxy(ip net.IP) bool {
+	if ip == nil {
+		return false
 	}
-	return req.RemoteAddr
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, cidr := range siteRouterCloudflareCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	if extra := strings.TrimSpace(os.Getenv("TULPAR_TRUSTED_PROXIES")); extra != "" {
+		for _, entry := range strings.Split(extra, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if strings.Contains(entry, "/") {
+				if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+					return true
+				}
+			} else if p := net.ParseIP(entry); p != nil && p.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func routerClientIP(req *http.Request) string {
+	rawPeer := strings.TrimSpace(req.RemoteAddr)
+	if h, _, err := net.SplitHostPort(rawPeer); err == nil && h != "" {
+		rawPeer = h
+	}
+	peer := net.ParseIP(strings.Trim(rawPeer, "[]"))
+	if isRouterTrustedProxy(peer) {
+		if cf := strings.TrimSpace(req.Header.Get("CF-Connecting-IP")); cf != "" {
+			if parsed := net.ParseIP(cf); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xff := strings.TrimSpace(req.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			var fallback net.IP
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := net.ParseIP(strings.TrimSpace(parts[i]))
+				if candidate == nil {
+					continue
+				}
+				fallback = candidate
+				if !isRouterTrustedProxy(candidate) {
+					return candidate.String()
+				}
+			}
+			if fallback != nil {
+				return fallback.String()
+			}
+		}
+	}
+	if peer != nil {
+		return peer.String()
+	}
+	return rawPeer
 }
 
 func ipMatchesCSV(clientIP, csv string) bool {

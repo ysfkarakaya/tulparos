@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/webstack"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
 
 func TestAuditHardeningRealOutputs(t *testing.T) {

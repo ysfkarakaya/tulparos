@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"time"
@@ -12,8 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 )
 
 // --- 1. Public Multi-Server RemoteAgent Heartbeat (Bearer Token Authenticated) ---
@@ -166,15 +167,36 @@ func (s *Server) handleDeleteMailQueue(w http.ResponseWriter, r *http.Request) {
 
 // --- 5. Interactive WebSocket Terminal (/api/v1/terminal/ws for xterm.js) ---
 
-var wsUpgrader = websocket.Upgrader{
-	ReadBufferSize:  2048,
-	WriteBufferSize: 2048,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+func (s *Server) checkWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Non-browser clients omit Origin; browsers always send it on WS upgrade.
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if s.cfg.Dev {
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:  2048,
+		WriteBufferSize: 2048,
+		CheckOrigin:     s.checkWSOrigin,
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

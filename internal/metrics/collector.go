@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 // Sample represents a single time-series telemetry snapshot.

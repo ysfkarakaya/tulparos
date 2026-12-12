@@ -5,7 +5,7 @@
 set -euo pipefail
 
 VERSION="${TULPAR_VERSION:-latest}"
-REPO="${TULPAR_REPO:-tulparos/tulparos}"
+REPO="${TULPAR_REPO:-ysfkarakaya/tulparos}"
 ROOT_DIR="${TULPAR_ROOT:-/opt/tulparos}"
 PORT="${TULPAR_PORT:-8443}"
 

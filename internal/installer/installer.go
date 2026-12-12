@@ -15,8 +15,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/version"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/version"
 )
 
 // InstallOptions configures a TulparOS installation.

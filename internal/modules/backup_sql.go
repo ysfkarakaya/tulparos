@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 // Only newly tagged dumps may be imported automatically. Old .sql archives

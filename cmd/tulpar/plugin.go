@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/plugin"
 )
 
 func newPluginCmd() *cobra.Command {

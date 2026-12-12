@@ -19,7 +19,7 @@ master.key
 
 # Frontend
 web/node_modules/
-web/dist/
+web/dist/*
 !web/dist/.gitkeep
 web/.vite/
 

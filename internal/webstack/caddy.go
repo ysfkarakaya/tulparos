@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
 
 // SiteRedirect represents an HTTP redirect rendered into Caddyfile.

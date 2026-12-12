@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/installer"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
 )
 
 var semverRegex = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)

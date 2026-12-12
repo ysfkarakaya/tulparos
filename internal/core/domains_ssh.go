@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
 	"golang.org/x/crypto/ssh"
 )
 

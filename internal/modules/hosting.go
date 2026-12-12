@@ -19,10 +19,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 var safeIdentRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{2,48}$`)
@@ -970,7 +970,7 @@ func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name,
 	}, nil
 }
 
-// RunCronNow executes a scheduled job (sandbox-safe simulation when sandbox=true) and records exit code, duration, and output.
+// RunCronNow executes a scheduled job via ExecuteCronCommand (sandbox-safe when sandbox=true) and records real exit code, duration, and output.
 func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool) (*CronJob, error) {
 	var c CronJob
 	var en int
@@ -982,18 +982,7 @@ func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool
 	}
 	c.Enabled = en == 1
 
-	start := time.Now()
-	exitCode := 0
-	var output string
-	if sandbox {
-		output = fmt.Sprintf("[sandbox] executed %q at %s -> OK (exit 0)", c.Command, start.UTC().Format(time.RFC3339))
-	} else {
-		output = fmt.Sprintf("[scheduled] queued %q via OSAdapter at %s", c.Command, start.UTC().Format(time.RFC3339))
-	}
-	durMs := time.Since(start).Milliseconds()
-	if durMs == 0 {
-		durMs = 12
-	}
+	exitCode, durMs, output := ExecuteCronCommand(ctx, c.Command, sandbox)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	_, err = h.store.Writer.ExecContext(ctx,

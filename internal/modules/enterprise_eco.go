@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 // =========================================================================

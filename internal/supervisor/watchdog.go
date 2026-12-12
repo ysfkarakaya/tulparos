@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 // AlertFunc is invoked when a service crashes repeatedly (>= MaxConsecutiveFailures).

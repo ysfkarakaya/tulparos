@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/installer"
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 // --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
@@ -448,11 +448,12 @@ func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAd
 
 func (h *HostingService) CreateGitDeploy(ctx context.Context, userID, domainID, repoURL, branch, buildCmd string) (*GitDeployItem, string, error) {
 	repoURL = strings.TrimSpace(repoURL)
-	if repoURL == "" {
-		return nil, "", errors.New("repository URL is required")
-	}
-	if strings.TrimSpace(branch) == "" {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
 		branch = "main"
+	}
+	if err := ValidateGitSource(repoURL, branch); err != nil {
+		return nil, "", err
 	}
 	var domName string
 	if err := h.store.Reader.QueryRowContext(ctx, `SELECT name FROM domains WHERE id = ?`, domainID).Scan(&domName); err != nil {
@@ -545,9 +546,17 @@ func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource
 }
 
 func (h *HostingService) VerifyAndTriggerGitWebhook(ctx context.Context, token, ghSig256, glToken string, body []byte) (*GitDeployItem, error) {
-	var id, encSecret string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT id, webhook_secret_enc FROM git_deploys WHERE webhook_token = ?`, token).Scan(&id, &encSecret); err != nil {
+	var id, encSecret, ownerRole string
+	if err := h.store.Reader.QueryRowContext(ctx, `
+		SELECT g.id, g.webhook_secret_enc, COALESCE(u.role, '')
+		FROM git_deploys g
+		LEFT JOIN users u ON u.id = g.user_id
+		WHERE g.webhook_token = ?
+	`, token).Scan(&id, &encSecret, &ownerRole); err != nil {
 		return nil, errors.New("invalid webhook token")
+	}
+	if ownerRole != "admin" {
+		return nil, errors.New("git auto-deploy is restricted to admin-owned targets")
 	}
 	secret := encSecret
 	if h.vault != nil && encSecret != "" {

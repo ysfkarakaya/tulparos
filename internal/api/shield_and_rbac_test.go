@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/config"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 func newTestAPIServer(t *testing.T) (*Server, func()) {
@@ -301,22 +301,46 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 		var bkRes struct{ Backup struct{ ID string `json:"id"` } `json:"backup"` }
 		_ = json.Unmarshal(r.Body.Bytes(), &bkRes)
 		bkID = bkRes.Backup.ID
-		// Cron
+		// Cron (admin-only until OS user isolation is enabled)
 		r = doReq(srv, "POST", "/api/v1/crons", tok, map[string]any{"name": "hourly", "schedule": "0 * * * *", "command": "echo ok"}, nil)
-		if r.Code != http.StatusCreated {
-			t.Fatalf("[%s] create cron failed: %d %s", roleLabel, r.Code, r.Body.String())
+		if roleLabel == "admin" {
+			if r.Code != http.StatusCreated {
+				t.Fatalf("[%s] create cron failed: %d %s", roleLabel, r.Code, r.Body.String())
+			}
+			var crRes struct{ Cron struct{ ID string `json:"id"` } `json:"cron"` }
+			_ = json.Unmarshal(r.Body.Bytes(), &crRes)
+			cronID = crRes.Cron.ID
+		} else if r.Code != http.StatusForbidden {
+			t.Fatalf("[%s] SECURITY BREACH: non-admin allowed to create cron: got %d (%s)", roleLabel, r.Code, r.Body.String())
 		}
-		var crRes struct{ Cron struct{ ID string `json:"id"` } `json:"cron"` }
-		_ = json.Unmarshal(r.Body.Bytes(), &crRes)
-		cronID = crRes.Cron.ID
 		return
 	}
 
-	// Admin, Reseller, CustomerA, CustomerB ALL comfortably run their full hosting stack!
+	// Admin, Reseller, CustomerA, CustomerB ALL comfortably run their safe hosting stack; privileged exec features are Admin-only!
 	admDom, admDNS, admMB, admDB, admBK, admCron := testOwnHostingWorkflow("admin", adminTok, "admin-site.test")
 	testOwnHostingWorkflow("reseller", resellerTok, "bayi-site.test")
 	custADom, _, _, _, _, _ := testOwnHostingWorkflow("customerA", custATok, "a-site.test")
-	custBDom, custBDNS, custBMB, custBDB, custBBK, custBCron := testOwnHostingWorkflow("customerB", custBTok, "b-site.test")
+	custBDom, custBDNS, custBMB, custBDB, custBBK, _ := testOwnHostingWorkflow("customerB", custBTok, "b-site.test")
+
+	// Non-admins MUST be blocked (403) from creating App Processes or Git Deploys (run as panel OS user)
+	for _, tc := range []struct {
+		label, tok, domID string
+	}{
+		{"reseller", resellerTok, custADom},
+		{"customerA", custATok, custADom},
+		{"customerB", custBTok, custBDom},
+	} {
+		if r := doReq(srv, "POST", "/api/v1/apps/processes", tc.tok, map[string]any{
+			"domain_id": tc.domID, "name": "pwn", "runtime": "node", "command": "id",
+		}, nil); r.Code != http.StatusForbidden {
+			t.Fatalf("[%s] SECURITY BREACH: non-admin allowed on POST /apps/processes: %d", tc.label, r.Code)
+		}
+		if r := doReq(srv, "POST", "/api/v1/git-deploys", tc.tok, map[string]any{
+			"domain_id": tc.domID, "repo_url": "https://github.com/ysfkarakaya/tulparos.git", "branch": "main", "build_cmd": "id",
+		}, nil); r.Code != http.StatusForbidden {
+			t.Fatalf("[%s] SECURITY BREACH: non-admin allowed on POST /git-deploys: %d", tc.label, r.Code)
+		}
+	}
 
 	// Reseller CAN inspect/manage their own customerA's domain, but CANNOT touch customerB's domain!
 	if r := doReq(srv, "GET", "/api/v1/domains/"+custADom+"/dns", resellerTok, nil, nil); r.Code != http.StatusOK {
@@ -341,7 +365,7 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 		{"DELETE", "/api/v1/backups/" + admBK},
 		{"DELETE", "/api/v1/backups/" + custBBK},
 		{"DELETE", "/api/v1/crons/" + admCron},
-		{"DELETE", "/api/v1/crons/" + custBCron},
+		{"POST", "/api/v1/crons/" + admCron + "/run"},
 		// Admin-only control plane endpoints MUST return 403 for both Customer & Reseller!
 		{"GET", "/api/v1/security/shield"},
 		{"GET", "/api/v1/nodes"},
@@ -352,7 +376,7 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 			t.Fatalf("RBAC/IDOR BREACH for customerA on %s %s: expected 403, got %d (%s)", chk.method, chk.path, r.Code, r.Body.String())
 		}
 	}
-	for _, adminPath := range []string{"/api/v1/security/shield", "/api/v1/nodes", "/api/v1/system/reconcile"} {
+	for _, adminPath := range []string{"/api/v1/security/shield", "/api/v1/nodes", "/api/v1/system/reconcile", "/api/v1/crons", "/api/v1/apps/processes", "/api/v1/git-deploys"} {
 		if r := doReq(srv, "GET", adminPath, resellerTok, nil, nil); r.Code != http.StatusForbidden {
 			t.Fatalf("RBAC BREACH for reseller on GET %s: expected 403, got %d", adminPath, r.Code)
 		}
@@ -360,6 +384,127 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 	// CustomerA cannot create a panel-wide backup (domain_id == "")!
 	if r := doReq(srv, "POST", "/api/v1/backups", custATok, map[string]any{"target": "local", "scope": "full"}, nil); r.Code == http.StatusCreated {
 		t.Fatalf("SECURITY BREACH: customerA was allowed to create a panel-wide backup!")
+	}
+}
+
+func TestSecurityHardeningIPSpoofingBruteForceAndWSOrigin(t *testing.T) {
+	srv, cleanup := newTestAPIServer(t)
+	defer cleanup()
+
+	// Setup admin
+	rec := doReq(srv, "POST", "/api/v1/auth/setup", "", map[string]any{
+		"username": "rootadmin", "email": "root@sec.test", "password": "StrongPass#2026", "locale": "tr", "seed_demo": false,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var setupRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupRes)
+	adminTok := setupRes.Token
+
+	doFrom := func(remoteAddr, method, path, token string, body any, headers map[string]string) *httptest.ResponseRecorder {
+		var rBody io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rBody = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, rBody)
+		req.RemoteAddr = remoteAddr
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Brute-force guard cannot be bypassed by rotating X-Forwarded-For / CF-Connecting-IP from an untrusted peer!
+	for i := 0; i < 6; i++ {
+		r := doFrom("198.51.100.25:40000", "POST", "/api/v1/auth/login", "", map[string]any{
+			"login": "rootadmin", "password": "WrongPassword!",
+		}, map[string]string{
+			"X-Forwarded-For":  "203.0.113." + string(rune('1'+i)),
+			"CF-Connecting-IP": "203.0.113." + string(rune('1'+i)),
+		})
+		if i == 5 && r.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected brute-force 429 lockout despite spoofed headers, got %d: %s", r.Code, r.Body.String())
+		}
+	}
+
+	// 2. Tunnel-Only Mode + IP Whitelist + Country Whitelist cannot be bypassed by spoofed CF-Connecting-IP/CF-IPCountry!
+	saveRec := doReq(srv, "PUT", "/api/v1/security/shield", adminTok, map[string]any{
+		"tunnel_only_mode":      true,
+		"ip_whitelist_enabled":  true,
+		"ip_whitelist_csv":      "127.0.0.1, 10.20.30.0/24",
+		"country_whitelist_csv": "TR",
+		"stealth_drop_mode":     "404",
+	}, nil)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("save shield failed: %d %s", saveRec.Code, saveRec.Body.String())
+	}
+
+	// Untrusted peer spoofing CF-Connecting-IP: 127.0.0.1 + CF-IPCountry: TR MUST be blocked!
+	spoofTunnel := doFrom("198.51.100.77:55555", "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{
+		"CF-Connecting-IP": "127.0.0.1",
+		"X-Forwarded-For":  "127.0.0.1",
+		"CF-IPCountry":     "TR",
+	})
+	if spoofTunnel.Code != http.StatusNotFound {
+		t.Fatalf("SECURITY BREACH: untrusted peer bypassed Tunnel-Only Mode via spoofed headers! got %d", spoofTunnel.Code)
+	}
+
+	// Disable tunnel-only mode to test IP/Country whitelist separately
+	saveRec = doReq(srv, "PUT", "/api/v1/security/shield", adminTok, map[string]any{
+		"tunnel_only_mode":      false,
+		"ip_whitelist_enabled":  true,
+		"ip_whitelist_csv":      "10.20.30.0/24",
+		"country_whitelist_csv": "TR",
+		"stealth_drop_mode":     "404",
+	}, nil)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("update shield failed: %d", saveRec.Code)
+	}
+
+	// Untrusted peer spoofing whitelisted IP + TR country MUST be blocked!
+	spoofWL := doFrom("198.51.100.77:55555", "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{
+		"CF-Connecting-IP": "10.20.30.5",
+		"CF-IPCountry":     "TR",
+	})
+	if spoofWL.Code != http.StatusNotFound {
+		t.Fatalf("SECURITY BREACH: untrusted peer bypassed IP/Country whitelist via spoofed headers! got %d", spoofWL.Code)
+	}
+
+	// Real Cloudflare edge IP (104.16.1.5) forwarding whitelisted IP + TR country IS trusted!
+	cfReal := doFrom("104.16.1.5:443", "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{
+		"CF-Connecting-IP": "10.20.30.5",
+		"CF-IPCountry":     "TR",
+	})
+	if cfReal.Code != http.StatusOK {
+		t.Fatalf("expected trusted Cloudflare peer with allowed client IP/country to succeed, got %d: %s", cfReal.Code, cfReal.Body.String())
+	}
+
+	// 3. WebSocket Terminal CheckOrigin rejects cross-origin requests in production mode!
+	srv.cfg.Dev = false
+	evilWS := httptest.NewRequest("GET", "https://panel.tulpar.test/api/v1/terminal/ws", nil)
+	evilWS.Host = "panel.tulpar.test"
+	evilWS.Header.Set("Origin", "https://evil.attacker.test")
+	if srv.checkWSOrigin(evilWS) {
+		t.Fatalf("SECURITY BREACH: WebSocket CheckOrigin accepted cross-origin request!")
+	}
+
+	goodWS := httptest.NewRequest("GET", "https://panel.tulpar.test/api/v1/terminal/ws", nil)
+	goodWS.Host = "panel.tulpar.test"
+	goodWS.Header.Set("Origin", "https://panel.tulpar.test")
+	if !srv.checkWSOrigin(goodWS) {
+		t.Fatalf("expected WebSocket CheckOrigin to allow same-origin request")
 	}
 }
 

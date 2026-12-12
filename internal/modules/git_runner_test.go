@@ -13,6 +13,9 @@ func TestRunRealGitDeploy(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	allowLocalGitForTesting = true
+	t.Cleanup(func() { allowLocalGitForTesting = false })
+
 	tmp := t.TempDir()
 	srcRepo := filepath.Join(tmp, "origin")
 	_ = os.MkdirAll(srcRepo, 0o750)
@@ -74,5 +77,45 @@ func TestRunRealGitDeploy(t *testing.T) {
 	history, err := filepath.Glob(filepath.Join(tmp, ".tulpar-previous-*", "site", "index.html"))
 	if err != nil || len(history) != 2 {
 		t.Fatal("missing prior releases", history)
+	}
+}
+
+func TestValidateGitSourceBlocksInjection(t *testing.T) {
+	// Ensure production default (allowLocalGitForTesting=false) rejects local paths and flag injection.
+	allowLocalGitForTesting = false
+
+	validCases := []struct {
+		repo, branch string
+	}{
+		{"https://github.com/ysfkarakaya/tulparos.git", "main"},
+		{"https://gitlab.com/org/sub/repo", "release/v1.2"},
+		{"ssh://git@github.com/ysfkarakaya/tulparos.git", "feature_auth"},
+		{"git@github.com:ysfkarakaya/tulparos.git", "main"},
+	}
+	for _, tc := range validCases {
+		if err := ValidateGitSource(tc.repo, tc.branch); err != nil {
+			t.Fatalf("expected valid git source (%q, %q) to pass, got %v", tc.repo, tc.branch, err)
+		}
+	}
+
+	invalidCases := []struct {
+		repo, branch string
+	}{
+		{"--upload-pack=id", "main"},
+		{"-oProxyCommand=id", "main"},
+		{"file:///etc/passwd", "main"},
+		{"/home/victim/repo", "main"},
+		{"http://example.com/repo.git", "main"},
+		{"ext::sh -c id", "main"},
+		{"git://example.com/repo.git", "main"},
+		{"https://github.com/ysfkarakaya/tulparos.git", "--upload-pack=id"},
+		{"https://github.com/ysfkarakaya/tulparos.git", "-b"},
+		{"https://github.com/ysfkarakaya/tulparos.git", "../evil"},
+		{"https://github.com/ysfkarakaya/tulparos.git", "main;id"},
+	}
+	for _, tc := range invalidCases {
+		if err := ValidateGitSource(tc.repo, tc.branch); err == nil {
+			t.Fatalf("expected malicious git source (%q, %q) to be rejected", tc.repo, tc.branch)
+		}
 	}
 }

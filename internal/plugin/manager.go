@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
 
 // PluginRecord represents an installed plugin stored in SQLite.

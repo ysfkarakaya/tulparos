@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
 func TestFaz4HostingModulesEndToEnd(t *testing.T) {
@@ -80,13 +80,41 @@ func TestFaz4HostingModulesEndToEnd(t *testing.T) {
 		t.Fatalf("CreateBackup failed: %v", err)
 	}
 
-	// 6. Cron + Run Now History
+	// 6. Cron + Run Now History (both sandbox and real non-sandbox execution)
 	cron, err := h.CreateCron(ctx, admin, "WP Cron", "*/5 * * * *", "wp cron event run --due-now")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ran, err := h.RunCronNow(ctx, cron.ID, true)
 	if err != nil || ran.LastRunAt == "" || ran.LastExitCode != 0 {
-		t.Fatalf("RunCronNow failed: %+v err=%v", ran, err)
+		t.Fatalf("RunCronNow sandbox failed: %+v err=%v", ran, err)
+	}
+
+	realOKCron, err := h.CreateCron(ctx, admin, "Real Echo", "0 * * * *", "echo real-cron-ran")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranOK, err := h.RunCronNow(ctx, realOKCron.ID, false)
+	if err != nil || ranOK.LastExitCode != 0 || !strings.Contains(ranOK.LastOutput, "real-cron-ran") {
+		t.Fatalf("RunCronNow real ok failed: %+v err=%v", ranOK, err)
+	}
+
+	realFailCron, err := h.CreateCron(ctx, admin, "Real Fail", "0 * * * *", "exit 7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranFail, err := h.RunCronNow(ctx, realFailCron.ID, false)
+	if err != nil || ranFail.LastExitCode == 0 {
+		t.Fatalf("RunCronNow must record real non-zero exit code instead of fake 0: %+v err=%v", ranFail, err)
+	}
+
+	// 7. SQL Explorer runs via database/sql (never shells out to psql/mysql)
+	res, err := executeExplorerQuery(ctx, store.Reader, "sqlite", "tulpar.db", "SELECT 42 AS answer")
+	if err != nil || !res.Connected || res.RowCount != 1 || res.Rows[0][0] != "42" {
+		t.Fatalf("executeExplorerQuery select failed: %+v err=%v", res, err)
+	}
+	shellAttempt, err := executeExplorerQuery(ctx, store.Reader, "sqlite", "tulpar.db", `\! id`)
+	if err != nil || !shellAttempt.Connected || shellAttempt.Message == "" || shellAttempt.RowCount != 0 {
+		t.Fatalf("expected SQL syntax error for \\! id rather than shell execution: %+v err=%v", shellAttempt, err)
 	}
 }

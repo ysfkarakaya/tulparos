@@ -4,8 +4,23 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
+
+// requireAdmin enforces that the authenticated caller has the RoleAdmin role.
+// Used to protect host-privileged operations (cron, app processes, git deploy) until OS user isolation is enabled.
+func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	ac := getAuth(r)
+	if ac == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return false
+	}
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return false
+	}
+	return true
+}
 
 // canAccessOwner checks strict multi-tenant isolation:
 // Admin -> all; Customer -> own resources only; Reseller -> own + direct customers' resources.

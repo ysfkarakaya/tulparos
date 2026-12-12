@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 func TestSiteRouterServesDomainAndMaintenance(t *testing.T) {

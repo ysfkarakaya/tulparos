@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tulparos/tulparos/internal/filemgr"
-	"github.com/tulparos/tulparos/internal/webstack"
+	"github.com/ysfkarakaya/tulparos/internal/filemgr"
+	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
 
 // --- File Manager Pro Handlers (Upload, Download, Rename, Copy, Compress, Extract) ---

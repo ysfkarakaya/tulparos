@@ -9,7 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tulparos/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 type ctxKey string
@@ -120,7 +120,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	guardKey := r.RemoteAddr + "|" + strings.ToLower(strings.TrimSpace(req.Login))
+	clientIP := extractClientIP(r)
+	guardKey := clientIP + "|" + strings.ToLower(strings.TrimSpace(req.Login))
 	if blocked, retry := s.bfGuard.Check(guardKey); blocked {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error":               "too many failed login attempts",
@@ -129,15 +130,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, user, totpRequired, err := s.coreSvc.Authenticate(r.Context(), req.Login, req.Password, req.TOTPCode, r.RemoteAddr, r.UserAgent())
+	token, user, totpRequired, err := s.coreSvc.Authenticate(r.Context(), req.Login, req.Password, req.TOTPCode, clientIP, r.UserAgent())
 	if totpRequired {
 		writeJSON(w, http.StatusOK, map[string]any{"totp_required": true})
 		return
 	}
 	if err != nil {
 		locked := s.bfGuard.RecordFailure(guardKey)
-		s.coreSvc.RecordAudit(r.Context(), req.Login, "", "auth.login_failed", req.Login, r.RemoteAddr, "")
-		s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), false, req.Login, extractClientIP(r), err.Error())
+		s.coreSvc.RecordAudit(r.Context(), req.Login, "", "auth.login_failed", req.Login, clientIP, "")
+		s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), false, req.Login, clientIP, err.Error())
 		status := http.StatusUnauthorized
 		if locked {
 			status = http.StatusTooManyRequests
@@ -147,7 +148,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.bfGuard.Reset(guardKey)
-	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username, extractClientIP(r), "")
+	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username, clientIP, "")
 	setSessionCookie(w, token, s.cfg.Dev)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":  user,

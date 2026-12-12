@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/version"
+	"github.com/ysfkarakaya/tulparos/internal/version"
 )
 
 const (

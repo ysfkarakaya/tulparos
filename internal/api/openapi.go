@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/tulparos/tulparos/internal/version"
+	"github.com/ysfkarakaya/tulparos/internal/version"
 )
 
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {

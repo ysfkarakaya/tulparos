@@ -9,7 +9,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
 
 // SandboxJSRuntime executes a Tier 1 JavaScript plugin safely inside a Goja VM (plan.md §7.2).

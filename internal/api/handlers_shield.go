@@ -5,29 +5,136 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 )
 
 const stealthGateCookieName = "tulpar_gate"
 
-func extractClientIP(r *http.Request) string {
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" && net.ParseIP(cfIP) != nil {
-		return cfIP
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if net.ParseIP(first) != nil {
-			return first
+// Official Cloudflare IPv4 and IPv6 edge ranges (https://www.cloudflare.com/ips/).
+var cloudflareTrustedCIDRs = mustParseCIDRs([]string{
+	// IPv4
+	"173.245.48.0/20",
+	"103.21.244.0/22",
+	"103.22.200.0/22",
+	"103.31.4.0/22",
+	"141.101.64.0/18",
+	"108.162.192.0/18",
+	"190.93.240.0/20",
+	"188.114.96.0/20",
+	"197.234.240.0/22",
+	"198.41.128.0/17",
+	"162.158.0.0/15",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
+	"131.0.72.0/22",
+	// IPv6
+	"2400:cb00::/32",
+	"2606:4700::/32",
+	"2803:f800::/32",
+	"2405:b500::/32",
+	"2405:8100::/32",
+	"2a06:98c0::/29",
+	"2c0f:f248::/32",
+})
+
+func mustParseCIDRs(cidrs []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(cidrs))
+	for _, c := range cidrs {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	return out
+}
+
+func parsePeerIP(remoteAddr string) net.IP {
+	raw := strings.TrimSpace(remoteAddr)
+	if raw == "" {
+		return nil
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	return net.ParseIP(raw)
+}
+
+func isTrustedProxyIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, cidr := range cloudflareTrustedCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	if extra := strings.TrimSpace(os.Getenv("TULPAR_TRUSTED_PROXIES")); extra != "" {
+		for _, raw := range strings.Split(extra, ",") {
+			entry := strings.TrimSpace(raw)
+			if entry == "" {
+				continue
+			}
+			if strings.Contains(entry, "/") {
+				if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+					return true
+				}
+			} else if p := net.ParseIP(entry); p != nil && p.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extractClientIP returns the verified client IP.
+// Forwarding headers (CF-Connecting-IP, X-Forwarded-For) are trusted ONLY when the
+// direct TCP peer is loopback (local cloudflared/reverse proxy), Cloudflare, or TULPAR_TRUSTED_PROXIES.
+func extractClientIP(r *http.Request) string {
+	peer := parsePeerIP(r.RemoteAddr)
+	if isTrustedProxyIP(peer) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if parsed := net.ParseIP(cfIP); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			var fallback net.IP
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := net.ParseIP(strings.TrimSpace(parts[i]))
+				if candidate == nil {
+					continue
+				}
+				fallback = candidate
+				if !isTrustedProxyIP(candidate) {
+					return candidate.String()
+				}
+			}
+			if fallback != nil {
+				return fallback.String()
+			}
+		}
+	}
+	if peer != nil {
+		return peer.String()
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// extractClientCountry returns the Cloudflare CF-IPCountry header only when the peer is a trusted proxy.
+func extractClientCountry(r *http.Request) string {
+	if !isTrustedProxyIP(parsePeerIP(r.RemoteAddr)) {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get("CF-IPCountry"))
 }
 
 func dropOrHideRequest(w http.ResponseWriter, dropMode string) {
@@ -92,19 +199,20 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
-		// 1. Tunnel-Only Mode: allow only when an Ephemeral Tunnel is open or request comes via valid ephemeral cookie or localhost
+		// 1. Tunnel-Only Mode: allow only when an Ephemeral Tunnel is open or request comes directly from localhost
+		peer := parsePeerIP(r.RemoteAddr)
 		clientIP := extractClientIP(r)
 		if cfg.TunnelOnlyMode && !ephemeralAuthorized {
-			isLocal := clientIP == "127.0.0.1" || clientIP == "::1"
+			isLocal := peer != nil && peer.IsLoopback() && (clientIP == "127.0.0.1" || clientIP == "::1")
 			if !isLocal {
 				dropOrHideRequest(w, cfg.StealthDropMode)
 				return
 			}
 		}
 
-		// 2. Country Whitelist (Cloudflare CF-IPCountry header)
+		// 2. Country Whitelist (Cloudflare CF-IPCountry header — trusted only from trusted proxies)
 		if strings.TrimSpace(cfg.CountryWhitelistCSV) != "" && !ephemeralAuthorized {
-			if !modules.IsCountryAllowed(r.Header.Get("CF-IPCountry"), cfg.CountryWhitelistCSV) {
+			if !modules.IsCountryAllowed(extractClientCountry(r), cfg.CountryWhitelistCSV) {
 				dropOrHideRequest(w, cfg.StealthDropMode)
 				return
 			}

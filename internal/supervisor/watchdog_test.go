@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
 func TestWatchdogRecoversStoppedService(t *testing.T) {

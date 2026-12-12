@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/webstack"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
 
 // --- 1. 1-Click Backup Restore & Retention Policies ---
@@ -251,6 +251,9 @@ func (s *Server) handleDatabaseImport(w http.ResponseWriter, r *http.Request) {
 // --- 4. Built-in Node.js / Python App Process Manager (PM2-Style) ---
 
 func (s *Server) handleListAppProcesses(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	domID := strings.TrimSpace(r.URL.Query().Get("domain_id"))
 	if domID != "" {
@@ -267,6 +270,9 @@ func (s *Server) handleListAppProcesses(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleCreateAppProcess(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		modules.AppProcess
@@ -303,6 +309,9 @@ func (s *Server) handleCreateAppProcess(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleStartAppProcess(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "app_processes", id) {
 		return
@@ -316,6 +325,9 @@ func (s *Server) handleStartAppProcess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStopAppProcess(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "app_processes", id) {
 		return
@@ -325,6 +337,9 @@ func (s *Server) handleStopAppProcess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAppProcessLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "app_processes", id) {
 		return
@@ -333,6 +348,9 @@ func (s *Server) handleAppProcessLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteAppProcess(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "app_processes", id) {
 		return

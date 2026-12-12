@@ -6,8 +6,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 )
 
 // --- Packages & Users & Webhooks CRUD ---
@@ -184,6 +184,9 @@ func (s *Server) handleUpdateSFTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
@@ -203,7 +206,7 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cron.updated", req.Name, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "cron.updated", req.Name, extractClientIP(r), "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
@@ -234,6 +237,9 @@ func (s *Server) handleUpdateTunnel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateGitDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "git_deploys", id) {
@@ -252,7 +258,7 @@ func (s *Server) handleUpdateGitDeploy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.updated", id, r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "git.updated", id, extractClientIP(r), "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 

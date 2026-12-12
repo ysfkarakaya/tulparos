@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
 )
 
 // UpdatePackage modifies an existing hosting package owned by the actor (or any package for admins).

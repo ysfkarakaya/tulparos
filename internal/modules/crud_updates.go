@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/auth"
 )
 
 // UpdateDNSRecord updates an existing DNS zone entry.
@@ -177,6 +177,9 @@ func (h *HostingService) UpdateGitDeploy(ctx context.Context, id, repoURL, branc
 	branch = strings.TrimSpace(branch)
 	if repoURL == "" || branch == "" {
 		return errors.New("repository URL and branch are required")
+	}
+	if err := ValidateGitSource(repoURL, branch); err != nil {
+		return err
 	}
 	_, err := h.store.Writer.ExecContext(ctx, `
 		UPDATE git_deploys SET repo_url = ?, branch = ?, build_cmd = ? WHERE id = ?

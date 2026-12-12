@@ -7,7 +7,7 @@
 #>
 param(
     [string]$Version = "latest",
-    [string]$Repo = "tulparos/tulparos",
+    [string]$Repo = "ysfkarakaya/tulparos",
     [string]$RootDir = "C:\TulparOS",
     [int]$Port = 8443
 )
