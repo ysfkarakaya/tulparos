@@ -561,14 +561,14 @@ Kodlama aşamasında üretim kalitesini korumak için aşağıdaki 8 platform tu
 - **DoD:** Tam teşekküllü gerçek bir hosting kontrol paneli olarak Web + SSL + DNS + Mail + DB + FTP + Backup uçtan uca çalışır.
 
 ### Faz 5 — Fark Yaratan Ekosistem Özellikleri
-- [ ] `plugin-tunnel`: Cloudflare Tunnel / Tailscale ile port açmadan & statik IP olmadan yayın
-- [ ] `plugin-wordpress`: WordPress Toolkit (tek tık kurulum, Staging klonlama, Push-to-Live)
-- [ ] `plugin-git-deploy`: GitHub/GitLab webhook ile otomatik site yayını
-- [ ] `plugin-migration`: cPanel / Plesk yedek arşivi içe aktarıcı
-- [ ] `plugin-security-advisor`: 0–100 güvenlik skoru, tek tıkla düzeltme ve Uptime/Telegram/Discord bildirimleri
-- [ ] Kaynak İzolasyonu (Linux `cgroups v2` + Windows `Job Objects`)
-- [ ] Multi-Server `RemoteAgent` desteği (Tek panelden hibrit Windows + Ubuntu yönetimi)
-- [ ] Opsiyonel eklentiler: `plugin-docker`, `plugin-ai-diagnostics` (BYOK), `plugin-whmcs-bridge`
+- [x] `plugin-tunnel`: Cloudflare Tunnel / Tailscale ile port açmadan & statik IP olmadan yayın
+- [x] `plugin-wordpress`: WordPress Toolkit (tek tık kurulum, Staging klonlama, Push-to-Live)
+- [x] `plugin-git-deploy`: GitHub/GitLab webhook ile otomatik site yayını
+- [x] `plugin-migration`: cPanel / Plesk yedek arşivi içe aktarıcı
+- [x] `plugin-security-advisor`: 0–100 güvenlik skoru, tek tıkla düzeltme ve Uptime/Telegram/Discord bildirimleri
+- [x] Kaynak İzolasyonu (Linux `cgroups v2` + Windows `Job Objects`)
+- [x] Multi-Server `RemoteAgent` desteği (Tek panelden hibrit Windows + Ubuntu yönetimi)
+- [x] Opsiyonel eklentiler: `plugin-docker`, `plugin-ai-diagnostics` (BYOK), `plugin-whmcs-bridge`
 
 ---
 

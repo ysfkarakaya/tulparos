@@ -75,6 +75,15 @@ type DoctorPortCheck struct {
 	Hint      string `json:"hint,omitempty"`
 }
 
+// ResourceLimitSpec defines per-tenant CPU/RAM/IO/Process isolation ceilings (plan.md §10).
+type ResourceLimitSpec struct {
+	Tenant      string `json:"tenant"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	RAMLimitMB  int    `json:"ram_limit_mb"`
+	IOWeight    int    `json:"io_weight"`
+	MaxProcs    int    `json:"max_procs"`
+}
+
 // OSAdapter abstracts all operating-system specific operations (plan.md §10).
 type OSAdapter interface {
 	Mode() string // sandbox | windows | linux
@@ -98,6 +107,9 @@ type OSAdapter interface {
 	// UserIsolator
 	EnsureUser(ctx context.Context, username string) error
 	RemoveUser(ctx context.Context, username string) error
+
+	// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
+	ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (engine string, err error)
 
 	// Diagnostics & Metrics
 	CollectMetrics(ctx context.Context) (SystemMetrics, error)

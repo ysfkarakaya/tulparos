@@ -48,6 +48,7 @@ TulparOS Sıkıştırılmış Kod Haritası (Repomix Tree-sitter). Tüm dosyalar
     ci.yml
 cmd/
   tulpar/
+    agent.go
     main.go
     plugin.go
     service_other.go
@@ -57,6 +58,7 @@ internal/
     handlers_faz2.go
     handlers_faz3.go
     handlers_faz4.go
+    handlers_faz5.go
     handlers_runtimes.go
     openapi.go
     server_test.go
@@ -78,6 +80,7 @@ internal/
       003_plugins_domains.sql
       004_hosting_modules.sql
       005_runtimes.sql
+      006_faz5_ecosystem.sql
     db_test.go
     db.go
   filemgr/
@@ -97,6 +100,8 @@ internal/
   metrics/
     collector.go
   modules/
+    ecosystem_test.go
+    ecosystem.go
     hosting_test.go
     hosting.go
     runtimes_test.go
@@ -137,6 +142,7 @@ web/
       AutomationView.tsx
       Charts.tsx
       DomainsView.tsx
+      EcosystemView.tsx
       HostingModulesView.tsx
       PackagesView.tsx
       PluginSlot.tsx
@@ -158,6 +164,841 @@ web/
 ```
 
 # Files
+
+## File: cmd/tulpar/agent.go
+```go
+package main
+⋮----
+import (
+	"context"
+	"fmt"
+	"runtime"
+	"time"
+	"github.com/spf13/cobra"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+func newAgentCmd() *cobra.Command
+⋮----
+var controller string
+var token string
+var interval int
+var once bool
+```
+
+## File: internal/api/handlers_faz5.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+)
+⋮----
+func impName(ac *core.AuthContext) string
+⋮----
+// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
+⋮----
+func (s *Server) handleListTunnels(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID       string `json:"domain_id"`
+		Provider       string `json:"provider"`
+		Name           string `json:"name"`
+		PublicHostname string `json:"public_hostname"`
+		LocalTarget    string `json:"local_target"`
+		Token          string `json:"token"`
+	}
+⋮----
+func (s *Server) handleToggleTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteTunnel(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 2. WordPress Toolkit & Staging ---
+⋮----
+func (s *Server) handleListWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleInstallWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID   string `json:"domain_id"`
+		SiteTitle  string `json:"site_title"`
+		AdminUser  string `json:"admin_user"`
+		AdminEmail string `json:"admin_email"`
+	}
+⋮----
+func (s *Server) handleCloneWordPressStaging(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePushWordPressLive(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DebugMode  bool `json:"debug_mode"`
+		AutoUpdate bool `json:"auto_update"`
+	}
+⋮----
+func (s *Server) handleDeleteWordPress(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 3. Git Auto-Deploy ---
+⋮----
+func (s *Server) handleListGitDeploys(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		RepoURL  string `json:"repo_url"`
+		Branch   string `json:"branch"`
+		BuildCmd string `json:"build_cmd"`
+	}
+⋮----
+func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteGitDeploy(w http.ResponseWriter, r *http.Request)
+⋮----
+// Public inbound webhook endpoint for GitHub (X-Hub-Signature-256) / GitLab (X-Gitlab-Token).
+func (s *Server) handlePublicGitWebhook(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 4. cPanel / Plesk Migration Importer ---
+⋮----
+func (s *Server) handleListMigrations(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request)
+⋮----
+var sourcePanel, archiveName, targetDomain string
+var zipBytes []byte
+⋮----
+var req struct {
+			SourcePanel  string `json:"source_panel"`
+			ArchiveName  string `json:"archive_name"`
+			TargetDomain string `json:"target_domain"`
+		}
+⋮----
+// --- 5. Security Advisor & Alert Channels ---
+⋮----
+func (s *Server) handleSecurityAdvisor(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplySecurityFix(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Provider string `json:"provider"`
+		Name     string `json:"name"`
+		Target   string `json:"target"`
+		Secret   string `json:"secret"`
+		Events   string `json:"events"`
+	}
+⋮----
+func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
+⋮----
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name   string `json:"name"`
+		Host   string `json:"host"`
+		Port   int    `json:"port"`
+		OSType string `json:"os_type"`
+		Arch   string `json:"arch"`
+	}
+⋮----
+func (s *Server) handlePingNode(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		CPUPct  float64 `json:"cpu_pct"`
+		MemPct  float64 `json:"mem_pct"`
+		DiskPct float64 `json:"disk_pct"`
+	}
+⋮----
+func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplyResourceLimit(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		UserID      string `json:"user_id"`
+		CPUQuotaPct int    `json:"cpu_quota_pct"`
+		RAMLimitMB  int    `json:"ram_limit_mb"`
+		IOWeight    int    `json:"io_weight"`
+		MaxProcs    int    `json:"max_procs"`
+	}
+```
+
+## File: internal/db/migrations/006_faz5_ecosystem.sql
+```sql
+-- Faz 5: Ecosystem Modules (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migrations, Security Advisor, Alerts, Multi-Server Nodes)
+CREATE TABLE IF NOT EXISTS tunnels (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id       TEXT DEFAULT '',
+    provider        TEXT NOT NULL CHECK (provider IN ('cloudflare', 'tailscale')),
+    name            TEXT NOT NULL,
+    public_hostname TEXT NOT NULL,
+    local_target    TEXT NOT NULL DEFAULT 'http://127.0.0.1:80',
+    token_enc       TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'stopped')),
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS wordpress_sites (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id     TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    site_title    TEXT NOT NULL,
+    site_url      TEXT NOT NULL,
+    install_path  TEXT NOT NULL,
+    admin_user    TEXT NOT NULL,
+    admin_email   TEXT NOT NULL,
+    wp_version    TEXT NOT NULL DEFAULT '6.7.2',
+    db_name       TEXT NOT NULL,
+    is_staging    INTEGER NOT NULL DEFAULT 0,
+    parent_wp_id  TEXT DEFAULT '',
+    debug_mode    INTEGER NOT NULL DEFAULT 0,
+    auto_update   INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS git_deploys (
+    id                  TEXT PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id           TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    repo_url            TEXT NOT NULL,
+    branch              TEXT NOT NULL DEFAULT 'main',
+    build_cmd           TEXT NOT NULL DEFAULT '',
+    webhook_token       TEXT NOT NULL UNIQUE,
+    webhook_secret_enc  TEXT NOT NULL DEFAULT '',
+    last_commit         TEXT NOT NULL DEFAULT '',
+    last_status         TEXT NOT NULL DEFAULT 'idle',
+    last_log            TEXT NOT NULL DEFAULT '',
+    last_deployed_at    TEXT,
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS migration_jobs (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_panel  TEXT NOT NULL CHECK (source_panel IN ('cpanel', 'plesk')),
+    archive_name  TEXT NOT NULL,
+    target_domain TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'completed',
+    files_count   INTEGER NOT NULL DEFAULT 0,
+    dbs_count     INTEGER NOT NULL DEFAULT 0,
+    dns_count     INTEGER NOT NULL DEFAULT 0,
+    log_text      TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS security_fixes (
+    check_id  TEXT PRIMARY KEY,
+    fixed_by  TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    fixed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS alert_channels (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider   TEXT NOT NULL CHECK (provider IN ('telegram', 'discord', 'webhook', 'email')),
+    name       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    secret_enc TEXT NOT NULL DEFAULT '',
+    events     TEXT NOT NULL DEFAULT 'uptime,security,backup',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    last_sent  TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS remote_nodes (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL DEFAULT 8443,
+    os_type       TEXT NOT NULL CHECK (os_type IN ('windows', 'linux')),
+    arch          TEXT NOT NULL DEFAULT 'amd64',
+    token_enc     TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'offline', 'degraded')),
+    cpu_pct       REAL NOT NULL DEFAULT 0,
+    mem_pct       REAL NOT NULL DEFAULT 0,
+    disk_pct      REAL NOT NULL DEFAULT 0,
+    domains_count INTEGER NOT NULL DEFAULT 0,
+    is_local      INTEGER NOT NULL DEFAULT 0,
+    last_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS resource_limits (
+    user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    engine        TEXT NOT NULL DEFAULT 'sandbox',
+    cpu_quota_pct INTEGER NOT NULL DEFAULT 100,
+    ram_limit_mb  INTEGER NOT NULL DEFAULT 1024,
+    io_weight     INTEGER NOT NULL DEFAULT 100,
+    max_procs     INTEGER NOT NULL DEFAULT 64,
+    enforced      INTEGER NOT NULL DEFAULT 1,
+    updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+```
+
+## File: internal/modules/ecosystem_test.go
+```go
+package modules
+⋮----
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
+	"testing"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestFaz5EcosystemEndToEnd(t *testing.T)
+⋮----
+// 1. Tunnel (Cloudflare + encrypted token + toggle)
+⋮----
+// 2. WordPress Toolkit: Install -> Clone Staging -> Push to Live
+⋮----
+// 3. Git Auto-Deploy + HMAC-SHA256 webhook verification
+⋮----
+// 4. cPanel / Plesk Migration Importer (real zip + zip-slip protection)
+var zbuf bytes.Buffer
+⋮----
+// 5. Security Advisor 0-100 + 1-Click Fix + Alert Channel
+⋮----
+// 6. Multi-Server RemoteAgent & Resource Isolation
+```
+
+## File: internal/modules/ecosystem.go
+```go
+package modules
+⋮----
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+// --- 1. Tunnels (Cloudflare Tunnel / Tailscale) ---
+⋮----
+type TunnelItem struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id"`
+	Provider       string `json:"provider"` // cloudflare | tailscale
+	Name           string `json:"name"`
+	PublicHostname string `json:"public_hostname"`
+	LocalTarget    string `json:"local_target"`
+	Status         string `json:"status"` // running | stopped
+	HasToken       bool   `json:"has_token"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+Provider       string `json:"provider"` // cloudflare | tailscale
+⋮----
+Status         string `json:"status"` // running | stopped
+⋮----
+func (h *HostingService) ListTunnels(ctx context.Context, userID string, isAdmin bool) ([]TunnelItem, error)
+⋮----
+var args []any
+⋮----
+var it TunnelItem
+var enc string
+⋮----
+func (h *HostingService) CreateTunnel(ctx context.Context, userID, domainID, provider, name, hostname, localTarget, rawToken string) (*TunnelItem, error)
+⋮----
+var err error
+⋮----
+func (h *HostingService) ToggleTunnel(ctx context.Context, id string) (string, error)
+⋮----
+var cur string
+⋮----
+func (h *HostingService) DeleteTunnel(ctx context.Context, id string) error
+⋮----
+// --- 2. WordPress Toolkit & Staging ---
+⋮----
+type WordPressSite struct {
+	ID          string `json:"id"`
+	UserID      string `json:"user_id"`
+	DomainID    string `json:"domain_id"`
+	SiteTitle   string `json:"site_title"`
+	SiteURL     string `json:"site_url"`
+	InstallPath string `json:"install_path"`
+	AdminUser   string `json:"admin_user"`
+	AdminEmail  string `json:"admin_email"`
+	WPVersion   string `json:"wp_version"`
+	DBName      string `json:"db_name"`
+	IsStaging   bool   `json:"is_staging"`
+	ParentWPID  string `json:"parent_wp_id"`
+	DebugMode   bool   `json:"debug_mode"`
+	AutoUpdate  bool   `json:"auto_update"`
+	CreatedAt   string `json:"created_at"`
+}
+⋮----
+func (h *HostingService) ListWordPress(ctx context.Context, userID string, isAdmin bool) ([]WordPressSite, error)
+⋮----
+var w WordPressSite
+var stg, dbg, auto int
+⋮----
+func (h *HostingService) InstallWordPress(ctx context.Context, userID, domainID, siteTitle, adminUser, adminEmail string) (*WordPressSite, error)
+⋮----
+var domName, docRoot string
+⋮----
+// Provision companion database metadata
+⋮----
+func (h *HostingService) CloneWordPressStaging(ctx context.Context, wpID string) (*WordPressSite, error)
+⋮----
+var p WordPressSite
+⋮----
+func (h *HostingService) PushStagingToLive(ctx context.Context, stagingID string) (string, error)
+⋮----
+var stagingPath, parentID string
+var isStaging int
+⋮----
+var livePath, liveURL string
+⋮----
+func (h *HostingService) PatchWordPress(ctx context.Context, id string, debugMode, autoUpdate bool) error
+⋮----
+func (h *HostingService) DeleteWordPress(ctx context.Context, id string) error
+⋮----
+// --- 3. Git Auto-Deploy (GitHub / GitLab HMAC Webhooks) ---
+⋮----
+type GitDeployItem struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id"`
+	DomainName     string `json:"domain_name"`
+	RepoURL        string `json:"repo_url"`
+	Branch         string `json:"branch"`
+	BuildCmd       string `json:"build_cmd"`
+	WebhookToken   string `json:"webhook_token"`
+	WebhookURL     string `json:"webhook_url"`
+	LastCommit     string `json:"last_commit"`
+	LastStatus     string `json:"last_status"`
+	LastLog        string `json:"last_log"`
+	LastDeployedAt string `json:"last_deployed_at,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+func (h *HostingService) ListGitDeploys(ctx context.Context, userID string, isAdmin bool) ([]GitDeployItem, error)
+⋮----
+var it GitDeployItem
+⋮----
+func (h *HostingService) CreateGitDeploy(ctx context.Context, userID, domainID, repoURL, branch, buildCmd string) (*GitDeployItem, string, error)
+⋮----
+var domName string
+⋮----
+func (h *HostingService) TriggerGitDeploy(ctx context.Context, id, triggerSource string) (*GitDeployItem, error)
+⋮----
+var domainID, repoURL, branch, buildCmd, docRoot string
+⋮----
+var logBuf bytes.Buffer
+⋮----
+func (h *HostingService) VerifyAndTriggerGitWebhook(ctx context.Context, token, ghSig256, glToken string, body []byte) (*GitDeployItem, error)
+⋮----
+var id, encSecret string
+⋮----
+// Verify GitHub HMAC-SHA256 or GitLab secret token if supplied
+⋮----
+func (h *HostingService) DeleteGitDeploy(ctx context.Context, id string) error
+⋮----
+// --- 4. cPanel / Plesk Migration Importer ---
+⋮----
+type MigrationJob struct {
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	SourcePanel  string `json:"source_panel"` // cpanel | plesk
+	ArchiveName  string `json:"archive_name"`
+	TargetDomain string `json:"target_domain"`
+	Status       string `json:"status"`
+	FilesCount   int    `json:"files_count"`
+	DBsCount     int    `json:"dbs_count"`
+	DNSCount     int    `json:"dns_count"`
+	LogText      string `json:"log_text"`
+	CreatedAt    string `json:"created_at"`
+}
+⋮----
+SourcePanel  string `json:"source_panel"` // cpanel | plesk
+⋮----
+func (h *HostingService) ListMigrations(ctx context.Context, userID string, isAdmin bool) ([]MigrationJob, error)
+⋮----
+var m MigrationJob
+⋮----
+func (h *HostingService) RunMigrationImport(ctx context.Context, userID, sourcePanel, archiveName, targetDomain string, zipBytes []byte) (*MigrationJob, error)
+⋮----
+// Strict Zip-Slip guard
+⋮----
+// Dry-run / archive metadata migration in sandbox
+⋮----
+// --- 5. Security Advisor (0-100 Score + 1-Click Fix) & Alert Channels ---
+⋮----
+type AdvisorCheck struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"` // high | medium | low
+	Weight      int    `json:"weight"`
+	Passed      bool   `json:"passed"`
+	Fixable     bool   `json:"fixable"`
+	FixedAt     string `json:"fixed_at,omitempty"`
+}
+⋮----
+Severity    string `json:"severity"` // high | medium | low
+⋮----
+type SecurityAdvisorReport struct {
+	Score  int            `json:"score"`
+	Grade  string         `json:"grade"`
+	Checks []AdvisorCheck `json:"checks"`
+}
+⋮----
+type AlertChannel struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	Provider  string `json:"provider"` // telegram | discord | webhook | email
+	Name      string `json:"name"`
+	Target    string `json:"target"`
+	Events    string `json:"events"`
+	Enabled   bool   `json:"enabled"`
+	HasSecret bool   `json:"has_secret"`
+	LastSent  string `json:"last_sent,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+⋮----
+Provider  string `json:"provider"` // telegram | discord | webhook | email
+⋮----
+func (h *HostingService) GetSecurityAdvisor(ctx context.Context, hasVault, hasAdmin2FA bool, fwRuleCount int) (*SecurityAdvisorReport, error)
+⋮----
+var cid, fat string
+⋮----
+func (h *HostingService) ApplySecurityFix(ctx context.Context, checkID, actor string) error
+⋮----
+func (h *HostingService) ListAlertChannels(ctx context.Context, userID string, isAdmin bool) ([]AlertChannel, error)
+⋮----
+var a AlertChannel
+⋮----
+var en int
+⋮----
+func (h *HostingService) CreateAlertChannel(ctx context.Context, userID, provider, name, target, rawSecret, events string) (*AlertChannel, error)
+⋮----
+func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (string, error)
+⋮----
+func (h *HostingService) DeleteAlertChannel(ctx context.Context, id string) error
+⋮----
+// --- 6. Multi-Server RemoteAgent & Resource Isolation ---
+⋮----
+type RemoteNode struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Host         string  `json:"host"`
+	Port         int     `json:"port"`
+	OSType       string  `json:"os_type"` // windows | linux
+	Arch         string  `json:"arch"`
+	Status       string  `json:"status"`
+	CPUPct       float64 `json:"cpu_pct"`
+	MemPct       float64 `json:"mem_pct"`
+	DiskPct      float64 `json:"disk_pct"`
+	DomainsCount int     `json:"domains_count"`
+	IsLocal      bool    `json:"is_local"`
+	LastSeenAt   string  `json:"last_seen_at"`
+	CreatedAt    string  `json:"created_at"`
+}
+⋮----
+OSType       string  `json:"os_type"` // windows | linux
+⋮----
+type ResourceLimitRecord struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	Engine      string `json:"engine"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	RAMLimitMB  int    `json:"ram_limit_mb"`
+	IOWeight    int    `json:"io_weight"`
+	MaxProcs    int    `json:"max_procs"`
+	Enforced    bool   `json:"enforced"`
+	UpdatedAt   string `json:"updated_at"`
+}
+⋮----
+func (h *HostingService) EnsureLocalNode(ctx context.Context, hostname, localIP string, cpuPct, memPct, diskPct float64)
+⋮----
+var domCount int
+⋮----
+func (h *HostingService) ListNodes(ctx context.Context) ([]RemoteNode, error)
+⋮----
+var n RemoteNode
+var loc int
+⋮----
+func (h *HostingService) AddRemoteNode(ctx context.Context, name, host string, port int, osType, arch string) (*RemoteNode, string, error)
+⋮----
+func (h *HostingService) PingNode(ctx context.Context, id string, cpuPct, memPct, diskPct float64) (*RemoteNode, error)
+⋮----
+func (h *HostingService) DeleteNode(ctx context.Context, id string) error
+⋮----
+func (h *HostingService) ListResourceLimits(ctx context.Context) ([]ResourceLimitRecord, error)
+⋮----
+var r ResourceLimitRecord
+var enf int
+⋮----
+func (h *HostingService) ApplyUserResourceLimit(ctx context.Context, adapter osadapter.OSAdapter, userID string, cpuPct, ramMB, ioWeight, maxProcs int) (*ResourceLimitRecord, error)
+⋮----
+var username string
+⋮----
+// --- Helpers ---
+⋮----
+func newModID(prefix string) string
+⋮----
+func sanitizeIdent(s string) string
+⋮----
+var b strings.Builder
+⋮----
+func randHex(nBytes int) string
+⋮----
+func copyDirContents(src, dst string) error
+```
+
+## File: web/src/components/EcosystemView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Activity,
+  Bell,
+  Boxes,
+  CheckCircle2,
+  Cloud,
+  Copy,
+  GitBranch,
+  Layers,
+  Play,
+  Plus,
+  Power,
+  RefreshCw,
+  Rocket,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import { api } from '../api';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+⋮----
+export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
+⋮----
+interface TunnelItem {
+  id: string;
+  provider: 'cloudflare' | 'tailscale';
+  name: string;
+  public_hostname: string;
+  local_target: string;
+  status: 'running' | 'stopped';
+  has_token: boolean;
+  created_at: string;
+}
+⋮----
+interface GitDeployItem {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  repo_url: string;
+  branch: string;
+  build_cmd: string;
+  webhook_url: string;
+  last_commit: string;
+  last_status: string;
+  last_log: string;
+  last_deployed_at?: string;
+}
+⋮----
+interface WordPressSite {
+  id: string;
+  domain_id: string;
+  site_title: string;
+  site_url: string;
+  admin_user: string;
+  admin_email: string;
+  wp_version: string;
+  db_name: string;
+  is_staging: boolean;
+  debug_mode: boolean;
+  auto_update: boolean;
+}
+⋮----
+interface MigrationJob {
+  id: string;
+  source_panel: 'cpanel' | 'plesk';
+  archive_name: string;
+  target_domain: string;
+  status: string;
+  files_count: number;
+  dbs_count: number;
+  dns_count: number;
+  log_text: string;
+  created_at: string;
+}
+⋮----
+interface AdvisorCheck {
+  id: string;
+  title: string;
+  description: string;
+  severity: string;
+  weight: number;
+  passed: boolean;
+  fixable: boolean;
+  fixed_at?: string;
+}
+⋮----
+interface AdvisorReport {
+  score: number;
+  grade: string;
+  checks: AdvisorCheck[];
+}
+⋮----
+interface AlertChannel {
+  id: string;
+  provider: string;
+  name: string;
+  target: string;
+  events: string;
+  enabled: boolean;
+  last_sent?: string;
+}
+⋮----
+interface RemoteNode {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  os_type: 'windows' | 'linux';
+  arch: string;
+  status: string;
+  cpu_pct: number;
+  mem_pct: number;
+  disk_pct: number;
+  domains_count: number;
+  is_local: boolean;
+  last_seen_at: string;
+}
+⋮----
+interface ResourceLimitRec {
+  user_id: string;
+  username: string;
+  engine: string;
+  cpu_quota_pct: number;
+  ram_limit_mb: number;
+  io_weight: number;
+  max_procs: number;
+  enforced: boolean;
+}
+⋮----
+interface Props {
+  page: EcosystemPage;
+  currentUser: User;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+// 1. Tunnels & Git
+⋮----
+// 2. WordPress & Migration
+⋮----
+// 3. Security Advisor & Alerts
+⋮----
+// 4. Multi-Server Nodes & Resource Limits
+⋮----
+const copy = (text: string) =>
+⋮----
+// =========================================================================
+// 1. TUNNELS & GIT AUTO-DEPLOY
+// =========================================================================
+⋮----
+const createTunnel = async (e: React.FormEvent) =>
+⋮----
+const createGit = async (e: React.FormEvent) =>
+⋮----
+onClick=
+⋮----
+<button type="button" className="btn btn-primary" disabled=
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+await api(`/api/v1/tunnels/$
+void loadData();
+⋮----
+await api(`/api/v1/git-deploys/$
+onToast(t('eco.gitDeployed'));
+⋮----
+onClick={async () =>
+⋮----
+{/* New Tunnel Modal */}
+⋮----
+{/* New Git Deploy Modal */}
+⋮----
+<Modal open=
+⋮----
+// =========================================================================
+// 2. WORDPRESS TOOLKIT & CPANEL/PLESK MIGRATION
+// =========================================================================
+⋮----
+<button type="button" className=
+⋮----
+onChange={async (next) =>
+⋮----
+await api(`/api/v1/wordpress/$
+onToast(t('eco.wpCloned'));
+⋮----
+onToast(t('eco.wpPushed'));
+⋮----
+<input type="file" accept=".zip" hidden onChange=
+⋮----
+title=
+⋮----
+// =========================================================================
+// 3. SECURITY ADVISOR & UPTIME ALERTS
+// =========================================================================
+⋮----
+onToast(t('eco.secFixed'));
+⋮----
+await api(`/api/v1/alerts/channels/$
+onToast(t('eco.alertTested'));
+⋮----
+// =========================================================================
+// 4. MULTI-SERVER REMOTE AGENT & RESOURCE ISOLATION
+// =========================================================================
+⋮----
+<button type="button" className={`tab-btn ${nodeTab === 'limits' ? 'active' : ''}`} onClick={() =>
+⋮----
+await api(`/api/v1/nodes/$
+⋮----
+open=
+⋮----
+subtitle=
+⋮----
+<button type="submit" form="limit-form" className="btn btn-primary">
+```
 
 ## File: cmd/tulpar/plugin.go
 ```go
@@ -2019,6 +2860,15 @@ type DoctorPortCheck struct {
 	Hint      string `json:"hint,omitempty"`
 }
 ⋮----
+// ResourceLimitSpec defines per-tenant CPU/RAM/IO/Process isolation ceilings (plan.md §10).
+type ResourceLimitSpec struct {
+	Tenant      string `json:"tenant"`
+	CPUQuotaPct int    `json:"cpu_quota_pct"`
+	RAMLimitMB  int    `json:"ram_limit_mb"`
+	IOWeight    int    `json:"io_weight"`
+	MaxProcs    int    `json:"max_procs"`
+}
+⋮----
 // OSAdapter abstracts all operating-system specific operations (plan.md §10).
 type OSAdapter interface {
 	Mode() string // sandbox | windows | linux
@@ -2039,6 +2889,8 @@ type OSAdapter interface {
 	// UserIsolator
 	EnsureUser(ctx context.Context, username string) error
 	RemoveUser(ctx context.Context, username string) error
+	// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
+	ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (engine string, err error)
 	// Diagnostics & Metrics
 	CollectMetrics(ctx context.Context) (SystemMetrics, error)
 	DiagnosePortConflict(ctx context.Context, port int) string
@@ -2051,6 +2903,8 @@ Mode() string // sandbox | windows | linux
 // FirewallManager
 ⋮----
 // UserIsolator
+⋮----
+// ResourceLimiter (Windows Job Objects / Linux cgroups v2 / Sandbox)
 ⋮----
 // Diagnostics & Metrics
 ⋮----
@@ -2122,6 +2976,9 @@ func (l *NativeAdapter) EnsureUser(ctx context.Context, username string) error
 ⋮----
 func (l *NativeAdapter) RemoveUser(ctx context.Context, username string) error
 ⋮----
+// ApplyResourceLimit configures Linux cgroups v2 systemd slice ceilings (plan.md §10).
+func (l *NativeAdapter) ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (string, error)
+⋮----
 func (l *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
 ⋮----
 // DiagnosePortConflict detects Ubuntu systemd-resolved Port 53 conflicts (plan.md §11.5 #4).
@@ -2191,6 +3048,8 @@ func (s *SandboxAdapter) UnbanIP(_ context.Context, ip string) error
 func (s *SandboxAdapter) EnsureUser(_ context.Context, username string) error
 ⋮----
 func (s *SandboxAdapter) RemoveUser(_ context.Context, username string) error
+⋮----
+func (s *SandboxAdapter) ApplyResourceLimit(_ context.Context, _ ResourceLimitSpec) (string, error)
 ⋮----
 func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
 ⋮----
@@ -2797,33 +3656,6 @@ chmod +x "${TMP_DIR}/${ASSET_NAME}"
 "${TMP_DIR}/${ASSET_NAME}" install --root "${ROOT_DIR}" --port "${PORT}"
 ```
 
-## File: web/src/components/AuthViews.tsx
-```typescript
-import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
-import type { HealthInfo, User } from '../types';
-import { PasswordInput } from './UI';
-⋮----
-interface AuthViewsProps {
-  health: HealthInfo;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
-  onToggleLang: () => void;
-  onAuthenticated: (user: User) => void;
-}
-⋮----
-// Setup state
-⋮----
-// Login state
-⋮----
-const submitSetup = async (e: React.FormEvent) =>
-⋮----
-const submitLogin = async (e: React.FormEvent) =>
-⋮----
-<h1 className="auth-title">
-```
-
 ## File: web/src/components/Charts.tsx
 ```typescript
 import { useId, useMemo, useState } from 'react';
@@ -2870,118 +3702,6 @@ interface BoundaryState {
 static getDerivedStateFromError(): BoundaryState
 ```
 
-## File: web/src/components/RuntimesView.tsx
-```typescript
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  CheckCircle2,
-  Cpu,
-  Download,
-  RefreshCw,
-  Sliders,
-  Star,
-  Trash2,
-  ArrowUpCircle,
-} from 'lucide-react';
-import { api } from '../api';
-import type { RuntimeVersion, User } from '../types';
-import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch } from './UI';
-⋮----
-interface Props {
-  me: User;
-  onToast: (msg: string) => void;
-}
-⋮----
-// php.ini settings modal state
-⋮----
-const checkUpdates = async () =>
-⋮----
-const installOrUpdate = async (rt: RuntimeVersion) =>
-⋮----
-const setDefault = async (rt: RuntimeVersion) =>
-⋮----
-const uninstall = async (rt: RuntimeVersion) =>
-⋮----
-const toggleAutoUpdate = async (rt: RuntimeVersion, next: boolean) =>
-⋮----
-const openPhpModal = (rt: RuntimeVersion) =>
-⋮----
-const savePhpSettings = async () =>
-⋮----
-{/* KPI Strip */}
-⋮----
-{/* Catalog Table */}
-⋮----
-onClick={() =>
-⋮----
-{/* php.ini Configuration Modal */}
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-<FieldLabel label=
-```
-
-## File: web/src/components/UI.tsx
-```typescript
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type InputHTMLAttributes,
-  type ReactNode,
-} from 'react';
-import { createPortal } from 'react-dom';
-import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
-⋮----
-export interface ModalProps {
-  open: boolean;
-  onClose: () => void;
-  title: ReactNode;
-  subtitle?: ReactNode;
-  icon?: ReactNode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
-  footer?: ReactNode;
-  children: ReactNode;
-}
-⋮----
-const onKey = (e: KeyboardEvent) =>
-⋮----
-onMouseDown=
-⋮----
-const show = () =>
-⋮----
-const hide = () =>
-⋮----
-const onScroll = () =>
-⋮----
-e.preventDefault();
-e.stopPropagation();
-if (pos) hide();
-else show();
-⋮----
-onClick=
-⋮----
-const openMenu = () =>
-⋮----
-const onDown = (e: MouseEvent) =>
-const onResizeOrScroll = (e: Event) =>
-⋮----
-const commitOption = (opt: SelectOption) =>
-⋮----
-const handleMenuKeyDown = (e: React.KeyboardEvent) =>
-⋮----
-setQuery('');
-searchRef.current?.focus();
-⋮----
-onMouseEnter={() => setActiveIdx(idx)}
-⋮----
-onClick={() =>
-```
-
 ## File: web/src/api.ts
 ```typescript
 export async function api<T = unknown>(url: string, init?: RequestInit): Promise<T>
@@ -3017,7 +3737,11 @@ export type AppPageId =
   | 'mail'
   | 'databases'
   | 'backups'
-  | 'firewall';
+  | 'firewall'
+  | 'tunnels'
+  | 'wordpress'
+  | 'security'
+  | 'nodes';
 ⋮----
 export interface ParsedRoute {
   page: AppPageId;
@@ -3891,12 +4615,154 @@ func (w *NativeAdapter) EnsureUser(ctx context.Context, username string) error
 ⋮----
 func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error
 ⋮----
+// ApplyResourceLimit enforces CPU & Memory caps via Windows Job Objects (plan.md §10).
+func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimitSpec) (string, error)
+⋮----
 func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error)
 ⋮----
 // DiagnosePortConflict detects Windows HTTP.sys (PID 4) or active process conflicts (plan.md §11.5 #4).
 func (w *NativeAdapter) DiagnosePortConflict(ctx context.Context, port int) string
 ⋮----
 func inferCategory(serviceName string) string
+```
+
+## File: web/src/components/AuthViews.tsx
+```typescript
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import type { HealthInfo, User } from '../types';
+import { PasswordInput } from './UI';
+⋮----
+interface AuthViewsProps {
+  health: HealthInfo;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  onToggleLang: () => void;
+  onAuthenticated: (user: User) => void;
+}
+⋮----
+// Setup state
+⋮----
+// Login state
+⋮----
+const submitSetup = async (e: React.FormEvent) =>
+⋮----
+const submitLogin = async (e: React.FormEvent) =>
+⋮----
+<h1 className="auth-title">
+```
+
+## File: web/src/components/RuntimesView.tsx
+```typescript
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  RefreshCw,
+  Sliders,
+  Star,
+  Trash2,
+  ArrowUpCircle,
+} from 'lucide-react';
+import { api } from '../api';
+import type { RuntimeVersion, User } from '../types';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch } from './UI';
+⋮----
+interface Props {
+  me: User;
+  onToast: (msg: string) => void;
+}
+⋮----
+// php.ini settings modal state
+⋮----
+const checkUpdates = async () =>
+⋮----
+const installOrUpdate = async (rt: RuntimeVersion) =>
+⋮----
+const setDefault = async (rt: RuntimeVersion) =>
+⋮----
+const uninstall = async (rt: RuntimeVersion) =>
+⋮----
+const toggleAutoUpdate = async (rt: RuntimeVersion, next: boolean) =>
+⋮----
+const openPhpModal = (rt: RuntimeVersion) =>
+⋮----
+const savePhpSettings = async () =>
+⋮----
+{/* KPI Strip */}
+⋮----
+{/* Catalog Table */}
+⋮----
+onClick={() =>
+⋮----
+{/* php.ini Configuration Modal */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<FieldLabel label=
+```
+
+## File: web/src/components/UI.tsx
+```typescript
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
+import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
+⋮----
+export interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  icon?: ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  footer?: ReactNode;
+  children: ReactNode;
+}
+⋮----
+const onKey = (e: KeyboardEvent) =>
+⋮----
+onMouseDown=
+⋮----
+const show = () =>
+⋮----
+const hide = () =>
+⋮----
+const onScroll = () =>
+⋮----
+e.preventDefault();
+e.stopPropagation();
+if (pos) hide();
+else show();
+⋮----
+onClick=
+⋮----
+const openMenu = () =>
+⋮----
+const onDown = (e: MouseEvent) =>
+const onResizeOrScroll = (e: Event) =>
+⋮----
+const commitOption = (opt: SelectOption) =>
+⋮----
+const handleMenuKeyDown = (e: React.KeyboardEvent) =>
+⋮----
+setQuery('');
+searchRef.current?.focus();
+⋮----
+onMouseEnter={() => setActiveIdx(idx)}
+⋮----
+onClick={() =>
 ```
 
 ## File: web/src/components/AccountsView.tsx
@@ -3934,286 +4800,6 @@ setCreateOpen(true);
 <PasswordInput minLength=
 ⋮----
 {/* User Detail Slide-Over Drawer */}
-```
-
-## File: web/src/components/DomainsView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Archive,
-  ArrowLeft,
-  Check,
-  Code2,
-  Copy,
-  FilePlus,
-  FileText,
-  Folder,
-  FolderPlus,
-  Globe,
-  KeyRound,
-  Lock,
-  Plus,
-  Save,
-  Trash2,
-  Wrench,
-} from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
-import { PluginSlotList } from './PluginSlot';
-import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
-⋮----
-interface DomainsViewProps {
-  uiSlots: ActiveSlotItem[];
-  onToast: (msg: string) => void;
-  onOpenRuntimes?: () => void;
-  routeSub?: string;
-  routeTab?: string;
-  onRouteChange?: (sub?: string, tab?: string) => void;
-}
-⋮----
-// Create form
-⋮----
-// Hub state
-⋮----
-const installedForEngine = (engine: string) =>
-⋮----
-const versionOptionsFor = (engine: string, currentVal?: string): SelectOption[] =>
-⋮----
-const handleEngineChange = (eng: DomainItem['runtime_type']) =>
-⋮----
-// eslint-disable-next-line react-hooks/exhaustive-deps
-⋮----
-// Sync selected domain & tab with browser URL (supports Back/Forward & F5 reload)
-⋮----
-const openDomain = (d: DomainItem, tab: 'web' | 'files' | 'ssh' | 'plugins' = 'web') =>
-⋮----
-const closeDomain = () =>
-⋮----
-const changeHubTab = (tab: 'web' | 'files' | 'ssh' | 'plugins') =>
-⋮----
-const handleCreate = async (e?: React.FormEvent) =>
-⋮----
-const patchDomain = async (patch: Partial<DomainItem>) =>
-⋮----
-const deleteDomain = async (d: DomainItem) =>
-⋮----
-const openEditor = async (entry: FileEntry) =>
-⋮----
-const saveEditor = async () =>
-⋮----
-const createNewFile = async () =>
-⋮----
-const createNewFolder = async () =>
-⋮----
-const zipEntry = async (entry: FileEntry) =>
-⋮----
-const deleteEntry = async (entry: FileEntry) =>
-⋮----
-const generateDeployKey = async () =>
-⋮----
-const copyVal = (key: string, val: string) =>
-⋮----
-// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
-⋮----
-<button type="button" className=
-⋮----
-<FieldLabel label=
-⋮----
-options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
-                    placeholder=
-⋮----
-onChange=
-⋮----
-onClick=
-⋮----
-{/* Code Editor Modal */}
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-onKeyDown={(e) =>
-⋮----
-// --- DOMAINS LIST VIEW ---
-⋮----
-<tr key=
-⋮----
-title=
-⋮----
-⋮----
-setCreateOpen(false);
-onOpenRuntimes();
-```
-
-## File: web/src/components/HostingModulesView.tsx
-```typescript
-import { useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  Archive,
-  CheckCircle2,
-  Clock,
-  Code2,
-  Database,
-  Mail,
-  Network,
-  Play,
-  Plus,
-  Shield,
-  ShieldAlert,
-  Trash2,
-  Wand2,
-} from 'lucide-react';
-import type { DomainItem, User } from '../types';
-import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
-⋮----
-export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
-⋮----
-interface DNSRecord {
-  id: string;
-  record_type: string;
-  name: string;
-  value: string;
-  ttl: number;
-  priority: number;
-}
-⋮----
-interface Mailbox {
-  id: string;
-  address: string;
-  quota_mb: number;
-  used_mb: number;
-  forward_to: string;
-  hourly_limit: number;
-  status: string;
-}
-⋮----
-interface MailHealth {
-  mx_ok: boolean;
-  spf_ok: boolean;
-  dkim_ok: boolean;
-  dmarc_ok: boolean;
-  port25_listening: boolean;
-  smtp_relay_active: boolean;
-  queue_pending: number;
-  rbl_status: string;
-}
-⋮----
-interface HostedDB {
-  id: string;
-  engine: string;
-  db_name: string;
-  db_user: string;
-  remote_access: boolean;
-  size_mb: number;
-}
-⋮----
-interface SFTPAcc {
-  id: string;
-  username: string;
-  home_dir: string;
-  quota_mb: number;
-  read_only: boolean;
-}
-⋮----
-interface BackupRec {
-  id: string;
-  domain_name: string;
-  engine: string;
-  target: string;
-  scope: string;
-  size_mb: number;
-  snapshot_id: string;
-  created_at: string;
-}
-⋮----
-interface FWRule {
-  name: string;
-  port: number;
-  protocol: string;
-  action: string;
-  enabled: boolean;
-}
-⋮----
-interface CronRec {
-  id: string;
-  name: string;
-  schedule: string;
-  command: string;
-  last_run_at?: string;
-  last_exit_code: number;
-  last_duration_ms: number;
-  last_output: string;
-}
-⋮----
-interface Props {
-  page: HostingModulePage;
-  currentUser: User;
-  onToast: (msg: string) => void;
-  onGoDomains: () => void;
-  routeTab?: string;
-  onTabChange?: (tab?: string) => void;
-}
-⋮----
-// DNS
-⋮----
-// Mail
-⋮----
-// Databases
-⋮----
-// Backups & SFTP
-⋮----
-// Firewall & Cron
-⋮----
-// --- DNS VIEW ---
-⋮----
-options=
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-open=
-⋮----
-⋮----
-// --- MAIL VIEW ---
-⋮----
-const createMb = async (e: React.FormEvent) =>
-⋮----
-// --- DATABASES VIEW ---
-⋮----
-onClick={async () =>
-⋮----
-// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
-⋮----
-setBkTab('backups');
-onTabChange?.(undefined);
-⋮----
-// --- FIREWALL & CRON VIEW ---
-⋮----
-setFwTab('firewall');
-⋮----
-onClick={() =>
-```
-
-## File: web/src/components/PackagesView.tsx
-```typescript
-import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Package, Plus } from 'lucide-react';
-import type { HostingPackage, User } from '../types';
-import { FieldLabel, InfoTip, Modal, Select } from './UI';
-⋮----
-interface PackagesViewProps {
-  currentUser: User;
-  packages: HostingPackage[];
-  onRefresh: () => void;
-  onToast: (msg: string) => void;
-}
-⋮----
-const handleCreate = async (e: React.FormEvent) =>
-⋮----
-{/* Unified Modal for Creating Package */}
-⋮----
-<button type="button" className="btn" onClick=
-⋮----
-<FieldLabel label=
 ```
 
 ## File: web/src/components/PluginsView.tsx
@@ -4596,11 +5182,435 @@ const copySecret = (val: string) =>
 <button type="button" className="btn" onClick=
 ```
 
+## File: web/src/components/DomainsView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  ArrowLeft,
+  Check,
+  Code2,
+  Copy,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderPlus,
+  Globe,
+  KeyRound,
+  Lock,
+  Plus,
+  Save,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
+import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
+import { PluginSlotList } from './PluginSlot';
+import { FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
+⋮----
+interface DomainsViewProps {
+  uiSlots: ActiveSlotItem[];
+  onToast: (msg: string) => void;
+  onOpenRuntimes?: () => void;
+  routeSub?: string;
+  routeTab?: string;
+  onRouteChange?: (sub?: string, tab?: string) => void;
+}
+⋮----
+// Create form
+⋮----
+// Hub state
+⋮----
+const installedForEngine = (engine: string) =>
+⋮----
+const versionOptionsFor = (engine: string, currentVal?: string): SelectOption[] =>
+⋮----
+const handleEngineChange = (eng: DomainItem['runtime_type']) =>
+⋮----
+// eslint-disable-next-line react-hooks/exhaustive-deps
+⋮----
+// Sync selected domain & tab with browser URL (supports Back/Forward & F5 reload)
+⋮----
+const openDomain = (d: DomainItem, tab: 'web' | 'files' | 'ssh' | 'plugins' = 'web') =>
+⋮----
+const closeDomain = () =>
+⋮----
+const changeHubTab = (tab: 'web' | 'files' | 'ssh' | 'plugins') =>
+⋮----
+const handleCreate = async (e?: React.FormEvent) =>
+⋮----
+const patchDomain = async (patch: Partial<DomainItem>) =>
+⋮----
+const deleteDomain = async (d: DomainItem) =>
+⋮----
+const openEditor = async (entry: FileEntry) =>
+⋮----
+const saveEditor = async () =>
+⋮----
+const createNewFile = async () =>
+⋮----
+const createNewFolder = async () =>
+⋮----
+const zipEntry = async (entry: FileEntry) =>
+⋮----
+const deleteEntry = async (entry: FileEntry) =>
+⋮----
+const generateDeployKey = async () =>
+⋮----
+const copyVal = (key: string, val: string) =>
+⋮----
+// --- DOMAIN HUB VIEW (design-system.md §6.2) ---
+⋮----
+<button type="button" className=
+⋮----
+<FieldLabel label=
+⋮----
+options={versionOptionsFor(selected.runtime_type, selected.runtime_version)}
+                    placeholder=
+⋮----
+onChange=
+⋮----
+onClick=
+⋮----
+{/* Code Editor Modal */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+onKeyDown={(e) =>
+⋮----
+// --- DOMAINS LIST VIEW ---
+⋮----
+<tr key=
+⋮----
+title=
+⋮----
+⋮----
+setCreateOpen(false);
+onOpenRuntimes();
+```
+
+## File: web/src/components/HostingModulesView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Database,
+  Mail,
+  Network,
+  Play,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
+⋮----
+export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
+⋮----
+interface DNSRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number;
+}
+⋮----
+interface Mailbox {
+  id: string;
+  address: string;
+  quota_mb: number;
+  used_mb: number;
+  forward_to: string;
+  hourly_limit: number;
+  status: string;
+}
+⋮----
+interface MailHealth {
+  mx_ok: boolean;
+  spf_ok: boolean;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  port25_listening: boolean;
+  smtp_relay_active: boolean;
+  queue_pending: number;
+  rbl_status: string;
+}
+⋮----
+interface HostedDB {
+  id: string;
+  engine: string;
+  db_name: string;
+  db_user: string;
+  remote_access: boolean;
+  size_mb: number;
+}
+⋮----
+interface SFTPAcc {
+  id: string;
+  username: string;
+  home_dir: string;
+  quota_mb: number;
+  read_only: boolean;
+}
+⋮----
+interface BackupRec {
+  id: string;
+  domain_name: string;
+  engine: string;
+  target: string;
+  scope: string;
+  size_mb: number;
+  snapshot_id: string;
+  created_at: string;
+}
+⋮----
+interface FWRule {
+  name: string;
+  port: number;
+  protocol: string;
+  action: string;
+  enabled: boolean;
+}
+⋮----
+interface CronRec {
+  id: string;
+  name: string;
+  schedule: string;
+  command: string;
+  last_run_at?: string;
+  last_exit_code: number;
+  last_duration_ms: number;
+  last_output: string;
+}
+⋮----
+interface Props {
+  page: HostingModulePage;
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onGoDomains: () => void;
+  routeTab?: string;
+  onTabChange?: (tab?: string) => void;
+}
+⋮----
+// DNS
+⋮----
+// Mail
+⋮----
+// Databases
+⋮----
+// Backups & SFTP
+⋮----
+// Firewall & Cron
+⋮----
+// --- DNS VIEW ---
+⋮----
+options=
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+open=
+⋮----
+⋮----
+// --- MAIL VIEW ---
+⋮----
+const createMb = async (e: React.FormEvent) =>
+⋮----
+// --- DATABASES VIEW ---
+⋮----
+onClick={async () =>
+⋮----
+// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+⋮----
+setBkTab('backups');
+onTabChange?.(undefined);
+⋮----
+// --- FIREWALL & CRON VIEW ---
+⋮----
+setFwTab('firewall');
+⋮----
+onClick={() =>
+```
+
+## File: web/src/components/PackagesView.tsx
+```typescript
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Package, Plus } from 'lucide-react';
+import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal, Select } from './UI';
+⋮----
+interface PackagesViewProps {
+  currentUser: User;
+  packages: HostingPackage[];
+  onRefresh: () => void;
+  onToast: (msg: string) => void;
+}
+⋮----
+const handleCreate = async (e: React.FormEvent) =>
+⋮----
+{/* Unified Modal for Creating Package */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<FieldLabel label=
+```
+
+## File: internal/api/server.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
+⋮----
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
+type Server struct {
+	cfg       config.Config
+	store     *db.Store
+	vault     *secrets.Vault
+	adapter   osadapter.OSAdapter
+	collector *metrics.Collector
+	coreSvc    *core.Service
+	hostingSvc *modules.HostingService
+	hookBus    *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
+	bfGuard   *auth.BruteForceGuard
+	uiFS      fs.FS
+	logger    *slog.Logger
+	startedAt time.Time
+	router    chi.Router
+}
+⋮----
+// NewServer builds the TulparOS HTTP server router.
+func NewServer(
+	cfg config.Config,
+	store *db.Store,
+	vault *secrets.Vault,
+	adapter osadapter.OSAdapter,
+	collector *metrics.Collector,
+	uiFS fs.FS,
+	logger *slog.Logger,
+) *Server
+⋮----
+func (s *Server) seedInitialAudit()
+⋮----
+var count int
+⋮----
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) buildRouter() chi.Router
+⋮----
+// Public endpoints
+⋮----
+// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
+⋮----
+// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
+⋮----
+// Faz 3: WordPress-style Plugins & Marketplace
+⋮----
+// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
+⋮----
+// Runtime & PHP Version Manager
+⋮----
+// Faz 5: Ecosystem (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migration, Security Advisor, Alerts, Multi-Server Nodes, Resource Isolation)
+⋮----
+func (s *Server) securityHeaders(next http.Handler) http.Handler
+⋮----
+func (s *Server) devCORS(next http.Handler) http.Handler
+⋮----
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
+⋮----
+var err error
+⋮----
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+type auditItem struct {
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
+	}
+⋮----
+var it auditItem
+⋮----
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
+⋮----
+func writeJSON(w http.ResponseWriter, status int, payload any)
+```
+
 ## File: web/src/styles/tokens.css
 ```css
 :root,
 ⋮----
 [data-theme='light'] {
+⋮----
+/* Global Theme-Aware Custom Scrollbars */
+*::-webkit-scrollbar {
+⋮----
+*::-webkit-scrollbar-track {
+⋮----
+*::-webkit-scrollbar-thumb {
+⋮----
+*::-webkit-scrollbar-thumb:hover {
+⋮----
+*::-webkit-scrollbar-thumb:active {
+⋮----
+*::-webkit-scrollbar-button {
+⋮----
+*::-webkit-scrollbar-corner {
+⋮----
+@supports not selector(::-webkit-scrollbar) {
+⋮----
+* {
 ⋮----
 *,
 ⋮----
@@ -5141,129 +6151,6 @@ textarea.input {
 .t-select-empty {
 ```
 
-## File: internal/api/server.go
-```go
-package api
-⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"log/slog"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/plugin"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/internal/webstack"
-)
-⋮----
-// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
-type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
-	coreSvc    *core.Service
-	hostingSvc *modules.HostingService
-	hookBus    *hooks.Bus
-	pluginMgr *plugin.Manager
-	webDriver webstack.WebDriver
-	bfGuard   *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
-}
-⋮----
-// NewServer builds the TulparOS HTTP server router.
-func NewServer(
-	cfg config.Config,
-	store *db.Store,
-	vault *secrets.Vault,
-	adapter osadapter.OSAdapter,
-	collector *metrics.Collector,
-	uiFS fs.FS,
-	logger *slog.Logger,
-) *Server
-⋮----
-func (s *Server) seedInitialAudit()
-⋮----
-var count int
-⋮----
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) buildRouter() chi.Router
-⋮----
-// Public endpoints
-⋮----
-// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
-⋮----
-// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
-⋮----
-// Faz 3: WordPress-style Plugins & Marketplace
-⋮----
-// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
-⋮----
-// Runtime & PHP Version Manager
-⋮----
-func (s *Server) securityHeaders(next http.Handler) http.Handler
-⋮----
-func (s *Server) devCORS(next http.Handler) http.Handler
-⋮----
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
-⋮----
-var err error
-⋮----
-func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-type auditItem struct {
-		ID             int64  `json:"id"`
-		Actor          string `json:"actor"`
-		ImpersonatedBy string `json:"impersonated_by,omitempty"`
-		Action         string `json:"action"`
-		Target         string `json:"target"`
-		IPAddress      string `json:"ip_address"`
-		CreatedAt      string `json:"created_at"`
-	}
-⋮----
-var it auditItem
-⋮----
-func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
-⋮----
-func writeJSON(w http.ResponseWriter, status int, payload any)
-```
-
 ## File: web/src/locales/en.json
 ```json
 {
@@ -5292,6 +6179,11 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "services": "Services",
     "firewall": "Firewall",
     "plugins": "Plugins",
+    "ecosystem": "ECOSYSTEM",
+    "tunnels": "Tunnels & Git",
+    "wordpress": "WordPress & Migrate",
+    "security": "Security & Uptime",
+    "nodes": "Cluster & Limits",
     "soon": "Phase 3–4",
     "logout": "Sign Out"
   },
@@ -5472,7 +6364,57 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "sftpChroot": "Confines the SFTP user strictly to their site directory so they cannot browse other server folders.",
     "firewallRule": "Explicitly allows or blocks inbound traffic targeting the specified TCP/UDP port.",
     "cronJob": "Runs commands automatically on a standard cron schedule (e.g. `0 3 * * *` for 03:00 daily).",
-    "pluginPermissions": "TulparOS plugins run with least privilege and can only access core APIs, hooks, and UI slots you explicitly approve."
+    "pluginPermissions": "TulparOS plugins run with least privilege and can only access core APIs, hooks, and UI slots you explicitly approve.",
+    "tunnel": "Expose a home/office server over HTTPS via Cloudflare Tunnel or Tailscale without opening router ports or buying a static IP.",
+    "gitDeploy": "Automatically deploys your site via HMAC-signed webhooks whenever code is pushed to GitHub or GitLab.",
+    "wpToolkit": "Provision WordPress in 1 click, clone into an isolated Staging site, and Push-to-Live safely.",
+    "migration": "Safely analyzes cPanel or Plesk backup archives (.zip) with Zip-Slip protection to migrate files, SQL dumps, and DNS zones.",
+    "securityAdvisor": "Scores your server hardening from 0–100 and lets you remediate gaps with 1-click fixes.",
+    "alertChannels": "Dispatches instant downtime, security, or backup notifications to Telegram, Discord, Email, or custom Webhooks.",
+    "multiServer": "Manage hybrid Windows and Ubuntu servers from a single TulparOS controller via RemoteAgent.",
+    "resourceLimits": "Enforces per-tenant CPU, RAM, IO, and process caps using Linux cgroups v2 or Windows Job Objects."
+  },
+  "eco": {
+    "tunnelsTitle": "Tunnels & Git Auto-Deploy",
+    "tunnelsSub": "Zero-port Cloudflare Tunnel / Tailscale publishing and GitHub/GitLab webhook automation.",
+    "tabTunnels": "Tunnels (Zero-Port)",
+    "tabGit": "Git Auto-Deploy",
+    "newTunnel": "New Tunnel",
+    "newGit": "Connect Git Repo",
+    "deployNow": "Deploy Now",
+    "wpTitle": "WordPress Toolkit & Migration Importer",
+    "wpSub": "1-click WordPress provisioning, Staging clones / Push-to-Live, and cPanel/Plesk backup migration.",
+    "tabWp": "WordPress Sites",
+    "tabMigration": "cPanel / Plesk Import",
+    "installWp": "Install WordPress",
+    "cloneStaging": "Clone Staging",
+    "pushLive": "Push to Live",
+    "startMigration": "Start Import",
+    "secTitle": "Security Advisor & Uptime Alerts",
+    "secSub": "Live 0–100 hardening score, 1-click remediation, and Telegram / Discord / Webhook alert channels.",
+    "fixNow": "1-Click Fix",
+    "passed": "Passed",
+    "actionNeeded": "Action Needed",
+    "addAlert": "Add Alert Channel",
+    "sendTest": "Send Test",
+    "nodesTitle": "Multi-Server Cluster & Resource Isolation",
+    "nodesSub": "Hybrid Windows + Ubuntu RemoteAgent nodes and per-tenant cgroups v2 / Windows Job Objects caps.",
+    "tabNodes": "Cluster Nodes",
+    "tabLimits": "Resource Isolation",
+    "addNode": "Add Remote Node",
+    "editLimits": "Apply Limits",
+    "tunnelCreated": "Tunnel created and started.",
+    "wpInstalled": "WordPress installed successfully.",
+    "wpCloned": "Staging clone provisioned.",
+    "wpPushed": "Staging synced to production live site.",
+    "gitCreated": "Git Auto-Deploy webhook created.",
+    "gitDeployed": "Git deployment completed.",
+    "migDone": "Migration archive imported cleanly.",
+    "secFixed": "Security hardening applied.",
+    "alertAdded": "Alert channel added.",
+    "alertTested": "Test alert dispatched.",
+    "nodeAdded": "Remote node registered — copy the agent command below.",
+    "limitApplied": "Resource isolation limits applied."
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",
@@ -5658,6 +6600,11 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "services": "Servisler",
     "firewall": "Güvenlik Duvarı",
     "plugins": "Eklentiler",
+    "ecosystem": "EKOSİSTEM",
+    "tunnels": "Tüneller & Git",
+    "wordpress": "WordPress & Göç",
+    "security": "Güvenlik & Uptime",
+    "nodes": "Sunucu Kümesi",
     "soon": "Faz 3–4",
     "logout": "Çıkış"
   },
@@ -5838,7 +6785,57 @@ func writeJSON(w http.ResponseWriter, status int, payload any)
     "sftpChroot": "SFTP kullanıcısını yalnızca kendi web klasörüne hapseder; sunucunun diğer dizinlerine çıkmasını engeller.",
     "firewallRule": "Belirtilen TCP/UDP portuna gelen bağlantılara izin verir (Allow) veya tamamen engeller (Deny).",
     "cronJob": "Belirlediğiniz zaman çizelgesinde (örn. her gece 03:00'te `0 3 * * *`) komutları otomatik çalıştırır.",
-    "pluginPermissions": "TulparOS eklentileri izinsiz sisteme erişemez; her eklenti yalnızca onayladığınız yetkileri (Hook, API, Slot) kullanabilir."
+    "pluginPermissions": "TulparOS eklentileri izinsiz sisteme erişemez; her eklenti yalnızca onayladığınız yetkileri (Hook, API, Slot) kullanabilir.",
+    "tunnel": "Modemden port açmadan veya statik IP satın almadan ev/ofis bilgisayarını Cloudflare Tunnel veya Tailscale üzerinden güvenli HTTPS ile dünyaya açar.",
+    "gitDeploy": "GitHub veya GitLab reponuza kod pushlandığında HMAC imzalı webhook tetiklenir ve siteniz otomatik güncellenir.",
+    "wpToolkit": "Tek tıkla WordPress kurar; canlı siteyi bozmadan test etmek için Staging klonu oluşturup tek tıkla canlıya almanızı sağlar.",
+    "migration": "Mevcut cPanel veya Plesk yedek arşivinizi (.zip) Zip-Slip korumalı analiz ederek dosya, veritabanı ve DNS kayıtlarını TulparOS'a taşır.",
+    "securityAdvisor": "Sunucunuzun güvenlik sıkılaştırma durumunu 0–100 arası puanlar ve eksik ayarları tek tıkla düzeltir.",
+    "alertChannels": "Kesinti, güvenlik uyarısı veya yedek tamamlandığında Telegram, Discord veya özel Webhook üzerinden anlık bildirim gönderir.",
+    "multiServer": "Tek TulparOS kontrol panelinden birden fazla Windows ve Ubuntu sunucuyu RemoteAgent ile merkezi yönetin.",
+    "resourceLimits": "Linux'ta cgroups v2, Windows'ta Job Objects kullanarak bir müşterinin aşırı CPU/RAM tüketip diğer siteleri yavaşlatmasını önler."
+  },
+  "eco": {
+    "tunnelsTitle": "Tüneller & Git Auto-Deploy",
+    "tunnelsSub": "Port açmadan Cloudflare Tunnel / Tailscale yayını ve GitHub/GitLab webhook otomasyonu.",
+    "tabTunnels": "Tüneller (Portsuz Yayın)",
+    "tabGit": "Git Auto-Deploy",
+    "newTunnel": "Yeni Tünel",
+    "newGit": "Git Deposu Bağla",
+    "deployNow": "Şimdi Yayınla",
+    "wpTitle": "WordPress Toolkit & Göç Sihirbazı",
+    "wpSub": "Tek tık WordPress kurulumu, Staging klonlama / Push-to-Live ve cPanel/Plesk yedek içe aktarma.",
+    "tabWp": "WordPress Siteleri",
+    "tabMigration": "cPanel / Plesk Göç",
+    "installWp": "WordPress Kur",
+    "cloneStaging": "Staging Klonla",
+    "pushLive": "Canlıya Al",
+    "startMigration": "Göçü Başlat",
+    "secTitle": "Güvenlik Danışmanı & Uptime Bildirimleri",
+    "secSub": "0–100 anlık güvenlik puanı, tek tıkla sertleştirme ve Telegram / Discord / Webhook uyarı kanalları.",
+    "fixNow": "Tek Tıkla Düzelt",
+    "passed": "Güvenli",
+    "actionNeeded": "İyileştirilebilir",
+    "addAlert": "Bildirim Kanalı Ekle",
+    "sendTest": "Test Gönder",
+    "nodesTitle": "Multi-Server Kümesi & Kaynak İzolasyonu",
+    "nodesSub": "Hibrit Windows + Ubuntu RemoteAgent düğümleri ve kullanıcı bazlı cgroups v2 / Job Objects limitleri.",
+    "tabNodes": "Sunucu Düğümleri",
+    "tabLimits": "Kaynak İzolasyonu",
+    "addNode": "Uzak Sunucu Ekle",
+    "editLimits": "Limit Uygula",
+    "tunnelCreated": "Tünel oluşturuldu ve aktif edildi.",
+    "wpInstalled": "WordPress başarıyla kuruldu.",
+    "wpCloned": "Staging klonu oluşturuldu.",
+    "wpPushed": "Staging değişiklikleri canlı siteye aktarıldı.",
+    "gitCreated": "Git Auto-Deploy webhook bağlantısı oluşturuldu.",
+    "gitDeployed": "Git dağıtımı tamamlandı.",
+    "migDone": "Göç arşivi başarıyla içe aktarıldı.",
+    "secFixed": "Güvenlik sıkılaştırması uygulandı.",
+    "alertAdded": "Bildirim kanalı eklendi.",
+    "alertTested": "Test bildirimi gönderildi.",
+    "nodeAdded": "Uzak sunucu düğümü eklendi — kurulum komutunu kopyalayın.",
+    "limitApplied": "Kaynak izolasyonu uygulandı."
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",
@@ -6007,6 +7004,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Cloud,
   Copy,
   Cpu,
   Database,
@@ -6027,8 +7025,10 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Server,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Sun,
   Terminal,
@@ -6041,6 +7041,7 @@ import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { DomainsView } from './components/DomainsView';
+import { EcosystemView } from './components/EcosystemView';
 import { HostingModulesView } from './components/HostingModulesView';
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
@@ -6100,6 +7101,8 @@ v
 ⋮----
 <button type="button" className=
 ⋮----
+⋮----
+onClick={() =>
 ⋮----
 {/* Impersonation Security Banner (design-system.md §4) */}
 ⋮----

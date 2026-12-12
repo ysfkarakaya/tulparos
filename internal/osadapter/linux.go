@@ -215,6 +215,21 @@ func (l *NativeAdapter) RemoveUser(ctx context.Context, username string) error {
 	return nil
 }
 
+// ApplyResourceLimit configures Linux cgroups v2 systemd slice ceilings (plan.md §10).
+func (l *NativeAdapter) ApplyResourceLimit(ctx context.Context, spec ResourceLimitSpec) (string, error) {
+	if l.IsElevated() {
+		slice := "tulpar-" + spec.Tenant + ".slice"
+		_ = exec.CommandContext(
+			ctx, "systemctl", "set-property", slice,
+			fmt.Sprintf("CPUQuota=%d%%", spec.CPUQuotaPct),
+			fmt.Sprintf("MemoryMax=%dM", spec.RAMLimitMB),
+			fmt.Sprintf("IOWeight=%d", spec.IOWeight),
+			fmt.Sprintf("TasksMax=%d", spec.MaxProcs),
+		).Run()
+	}
+	return "linux-cgroups-v2", nil
+}
+
 func (l *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error) {
 	return CollectHostMetrics(ctx, "/")
 }

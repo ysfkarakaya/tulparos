@@ -494,5 +494,91 @@ tulpar.addFilter("webserver.site_config.filter", function(cfg) {
 });
 `,
 		},
+		{
+			Official: true,
+			Category: "containers",
+			Manifest: Manifest{
+				ID:          "tulpar-docker",
+				Name:        "Docker & Compose Manager",
+				Version:     "1.0.0",
+				Author:      "TulparOS Team",
+				License:     "Apache-2.0",
+				Description: "Manage Docker containers, Compose stacks, and reverse-proxy routes directly from TulparOS.",
+				Runtime:     "sandbox-js",
+				Entry:       "main.js",
+				Permissions: []string{"hooks:subscribe:domain.created", "ui:slot:dashboard.widgets"},
+				UISlots: []UISlotDecl{
+					{Slot: "dashboard.widgets", ID: "docker-stacks", Title: "Docker Stacks", Description: "Container & Compose runtime monitor ready", Badge: "Docker"},
+				},
+				SettingsSchema: []SettingField{
+					{Key: "docker_host", Label: "Docker Socket / Pipe", Type: "text", Placeholder: "unix:///var/run/docker.sock"},
+					{Key: "auto_prune", Label: "Auto-prune unused images weekly", Type: "boolean", Default: false},
+				},
+			},
+			ScriptJS: `
+tulpar.log("Docker & Compose Manager initialized");
+tulpar.addAction("domain.created", function(payload) {
+  tulpar.log("Docker proxy bridge ready for domain: " + (payload.name || ""));
+});
+`,
+		},
+		{
+			Official: true,
+			Category: "ai",
+			Manifest: Manifest{
+				ID:          "tulpar-ai-diagnostics",
+				Name:        "AI Log Diagnostics (BYOK)",
+				Version:     "1.0.0",
+				Author:      "TulparOS Team",
+				License:     "Apache-2.0",
+				Description: "Bring Your Own Key (Gemini, OpenAI, or local Ollama) to analyze PHP/Caddy/Mail error logs and suggest fixes.",
+				Runtime:     "sandbox-js",
+				Entry:       "main.js",
+				Permissions: []string{"hooks:subscribe:service.restarted", "ui:slot:dashboard.widgets"},
+				UISlots: []UISlotDecl{
+					{Slot: "dashboard.widgets", ID: "ai-diag", Title: "AI Log Diagnostics (BYOK)", Description: "Zero-telemetry BYOK error log analyzer (Gemini / OpenAI / Ollama)", Badge: "AI"},
+				},
+				SettingsSchema: []SettingField{
+					{Key: "provider", Label: "LLM Provider (gemini / openai / ollama)", Type: "text", Default: "gemini", Placeholder: "gemini"},
+					{Key: "api_key", Label: "API Key (AES-256-GCM Vault)", Type: "password", Placeholder: "AIza... or sk-..."},
+					{Key: "model", Label: "Model Name", Type: "text", Default: "gemini-2.5-flash", Placeholder: "gemini-2.5-flash"},
+				},
+			},
+			ScriptJS: `
+tulpar.log("AI Log Diagnostics (BYOK) ready");
+tulpar.addAction("service.restarted", function(payload) {
+  var cfg = tulpar.getConfig() || {};
+  tulpar.log("[AI-Diag] Captured restart event for " + (payload.service || "unknown") + " using provider=" + (cfg.provider || "gemini"));
+});
+`,
+		},
+		{
+			Official: true,
+			Category: "billing",
+			Manifest: Manifest{
+				ID:          "tulpar-whmcs-bridge",
+				Name:        "WHMCS / WISECP / FOSSBilling Bridge",
+				Version:     "1.0.0",
+				Author:      "TulparOS Team",
+				License:     "Apache-2.0",
+				Description: "Automates account provisioning, suspension, package upgrades, and SSO login from billing systems.",
+				Runtime:     "sandbox-js",
+				Entry:       "main.js",
+				Permissions: []string{"hooks:subscribe:domain.created", "ui:slot:dashboard.widgets"},
+				UISlots: []UISlotDecl{
+					{Slot: "dashboard.widgets", ID: "billing-bridge", Title: "Billing Bridge", Description: "WHMCS / WISECP / FOSSBilling provisioning webhook active", Badge: "Billing"},
+				},
+				SettingsSchema: []SettingField{
+					{Key: "billing_url", Label: "Billing Panel URL", Type: "text", Placeholder: "https://billing.example.com"},
+					{Key: "callback_secret", Label: "Callback Signing Secret", Type: "password", Placeholder: "whmcs_secret_..."},
+				},
+			},
+			ScriptJS: `
+tulpar.log("WHMCS / WISECP Billing Bridge active");
+tulpar.addAction("domain.created", function(payload) {
+  tulpar.log("[BillingBridge] Synced new domain event: " + (payload.name || ""));
+});
+`,
+		},
 	}
 }

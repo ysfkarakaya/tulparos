@@ -130,6 +130,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/docs", s.handleDocsHTML)
 		r.Post("/auth/setup", s.handleSetup)
 		r.Post("/auth/login", s.handleLogin)
+		r.Post("/webhooks/git/{token}", s.handlePublicGitWebhook)
 
 		// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
 		r.Group(func(r chi.Router) {
@@ -237,6 +238,39 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/runtimes/{id}/default", s.handleSetDefaultRuntime)
 			r.Patch("/runtimes/{id}", s.handlePatchRuntime)
 			r.Delete("/runtimes/{id}", s.handleUninstallRuntime)
+
+			// Faz 5: Ecosystem (Tunnels, WordPress Toolkit, Git Auto-Deploy, Migration, Security Advisor, Alerts, Multi-Server Nodes, Resource Isolation)
+			r.Get("/tunnels", s.handleListTunnels)
+			r.Post("/tunnels", s.handleCreateTunnel)
+			r.Post("/tunnels/{id}/toggle", s.handleToggleTunnel)
+			r.Delete("/tunnels/{id}", s.handleDeleteTunnel)
+
+			r.Get("/wordpress", s.handleListWordPress)
+			r.Post("/wordpress", s.handleInstallWordPress)
+			r.Post("/wordpress/{id}/clone-staging", s.handleCloneWordPressStaging)
+			r.Post("/wordpress/{id}/push-live", s.handlePushWordPressLive)
+			r.Patch("/wordpress/{id}", s.handlePatchWordPress)
+			r.Delete("/wordpress/{id}", s.handleDeleteWordPress)
+
+			r.Get("/git-deploys", s.handleListGitDeploys)
+			r.Post("/git-deploys", s.handleCreateGitDeploy)
+			r.Post("/git-deploys/{id}/trigger", s.handleTriggerGitDeploy)
+			r.Delete("/git-deploys/{id}", s.handleDeleteGitDeploy)
+
+			r.Get("/migrations", s.handleListMigrations)
+			r.Post("/migrations", s.handleRunMigration)
+
+			r.Get("/security/advisor", s.handleSecurityAdvisor)
+			r.Post("/security/fix/{id}", s.handleApplySecurityFix)
+			r.Post("/alerts/channels", s.handleCreateAlertChannel)
+			r.Post("/alerts/channels/{id}/test", s.handleTestAlertChannel)
+			r.Delete("/alerts/channels/{id}", s.handleDeleteAlertChannel)
+
+			r.Get("/nodes", s.handleListNodes)
+			r.Post("/nodes", s.handleAddNode)
+			r.Post("/nodes/{id}/ping", s.handlePingNode)
+			r.Delete("/nodes/{id}", s.handleDeleteNode)
+			r.Post("/resources/limits", s.handleApplyResourceLimit)
 
 			r.Get("/system/metrics", s.handleMetrics)
 			r.Get("/system/timeseries", s.handleTimeSeries)

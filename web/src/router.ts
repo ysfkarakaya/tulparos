@@ -10,7 +10,11 @@ export type AppPageId =
   | 'mail'
   | 'databases'
   | 'backups'
-  | 'firewall';
+  | 'firewall'
+  | 'tunnels'
+  | 'wordpress'
+  | 'security'
+  | 'nodes';
 
 const VALID_PAGES = new Set<AppPageId>([
   'overview',
@@ -25,6 +29,10 @@ const VALID_PAGES = new Set<AppPageId>([
   'databases',
   'backups',
   'firewall',
+  'tunnels',
+  'wordpress',
+  'security',
+  'nodes',
 ]);
 
 export interface ParsedRoute {

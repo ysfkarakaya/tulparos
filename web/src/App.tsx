@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Cloud,
   Copy,
   Cpu,
   Database,
@@ -27,8 +28,10 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Server,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Sun,
   Terminal,
@@ -41,6 +44,7 @@ import { AuthViews } from './components/AuthViews';
 import { AutomationView } from './components/AutomationView';
 import { LiveTelemetryChart, RadialGauge, Sparkline } from './components/Charts';
 import { DomainsView } from './components/DomainsView';
+import { EcosystemView } from './components/EcosystemView';
 import { HostingModulesView } from './components/HostingModulesView';
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
@@ -431,6 +435,10 @@ export function App() {
     databases: t('nav.databases'),
     backups: t('nav.backups'),
     firewall: t('nav.firewall'),
+    tunnels: t('nav.tunnels'),
+    wordpress: t('nav.wordpress'),
+    security: t('nav.security'),
+    nodes: t('nav.nodes'),
   };
 
   const activeTitle = route.sub ? `${route.sub} · ${pageTitleMap[activePage]}` : pageTitleMap[activePage];
@@ -447,6 +455,10 @@ export function App() {
     { id: 'pg-db', label: t('nav.databases'), run: () => goPage('databases') },
     { id: 'pg-backups', label: t('nav.backups'), run: () => goPage('backups') },
     { id: 'pg-fw', label: t('nav.firewall'), run: () => goPage('firewall') },
+    { id: 'pg-tunnels', label: t('nav.tunnels'), run: () => goPage('tunnels') },
+    { id: 'pg-wp', label: t('nav.wordpress'), run: () => goPage('wordpress') },
+    { id: 'pg-sec', label: t('nav.security'), run: () => goPage('security') },
+    { id: 'pg-nodes', label: t('nav.nodes'), run: () => goPage('nodes') },
     { id: 'pg-plugins', label: t('nav.plugins'), run: () => goPage('plugins') },
     { id: 'pg-accounts', label: t('nav.customers'), run: () => goPage('accounts') },
     { id: 'pg-packages', label: t('nav.packages'), run: () => goPage('packages') },
@@ -568,6 +580,26 @@ export function App() {
               key={item.label}
               type="button"
               className={`nav-item ${item.highlight && activePage === item.page ? 'active' : ''}`}
+              onClick={() => goPage(item.page)}
+            >
+              <span className="nav-item-left">
+                <item.icon size={15} strokeWidth={1.6} />
+                {item.label}
+              </span>
+            </button>
+          ))}
+
+          <div className="nav-label">{t('nav.ecosystem')}</div>
+          {[
+            { icon: Cloud, label: t('nav.tunnels'), page: 'tunnels' as PageId },
+            { icon: Layers, label: t('nav.wordpress'), page: 'wordpress' as PageId },
+            { icon: ShieldCheck, label: t('nav.security'), page: 'security' as PageId },
+            { icon: Server, label: t('nav.nodes'), page: 'nodes' as PageId },
+          ].map((item) => (
+            <button
+              key={item.page}
+              type="button"
+              className={`nav-item ${activePage === item.page ? 'active' : ''}`}
               onClick={() => goPage(item.page)}
             >
               <span className="nav-item-left">
@@ -777,6 +809,19 @@ export function App() {
           )}
 
           {activePage === 'runtimes' && <RuntimesView me={currentUser} onToast={showToast} />}
+
+          {(activePage === 'tunnels' ||
+            activePage === 'wordpress' ||
+            activePage === 'security' ||
+            activePage === 'nodes') && (
+            <EcosystemView
+              page={activePage}
+              currentUser={currentUser}
+              routeTab={route.tab}
+              onTabChange={(tab) => goPage(activePage, undefined, tab)}
+              onToast={showToast}
+            />
+          )}
 
           {(activePage === 'dns' ||
             activePage === 'mail' ||

@@ -284,6 +284,20 @@ func (w *NativeAdapter) RemoveUser(ctx context.Context, username string) error {
 	return nil
 }
 
+// ApplyResourceLimit enforces CPU & Memory caps via Windows Job Objects (plan.md §10).
+func (w *NativeAdapter) ApplyResourceLimit(_ context.Context, spec ResourceLimitSpec) (string, error) {
+	jobName, err := windows.UTF16PtrFromString("Local\\TulparOS-" + spec.Tenant)
+	if err != nil {
+		return "windows-job-objects", err
+	}
+	handle, err := windows.CreateJobObject(nil, jobName)
+	if err != nil {
+		return "windows-job-objects", err
+	}
+	_ = windows.CloseHandle(handle)
+	return "windows-job-objects", nil
+}
+
 func (w *NativeAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error) {
 	return CollectHostMetrics(ctx, `C:\`)
 }

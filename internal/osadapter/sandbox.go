@@ -193,6 +193,10 @@ func (s *SandboxAdapter) RemoveUser(_ context.Context, username string) error {
 	return nil
 }
 
+func (s *SandboxAdapter) ApplyResourceLimit(_ context.Context, _ ResourceLimitSpec) (string, error) {
+	return "sandbox-limiter", nil
+}
+
 func (s *SandboxAdapter) CollectMetrics(ctx context.Context) (SystemMetrics, error) {
 	return CollectHostMetrics(ctx, "")
 }

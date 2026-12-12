@@ -44,6 +44,7 @@ func main() {
 	rootCmd.AddCommand(newAuthCmd())
 	rootCmd.AddCommand(newFirewallCmd())
 	rootCmd.AddCommand(newPluginCmd())
+	rootCmd.AddCommand(newAgentCmd())
 	rootCmd.AddCommand(newVersionCmd())
 
 	if err := rootCmd.Execute(); err != nil {

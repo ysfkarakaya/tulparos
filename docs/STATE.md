@@ -3,28 +3,29 @@
 > Bu dosya her çalışma oturumu sonunda güncellenir (~45 satır). Yeni oturumda tüm kodu taramadan doğrudan buradan devam et.
 
 ## Aktif Faz
-- **Faz 0 — TAMAMLANDI ✅**
-- **Faz 1 — TAMAMLANDI ✅** *(Windows + Ubuntu GitHub Actions Zero-Trace E2E YEŞİL)*
-- **Faz 2 — TAMAMLANDI ✅** *(Auth/2FA, RBAC, Impersonation, Paket/Kota, OpenAPI/Webhooks)*
-- **Faz 3 — TAMAMLANDI ✅** *(WordPress Tarzı Eklenti Motoru, Domain Hub, CaddyDriver, FileMgr, SSH)*
-- **Faz 4 — TAMAMLANDI ✅** *(DNS, Mail, MariaDB/PostgreSQL/Valkey, SFTP, Restic Backup, Firewall & Cron)*
-- **UX & PHP Sürüm Yöneticisi Güncellemesi — TAMAMLANDI ✅**
-- **Sıradaki Faz:** **Faz 5 — Fark Yaratan Ekosistem Özellikleri (Tunnel, WordPress Toolkit & Staging, Git Auto-Deploy, cPanel/Plesk Importer, Multi-Server RemoteAgent, Security Advisor & AI Teşhis)**
+- **Faz 0 — TAMAMLANDI ✅** *(Go + React `go:embed` + SQLite WAL + AES-256-GCM Vault + Sandbox)*
+- **Faz 1 — TAMAMLANDI ✅** *(`OSAdapter` Win/Linux/Sandbox + Zero-Trace Kur/Kaldır + SHA-256 `catalog.lock` + CI E2E)*
+- **Faz 2 — TAMAMLANDI ✅** *(Auth/2FA + 3 Katmanlı RBAC + Impersonation + Paket/Kota + OpenAPI 3.1 + Webhooks)*
+- **Faz 3 — TAMAMLANDI ✅** *(WordPress Tarzı Eklenti Motoru + Domain Hub + CaddyDriver + FileMgr + SSH Deploy Key)*
+- **Faz 4 — TAMAMLANDI ✅** *(DNS + Mail + MariaDB/PostgreSQL/Valkey + SFTPGo + Restic Backup + Firewall & Cron)*
+- **UX & PHP Sürüm Yöneticisi — TAMAMLANDI ✅** *(Gelişmiş PHP/Runtime Yöneticisi + Global `<Modal />`, Aranabilir `<Select />`, `?` `<InfoTip />`, Özel Scrollbar, History API URL Routing)*
+- **Faz 5 — TAMAMLANDI ✅** *(Tüm Yol Haritası Tamamlandı — v1.0 RC / Üretim Sıkılaştırma Aşamasına Hazır)*
 
-## Son Tamamlananlar (UX + Gelişmiş PHP & Runtime Yöneticisi)
-- **Migration (`005_runtimes.sql`) + Servis (`internal/modules/runtimes.go`, `runtimes_test.go`) + API (`internal/api/handlers_runtimes.go`):**
-  - PHP (`8.4`, `8.3`, `8.2`, `8.1`, denetimle `8.5`), Node.js (`22`, `20`), Python (`3.12`) katalog yönetimi.
-  - Tek tıkla indirme/kurma, yama güncelleme, varsayılan sürüm atama, kullanan domain sayısı takibi, **opsiyonel Otomatik Güncelleme (`auto_update`)**, `php.ini` (`memory_limit`, `upload_max_filesize`, `max_execution_time`) ayarları ve kullanımdaki/varsayılan sürüm silme koruması.
-- **Ortak UI Bileşenleri (`web/src/components/UI.tsx` + `tokens.css`):**
-  - Genel kullanımlı ortalanmış `<Modal />` (Header+İkon+Alt başlık, Body, Footer, `Esc`/Backdrop, Portal) — Yeni Domain, Yeni Hesap, Yeni Paket, Eklenti İzin/Ayar, Kod Editörü, BIND Export, SMTP Relay ve `php.ini` modallarında standartlaştırıldı.
-  - Minimalist **`?` `<InfoTip />`** bilgilendirici tooltip (`createPortal` ile taşma korumalı) + `<ToggleSwitch />` tüm modüllerde (`tr.json` + `en.json`) eklendi.
-- **PHP & Runtimes Ekranı (`web/src/components/RuntimesView.tsx`) + Akıllı Domain Modalı (`DomainsView.tsx`):**
-  - Domain oluştururken ve Domain Hub'da yalnızca sunucuda kurulu olan sürümler dinamik dropdown ile seçilir; yeni sürüm kurmak için doğrudan `PHP & Runtimes` bağlantısı sunulur.
+## Son Tamamlananlar (Faz 5 — Ekosistem Özellikleri)
+- **Migration (`006_faz5_ecosystem.sql`) + Servis (`internal/modules/ecosystem.go`, `ecosystem_test.go`) + API (`internal/api/handlers_faz5.go`):**
+  - **Tüneller (`/tunnels`):** Cloudflare Tunnel & Tailscale portsuz HTTPS yayını (token AES-256-GCM şifreli).
+  - **Git Auto-Deploy (`/tunnels?tab=git`):** GitHub `X-Hub-Signature-256` HMAC-SHA256 / GitLab token doğrulamalı canlı public webhook (`/api/v1/webhooks/git/{token}`) + manuel tetikleme & dağıtım logu.
+  - **WordPress Toolkit (`/wordpress`):** Tek tık kurulum (`wp-config.php` + DB), gerçek dosya kopyalamalı **Staging Klonlama**, **Push-to-Live**, inline `WP_DEBUG` & oto-güncelleme.
+  - **cPanel / Plesk Göç (`/wordpress?tab=migration`):** Zip-Slip korumalı `.zip` yedek analizi ve içe aktarıcı.
+  - **Security Advisor (`/security`):** 0–100 puanlama + tek tıkla sıkılaştırma (`ApplySecurityFix`) + şifreli Telegram/Discord/Webhook/E-Posta bildirim kanalları.
+  - **Multi-Server & Kaynak İzolasyonu (`/nodes`):** Hibrit Windows + Ubuntu `RemoteAgent` düğüm yönetimi + `tulpar agent` CLI + `OSAdapter.ApplyResourceLimit` (Windows `Job Objects` / Linux `cgroups v2` / Sandbox).
+  - **Resmi Opsiyonel Eklentiler (`internal/plugin/manager.go`):** Mağazaya `tulpar-docker`, `tulpar-ai-diagnostics` (BYOK Gemini/OpenAI/Ollama) ve `tulpar-whmcs-bridge` eklendi.
+- **UI (`web/src/components/EcosystemView.tsx`):** %100 global `<Modal />`, aranabilir `<Select />`, `<PasswordInput />`, `<ToggleSwitch />`, `?` `<InfoTip />`, History API URL routing ve TR+EN i18n.
 
-## Sıradaki 3 Görev (Faz 5)
-1. `plugin-tunnel` (Cloudflare Tunnel / Tailscale ile port açmadan & statik IP olmadan yayın) + `plugin-wordpress` (WP Toolkit & Staging klonlama).
-2. `plugin-git-deploy` (GitHub/GitLab webhook deploy) + `plugin-migration` (cPanel/Plesk yedek arşivi içe aktarıcı).
-3. Multi-Server `RemoteAgent` + Security Advisor tek tık düzeltme + Opsiyonel `plugin-docker` / `plugin-ai-diagnostics` (BYOK).
+## Sıradaki Önerilen Adımlar (v1.0 Yayın Hazırlığı)
+1. Gerçek üretim binary indirme & `php-cgi` Windows FastCGI Pool Supervisor / Linux `php-fpm` canlı entegrasyon testi (izole VM veya Docker/WSL).
+2. Vite bundle code-splitting (`React.lazy` sayfa bazlı bölme) ve `v0.1.0` / `v1.0.0-rc1` GitHub Release (Windows `.exe` + Linux `.tar.gz` + SHA-256 checksums).
+3. Kullanıcı geri bildirimlerine göre ek eklentiler veya canlı üretim servis sürücüleri.
 
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).
