@@ -417,6 +417,10 @@ func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([
 }
 
 func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error) {
+	return h.CreateDomainDatabase(ctx, actor.ID, "", engine, dbName, dbUser, password, remoteAccess)
+}
+
+func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, domainID, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error) {
 	dbName = strings.ToLower(strings.TrimSpace(dbName))
 	dbUser = strings.ToLower(strings.TrimSpace(dbUser))
 	if !safeIdentRegex.MatchString(dbName) || !safeIdentRegex.MatchString(dbUser) {
@@ -438,14 +442,14 @@ func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, e
 	}
 	id := uuid.NewString()
 	_, err = h.store.Writer.ExecContext(ctx,
-		`INSERT INTO hosted_databases (id, user_id, engine, db_name, db_user, password_enc, remote_access) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, actor.ID, engine, dbName, dbUser, encPass, rem,
+		`INSERT INTO hosted_databases (id, user_id, domain_id, engine, db_name, db_user, password_enc, remote_access) VALUES (?, ?, NULLIF(?,''), ?, ?, ?, ?, ?)`,
+		id, ownerID, domainID, engine, dbName, dbUser, encPass, rem,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return &HostedDatabase{
-		ID: id, UserID: actor.ID, Engine: engine, DBName: dbName, DBUser: dbUser,
+		ID: id, UserID: ownerID, DomainID: domainID, Engine: engine, DBName: dbName, DBUser: dbUser,
 		RemoteAccess: remoteAccess, SizeMB: 0.2, CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
@@ -568,15 +572,11 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		scope = "full"
 	}
 
-	// Remote targets require real restic binary + RESTIC_REPOSITORY configuration; never fake remote uploads.
-	resticBin, hasRestic := findExecutable("restic")
-	resticRepo := strings.TrimSpace(os.Getenv("RESTIC_REPOSITORY"))
-	if target != "local" {
-		if !hasRestic || resticRepo == "" {
-			return nil, fmt.Errorf("remote backup target %q requires restic CLI and RESTIC_REPOSITORY to be configured", target)
-		}
+	repo := backupRepository(target)
+	useRestic := target != "local" || (scope == "snapshot" && repo != "")
+	if useRestic && repo == "" {
+		return nil, fmt.Errorf("missing restic repository for %s", target)
 	}
-
 	if err := os.MkdirAll(h.backupsDir, 0o750); err != nil {
 		return nil, fmt.Errorf("prepare backups dir: %w", err)
 	}
@@ -610,37 +610,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		}
 	}
 
-	// If restic is configured and requested (or remote target), run real restic backup and verify snapshot.
-	if hasRestic && resticRepo != "" && (target != "local" || scope == "snapshot") {
-		backupTargetPath := srcDir
-		if backupTargetPath == "" {
-			backupTargetPath = filepath.Dir(h.backupsDir)
-		}
-		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 40, "Running restic backup")
-		cmd := exec.CommandContext(ctx, resticBin, "backup", backupTargetPath, "--tag", domName)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return failJob(fmt.Errorf("restic backup failed: %s (%w)", strings.TrimSpace(string(out)), err))
-		}
-		id := uuid.NewString()
-		_, err = h.store.Writer.ExecContext(ctx, `
-			INSERT INTO backups (id, user_id, domain_id, domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status)
-			VALUES (?, ?, NULLIF(?,''), ?, 'restic', ?, ?, ?, ?, ?, 'completed')
-		`, id, actor.ID, domID, domName, target, scope, resticRepo, 0.0, snapID)
-		if err != nil {
-			return failJob(err)
-		}
-		h.FinishJob(ctx, jobID, JobStatusCompleted, "Restic snapshot completed: "+snapID, map[string]any{
-			"backup_id": id, "repository": resticRepo, "snapshot_id": snapID,
-		})
-		return &BackupRecord{
-			ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "restic",
-			Target: target, Scope: scope, ArchivePath: resticRepo, SizeMB: 0, SnapshotID: snapID,
-			Status: "completed", CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		}, nil
-	}
-
-	// Local verified ZIP archive engine (honestly recorded as engine = 'zip-local').
+	// Stage the same verified payload for both local and remote storage.
 	archiveFile := fmt.Sprintf("%s-%s-%s.zip", sanitizeIdent(domName), scope, snapID)
 	archivePath := filepath.Join(h.backupsDir, archiveFile)
 	tmpZip := archivePath + ".tmp"
@@ -718,14 +688,14 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		} else {
 			buildErr = fmt.Errorf("panel SQLite WAL snapshot failed: %w", vErr)
 		}
-	} else if buildErr == nil && domain != nil && (scope == "database" || scope == "full") {
+	} else if buildErr == nil && domain != nil && (scope == "database" || scope == "full" || scope == "snapshot") {
 		// Dump ONLY the tenant's own databases (MariaDB/PostgreSQL via mysqldump/pg_dump).
 		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 60, "Dumping tenant databases")
-		dumpedCount, dumpErr := h.dumpTenantDatabasesToZip(ctx, domain.UserID, zw, &filesArchived)
-		if dumpErr != nil && scope == "database" {
+		dumpedCount, dumpErr := h.dumpTenantDatabasesToZip(ctx, domain.UserID, domain.ID, zw, &filesArchived)
+		if dumpErr != nil {
 			buildErr = dumpErr
 		} else if scope == "database" && dumpedCount == 0 {
-			buildErr = errors.New("no tenant database could be dumped for this domain (configure MariaDB/PostgreSQL client tools or create a tenant database first)")
+			buildErr = ErrNoDomainDatabase
 		}
 	}
 
@@ -758,23 +728,31 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		return failJob(fmt.Errorf("backup verification failed: %w", err))
 	}
 	sizeMB := float64(sizeBytes) / (1024 * 1024)
-	if sizeMB < 0.01 {
-		sizeMB = 0.01
+	engine := "zip-local"
+	if useRestic {
+		localPath := archivePath
+		defer os.Remove(localPath)
+		snapID, err = uploadArchive(ctx, repo, domName, localPath)
+		if err != nil {
+			return failJob(err)
+		}
+		engine = "restic"
+		archivePath = "restic:" + target
 	}
 
 	id := uuid.NewString()
 	_, err = h.store.Writer.ExecContext(ctx, `
 		INSERT INTO backups (id, user_id, domain_id, domain_name, engine, target, scope, archive_path, size_mb, snapshot_id, status)
-		VALUES (?, ?, NULLIF(?,''), ?, 'zip-local', ?, ?, ?, ?, ?, 'completed')
-	`, id, actor.ID, domID, domName, target, scope, archivePath, sizeMB, snapID)
+		VALUES (?, ?, NULLIF(?,''), ?, ?, ?, ?, ?, ?, ?, 'completed')
+	`, id, actor.ID, domID, domName, engine, target, scope, archivePath, sizeMB, snapID)
 	if err != nil {
 		return failJob(err)
 	}
-	h.FinishJob(ctx, jobID, JobStatusCompleted, fmt.Sprintf("Verified local ZIP backup (%d files, %d B)", filesArchived, sizeBytes), map[string]any{
+	h.FinishJob(ctx, jobID, JobStatusCompleted, fmt.Sprintf("Verified ZIP backup (%d files, %d B)", filesArchived, sizeBytes), map[string]any{
 		"backup_id": id, "archive_path": archivePath, "size_bytes": sizeBytes,
 	})
 	return &BackupRecord{
-		ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "zip-local",
+		ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: engine,
 		Target: target, Scope: scope, ArchivePath: archivePath, SizeMB: sizeMB, SnapshotID: snapID,
 		Status: "completed", CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
@@ -782,41 +760,39 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 
 // VerifyBackup checks that a backup archive exists on disk and can be opened cleanly for restore.
 func (h *HostingService) VerifyBackup(ctx context.Context, id string) (int64, error) {
-	var archivePath, engine string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT archive_path, engine FROM backups WHERE id = ?`, id).Scan(&archivePath, &engine); err != nil {
+	var archivePath, engine, target, snapshot string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT archive_path, engine,target,snapshot_id FROM backups WHERE id = ?`, id).Scan(&archivePath, &engine, &target, &snapshot); err != nil {
 		return 0, errors.New("backup record not found")
 	}
 	if archivePath == "" {
 		return 0, errors.New("backup has no archive path")
 	}
 	if engine == "restic" {
-		return 0, nil
+		return verifyRemote(ctx, backupRepository(target), snapshot, "")
 	}
 	return verifyZipArchive(archivePath)
 }
 
-func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID string, zw *zip.Writer, filesArchived *int) (int, error) {
-	rows, err := h.store.Reader.QueryContext(ctx, `
-		SELECT engine, db_name, db_user, password_enc, host, port FROM hosted_databases WHERE user_id = ?
-	`, userID)
+var ErrNoDomainDatabase = errors.New("no database linked to this domain")
+
+func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, domainID string, zw *zip.Writer, filesArchived *int) (int, error) {
+	rows, err := h.store.Reader.QueryContext(ctx, `SELECT engine,db_name,db_user,password_enc FROM hosted_databases WHERE user_id=? AND domain_id=? ORDER BY db_name`, userID, domainID)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = rows.Close() }()
-
+	defer rows.Close()
 	dumped := 0
-	var lastErr error
 	for rows.Next() {
-		var engine, dbName, dbUser, passEnc, host string
-		var port int
-		if rows.Scan(&engine, &dbName, &dbUser, &passEnc, &host, &port) != nil {
-			continue
+		var engine, name, user, enc string
+		if err := rows.Scan(&engine, &name, &user, &enc); err != nil {
+			return dumped, err
 		}
-		pass := passEnc
-		if h.vault != nil {
-			if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
-				pass = dec
-			}
+		if h.vault == nil {
+			return dumped, errors.New("database vault unavailable")
+		}
+		pass, err := h.vault.Decrypt(enc)
+		if err != nil {
+			return dumped, fmt.Errorf("decrypt credentials for %s: %w", name, err)
 		}
 		var cmd *exec.Cmd
 		switch engine {
@@ -826,42 +802,53 @@ func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID st
 				bin, ok = findExecutable("mariadb-dump")
 			}
 			if !ok {
-				lastErr = fmt.Errorf("mysqldump/mariadb-dump CLI not installed for %s", dbName)
-				continue
+				return dumped, fmt.Errorf("missing MariaDB dump client for %s", name)
 			}
-			cmd = exec.CommandContext(ctx, bin, "-h", host, fmt.Sprintf("-P%d", port), "-u", dbUser, "--single-transaction", dbName)
+			cmd = exec.CommandContext(ctx, bin, "-h", dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1"), "-P"+dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306"), "-u", user, "--single-transaction", name)
 			cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
 		case "postgresql":
-			bin, ok := findExecutable("pg_dump")
-			if !ok {
-				lastErr = fmt.Errorf("pg_dump CLI not installed for %s", dbName)
-				continue
-			}
-			cmd = exec.CommandContext(ctx, bin, "-h", host, "-p", fmt.Sprintf("%d", port), "-U", dbUser, dbName)
+			cmd = exec.CommandContext(ctx, "pg_dump", "-w", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", user, name)
 			cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
+		case "valkey":
+			// Ephemeral cache store — not an SQL database dump target.
+			continue
 		default:
-			continue
+			return dumped, fmt.Errorf("unsupported dump engine %s for %s", engine, name)
 		}
-
-		out, runErr := cmd.Output()
-		if runErr != nil {
-			lastErr = fmt.Errorf("dump %s (%s) failed: %w", dbName, engine, runErr)
-			continue
+		w, err := zw.Create("databases/" + sanitizeIdent(name) + ".sql")
+		if err != nil {
+			return dumped, err
 		}
-		w, wErr := zw.Create("databases/" + sanitizeIdent(dbName) + ".sql")
-		if wErr != nil {
-			return dumped, wErr
+		counter := &dumpWriter{Writer: w}
+		cmd.Stdout = counter
+		if err := cmd.Run(); err != nil {
+			return dumped, fmt.Errorf("dump %s: %w", name, err)
 		}
-		if _, wErr := w.Write(out); wErr != nil {
-			return dumped, wErr
+		if counter.size == 0 {
+			return dumped, fmt.Errorf("empty dump for %s", name)
 		}
 		*filesArchived++
 		dumped++
 	}
-	if dumped == 0 && lastErr != nil {
-		return 0, lastErr
+	return dumped, rows.Err()
+}
+
+func dumpSetting(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
 	}
-	return dumped, nil
+	return fallback
+}
+
+type dumpWriter struct {
+	io.Writer
+	size int64
+}
+
+func (w *dumpWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.size += int64(n)
+	return n, err
 }
 
 func verifyZipArchive(path string) (int64, error) {
@@ -915,7 +902,7 @@ func findExecutable(name string) (string, bool) {
 
 func (h *HostingService) DeleteBackup(ctx context.Context, id string) error {
 	var archivePath string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT archive_path FROM backups WHERE id = ?`, id).Scan(&archivePath)
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT archive_path FROM backups WHERE id = ? AND engine != 'restic'`, id).Scan(&archivePath)
 	if archivePath != "" {
 		_ = os.Remove(archivePath)
 	}

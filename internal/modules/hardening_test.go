@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +51,7 @@ func TestAuditHardeningRealOutputs(t *testing.T) {
 	svc := NewHostingService(store, vault, filepath.Join(tmp, "backups"))
 
 	// HATA 01: Remote target without restic/RESTIC_REPOSITORY MUST fail (never fake completed)
+	t.Setenv("RESTIC_REPOSITORY_S3", "")
 	t.Setenv("RESTIC_REPOSITORY", "")
 	if _, err := svc.CreateBackup(ctx, admin, dom, "s3", "full"); err == nil {
 		t.Fatalf("expected s3 backup without RESTIC_REPOSITORY to fail")
@@ -190,7 +193,7 @@ func TestSecondAuditAllEightFindings(t *testing.T) {
 	_ = zr.Close()
 
 	// Domain database-only backup with no tenant DB MUST fail (never fall back to panel SQLite!)
-	if _, err := svc.CreateBackup(ctx, admin, dom, "local", "database"); err == nil {
+	if _, err := svc.CreateBackup(ctx, admin, dom, "local", "database"); !errors.Is(err, ErrNoDomainDatabase) {
 		t.Fatalf("expected domain database backup without tenant DB to fail instead of backing up panel SQLite")
 	}
 
@@ -289,5 +292,127 @@ func main() { fmt.Println("PHP ` + verStr + ` (cli)") }
 	cancID := svc.StartJob(ctx, "migration", "cancel.test", "running")
 	if err := svc.CancelJob(ctx, cancID); err != nil {
 		t.Fatalf("CancelJob failed: %v", err)
+	}
+}
+func TestDomainBackupContents(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	store, err := db.Open(filepath.Join(tmp, "tulpar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	vault, err := secrets.OpenOrCreate(filepath.Join(tmp, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreSvc := core.NewService(store, vault)
+	admin, err := coreSvc.SetupAdmin(ctx, "admin", "admin@audit2.test", "StrongPass#2026", "tr", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := coreSvc.CreateDomain(ctx, admin, filepath.Join(tmp, "sites"), core.Domain{
+		Name: "tenant.test", RuntimeType: "php", RuntimeVersion: "8.4", SSLEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dom.DocumentRoot, "hello.txt"), []byte(strings.Repeat("TulparOS-CRC-Verify-Payload-", 200)), 0o640)
+
+	svc := NewHostingService(store, vault, filepath.Join(tmp, "backups"))
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX dump fixture")
+	}
+	t.Setenv("PATH", tmp)
+	t.Setenv("RESTIC_REPOSITORY_S3", "")
+	t.Setenv("RESTIC_REPOSITORY", "")
+	add := func(name string, linked bool) {
+		domainID := ""
+		if linked {
+			domainID = dom.ID
+		}
+		if _, err := svc.CreateDomainDatabase(ctx, admin.ID, domainID, "mariadb", name, "sampleuser", "PassForTest", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("firstdb", true)
+	add("unlinked", false)
+	if _, e := svc.CreateBackup(ctx, admin, dom, "local", "full"); e == nil {
+		t.Error("full backup accepted missing dump tool")
+	}
+	if e := os.WriteFile(filepath.Join(tmp, "mysqldump"), []byte("#!/bin/sh\nfor arg do name=$arg; done\n[ \"$name\" != seconddb ] || exit 1\necho \"SELECT '$name';\"\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	for _, scope := range []string{"database", "full"} {
+		b, e := svc.CreateBackup(ctx, admin, dom, "local", scope)
+		if e != nil {
+			t.Fatal(e)
+		}
+		z, e := zip.OpenReader(b.ArchivePath)
+		if e != nil {
+			t.Fatal(e)
+		}
+		data, e := fs.ReadFile(&z.Reader, "databases/firstdb.sql")
+		if e != nil || string(data) != "SELECT 'firstdb';\n" {
+			t.Fatalf("bad dump: %q %v", data, e)
+		}
+		for _, f := range z.File {
+			if f.Name != "databases/firstdb.sql" && !(scope == "full" && strings.HasPrefix(f.Name, "files/")) {
+				t.Fatal(f.Name)
+			}
+		}
+		z.Close()
+	}
+	add("seconddb", true)
+	for _, scope := range []string{"database", "full"} {
+		if _, e := svc.CreateBackup(ctx, admin, dom, "local", scope); e == nil || !strings.Contains(e.Error(), "seconddb") {
+			t.Fatalf("missing failure: %v", e)
+		}
+	}
+}
+
+func TestResticArchiveRoundTrip(t *testing.T) {
+	bin, err := exec.LookPath("restic")
+	if err != nil {
+		t.Skip("restic unavailable")
+	}
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	t.Setenv("RESTIC_PASSWORD", "disposable-test")
+	t.Setenv("RESTIC_CACHE_DIR", filepath.Join(tmp, "cache"))
+	if err := exec.Command(bin, "-r", repo, "init").Run(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(tmp, "test.zip")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	w, err := z.Create("test.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write([]byte("SELECT 1;")); err != nil {
+		t.Fatal(err)
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	id, err := uploadArchive(ctx, repo, "sample", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := verifyRemote(ctx, repo, id, ""); err != nil || n == 0 {
+		t.Fatal(n, err)
+	}
+	if _, err := verifyRemote(ctx, repo, "00000000", ""); err == nil {
+		t.Fatal("missing snapshot accepted")
 	}
 }

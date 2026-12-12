@@ -595,3 +595,9 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 | 2026-12-12 | **İnce Çekirdek + WordPress Tarzı Çift Katmanlı Eklenti Mimarisi** (Tier 1 JS/WASM + Tier 2 Local RPC + UI Slots) seçildi. | Go `plugin` paketinin Windows'ta çalışmaması ve açık kaynakta güvenli, dil bağımsız genişletilebilirlik hedefi. |
 | 2026-12-12 | **Zero-Trace Manifest** (`install-manifest.json`) ve **Sandbox Dev Modu** zorunlu kılındı. | Test bilgisayarlarını kirletmeden geliştirme ve tek tuşla %100 temiz kur/kaldır garantisi. |
 | 2026-12-12 | Açık kaynak lisansı **Apache-2.0** olarak belirlendi. | Maksimum topluluk benimsenmesi, kurumsal katkı rahatlığı, patent ve marka koruması. |
+
+## Yedek ve göç doğrulaması
+- [x] Domain veritabanını yedekle ve eksik SQL çıktısında tam yedeği durdur.
+- [x] Restic snapshot kimliğini kaydet ve arşivi geri okuyarak doğrula.
+- [x] Bekleyen SQL aktarımını panelde ayır.
+- [ ] Canlı MariaDB ve PostgreSQL geri yükleme testi ile S3, R2 ve SFTP sağlayıcı testleri.

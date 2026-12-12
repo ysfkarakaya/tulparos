@@ -38,3 +38,9 @@
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).
 - Yayın almak için: `git tag v0.1.0 && git push origin v0.1.0` → `.github/workflows/release.yml` otomatik çalışır.
+
+## Yedek ve göç düzeltmeleri
+- Domain Hub üzerinden açılan yeni veritabanları domaine bağlanır. Eski bağlantısız kayıtları otomatik eşleştirmiyoruz. Yedek yalnızca aynı kullanıcıya ve domaine bağlı veritabanlarını içerir.
+- MariaDB için TULPAR_MYSQL_ADMIN_HOST / TULPAR_MYSQL_ADMIN_PORT, PostgreSQL için PGHOST / PGPORT kullanılır. Varsayılan bağlantı yerel sunucu ve standart porttur.
+- Uzak hedeflerde RESTIC_REPOSITORY_S3, RESTIC_REPOSITORY_R2 veya RESTIC_REPOSITORY_SFTP gerekir. Yerel snapshot için RESTIC_REPOSITORY kullanılabilir. Yeni snapshot içindeki /backup.zip geri okunarak doğrulanır. Geçici disk alanı gerekir.
+- SQL aktarılamadan dosya taşıma tamamlanırsa durum pending_import olur. Otomatik tekrar yoktur.

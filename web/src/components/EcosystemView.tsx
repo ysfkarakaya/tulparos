@@ -264,6 +264,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
     const runMigration = async (e: React.FormEvent) => {
       e.preventDefault();
       try {
+        let result: { migration: MigrationJob };
         if (migFile) {
           const fd = new FormData();
           fd.append('source_panel', migPanel);
@@ -271,15 +272,16 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
           fd.append('archive', migFile);
           const res = await fetch('/api/v1/migrations', { method: 'POST', body: fd });
           if (!res.ok) throw new Error(((await res.json()) as { error?: string }).error || 'Migration failed');
+          result = await res.json();
         } else {
-          await api('/api/v1/migrations', {
+          result = await api<{ migration: MigrationJob }>('/api/v1/migrations', {
             method: 'POST',
             body: JSON.stringify({ source_panel: migPanel, target_domain: migDomain }),
           });
         }
         setMigDomain('');
         setMigFile(null);
-        onToast(t('eco.migDone'));
+        onToast(t(result.migration.status === 'completed' ? 'eco.migDone' : result.migration.status === 'pending_import' ? 'eco.migPending' : 'eco.migSimulation'));
         void loadData();
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Error');
@@ -460,7 +462,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
                           <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.archive_name}</div>
                         </td>
                         <td className="mono tabular">{m.files_count} files · {m.dbs_count} DB · {m.dns_count} DNS</td>
-                        <td><span className="badge badge-ok">{m.status}</span></td>
+                        <td><span className={m.status === 'completed' ? 'badge badge-ok' : 'badge badge-spark'}>{m.status === 'pending_import' ? t('eco.migPending') : m.status}</span></td>
                         <td style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
                             <button type="button" className="btn" onClick={() => setLogModal({ title: m.archive_name, text: m.log_text })}>

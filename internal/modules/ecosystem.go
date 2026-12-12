@@ -292,9 +292,9 @@ require_once ABSPATH . 'wp-settings.php';
 		}
 	}
 	_, _ = h.store.Writer.ExecContext(ctx, `
-		INSERT OR IGNORE INTO hosted_databases (id, user_id, engine, db_name, db_user, password_enc, remote_access, size_mb)
-		VALUES (?, ?, 'mariadb', ?, ?, ?, 0, 1.2)
-	`, newModID("db"), userID, dbName, dbUser, wpDBEnc)
+		INSERT OR IGNORE INTO hosted_databases (id, user_id, domain_id, engine, db_name, db_user, password_enc, remote_access, size_mb)
+		VALUES (?, ?, ?, 'mariadb', ?, ?, ?, 0, 1.2)
+	`, newModID("db"), userID, domainID, dbName, dbUser, wpDBEnc)
 
 	id := newModID("wp")
 	_, err := h.store.Writer.ExecContext(ctx, `
@@ -689,6 +689,7 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 	var logBuf bytes.Buffer
 	fmt.Fprintf(&logBuf, "Starting %s migration for %s (%s)\n", strings.ToUpper(sourcePanel), targetDomain, archiveName)
 
+	pendingSQL := false
 	recordJob := func(status string) (*MigrationJob, error) {
 		h.FinishJob(ctx, bgJobID, status, fmt.Sprintf("%s migration: %d files, %d DBs, %d DNS", sourcePanel, filesCount, dbsCount, dnsCount), map[string]any{
 			"migration_id": id, "files": filesCount, "dbs": dbsCount, "dns": dnsCount, "bytes": totalBytes,
@@ -803,6 +804,7 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 			if importedDB != "" {
 				fmt.Fprintf(&logBuf, "SQL imported into database %s: %s (%d bytes, sha256=%s)\n", importedDB, f.Name, written, sumHex)
 			} else {
+				pendingSQL = true
 				fmt.Fprintf(&logBuf, "SQL verified (pending DB engine import): %s (%d bytes, sha256=%s) — %s\n", f.Name, written, sumHex, sqlNote)
 			}
 		} else if strings.HasSuffix(lower, ".db") || strings.Contains(lower, "dnszones/") {
@@ -826,6 +828,9 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 	_ = os.RemoveAll(stagingDir)
 
 	fmt.Fprintf(&logBuf, "Verified and committed %d file(s) (%d bytes), %d SQL dump(s), %d DNS item(s) with zero truncation.\n", filesCount, totalBytes, dbsCount, dnsCount)
+	if pendingSQL {
+		return recordJob("pending_import")
+	}
 	return recordJob("completed")
 }
 

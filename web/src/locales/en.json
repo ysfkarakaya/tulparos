@@ -372,6 +372,8 @@
     "wpPushed": "Staging synced to production live site.",
     "gitCreated": "Git Auto-Deploy webhook created.",
     "gitDeployed": "Git deployment completed.",
+    "migPending": "Files transferred. SQL import pending.",
+    "migSimulation": "Simulation complete. No live import performed.",
     "migDone": "Migration archive imported cleanly.",
     "secFixed": "Security hardening applied.",
     "alertAdded": "Alert channel added.",

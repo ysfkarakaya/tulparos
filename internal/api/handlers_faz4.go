@@ -197,6 +197,7 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
+		DomainID     string `json:"domain_id"`
 		Engine       string `json:"engine"`
 		DBName       string `json:"db_name"`
 		DBUser       string `json:"db_user"`
@@ -207,7 +208,15 @@ func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	created, err := s.hostingSvc.CreateDatabase(r.Context(), &ac.User, req.Engine, req.DBName, req.DBUser, req.Password, req.RemoteAccess)
+	dom, ok := s.requireAuthorizedDomainID(w, r, req.DomainID)
+	if !ok {
+		return
+	}
+	owner := ac.User.ID
+	if dom != nil {
+		owner = dom.UserID
+	}
+	created, err := s.hostingSvc.CreateDomainDatabase(r.Context(), owner, req.DomainID, req.Engine, req.DBName, req.DBUser, req.Password, req.RemoteAccess)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
