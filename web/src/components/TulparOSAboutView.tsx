@@ -244,7 +244,7 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <img
-              src="/logo.png"
+              src="/favicon.png"
               alt="TulparOS"
               style={{
                 width: 48,

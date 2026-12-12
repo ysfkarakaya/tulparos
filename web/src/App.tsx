@@ -620,7 +620,7 @@ export function App() {
               onClick={() => goPage('tulparos')}
             >
               <span className="nav-item-left" style={{ gap: 8 }}>
-                <img src="/logo.png" alt="TulparOS" style={{ width: 17, height: 17, borderRadius: 4, objectFit: 'contain' }} />
+                <img src="/favicon.png" alt="TulparOS" style={{ width: 17, height: 17, borderRadius: 4, objectFit: 'contain' }} />
                 <span style={{ fontWeight: 600 }}>TulparOS</span>
               </span>
               <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)' }}>
