@@ -618,4 +618,5 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Arşiv gezgini, hedef seçimi, çakışma önizlemesi, dosya ve klasör seçimi, bekleyen SQL testi
 - [x] Manuel doğrulama, site kurtarma provası ve geçici Restic deposunda saklama testi
 - [x] Google Drive kopyaları için durum ve son kontrol zamanı
+- [x] MariaDB ve PostgreSQL site yedeklerini ayrı veritabanına geri yükleme ve geçici sunucularda sınama
 - [ ] Canlı ortam ve kalan modül doğrulamaları için [geliştirme sırası](docs/ROADMAP.md)

@@ -113,25 +113,17 @@ func (h *HostingService) RestoreSelection(ctx context.Context, actor *core.User,
 			continue
 		}
 		sqlBase := filepath.Base(f.Name)
-		tmpSQL, tErr := os.CreateTemp("", "tulpar-sql-*.sql")
-		if tErr != nil {
-			return fail(tErr)
+		importedDB, importErr := h.restoreDatabaseCopy(ctx, targetDomain, f)
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
 		}
-		rc, oErr := f.Open()
-		if oErr == nil {
-			_, oErr = io.Copy(tmpSQL, rc)
-			_ = rc.Close()
-		}
-		if err = errors.Join(oErr, tmpSQL.Close()); err != nil {
-			_ = os.Remove(tmpSQL.Name())
-			return fail(err)
-		}
-		importedDB, _, _ := h.tryImportMigrationSQL(ctx, actor.ID, targetDomain.Name, tmpSQL.Name())
-		_ = os.Remove(tmpSQL.Name())
-		if importedDB != "" {
+		if importErr == nil && importedDB != "" {
 			importedSQL = append(importedSQL, importedDB)
 		} else {
 			// The original verified dump remains in the archive, outside the web root.
+			if importedDB != "" {
+				sqlBase += " (" + importedDB + ")"
+			}
 			pendingSQL = append(pendingSQL, sqlBase)
 		}
 	}

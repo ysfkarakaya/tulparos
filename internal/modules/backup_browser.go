@@ -94,7 +94,7 @@ func selectEntries(files []*zip.File, opts RestoreOptions) ([]*zip.File, bool, e
 		}
 		seen[name] = true
 		site := strings.HasPrefix(name, "files/")
-		dump := strings.HasPrefix(name, "databases/") && strings.HasSuffix(strings.ToLower(name), ".sql")
+		dump := strings.HasPrefix(name, "databases/") && (strings.HasSuffix(strings.ToLower(name), ".sql") || strings.HasSuffix(name, ".pgdump"))
 		if !site && !dump {
 			continue
 		}

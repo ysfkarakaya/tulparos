@@ -130,6 +130,7 @@ type HostingService struct {
 	vault      *secrets.Vault
 	backupsDir string
 	cfRunner   *CloudflaredManager
+	sandbox    bool
 }
 
 // NewHostingService constructs the Faz 4 hosting modules service.
@@ -141,11 +142,13 @@ func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string)
 		vault:      vault,
 		backupsDir: backupsDir,
 		cfRunner:   NewCloudflaredManager(binDir, true),
+		sandbox:    true,
 	}
 }
 
 // SetSandboxMode toggles sandbox simulation vs live process management (e.g. cloudflared connectors).
 func (h *HostingService) SetSandboxMode(sandbox bool) {
+	h.sandbox = sandbox
 	if h.cfRunner != nil {
 		h.cfRunner.SetSandbox(sandbox)
 	}
@@ -807,7 +810,7 @@ func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, d
 			cmd = exec.CommandContext(ctx, bin, "-h", dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1"), "-P"+dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306"), "-u", user, "--single-transaction", name)
 			cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
 		case "postgresql":
-			cmd = exec.CommandContext(ctx, "pg_dump", "-w", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", user, name)
+			cmd = exec.CommandContext(ctx, "pg_dump", "-Fc", "-w", "-h", dumpSetting("PGHOST", "127.0.0.1"), "-p", dumpSetting("PGPORT", "5432"), "-U", user, name)
 			cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
 		case "valkey":
 			// Ephemeral cache store — not an SQL database dump target.
@@ -815,7 +818,11 @@ func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, d
 		default:
 			return dumped, fmt.Errorf("unsupported dump engine %s for %s", engine, name)
 		}
-		w, err := zw.Create("databases/" + sanitizeIdent(name) + ".sql")
+		suffix := ".sql"
+		if engine == "postgresql" {
+			suffix = ".pgdump"
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: "databases/" + name + suffix, Comment: "tulparos:" + engine, Method: zip.Deflate})
 		if err != nil {
 			return dumped, err
 		}
