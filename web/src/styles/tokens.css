@@ -22,6 +22,11 @@
   --status-danger: #ef4444;
   --status-danger-soft: rgba(239, 68, 68, 0.12);
   --status-neutral: #64748b;
+
+  --scroll-thumb: rgba(148, 163, 184, 0.2);
+  --scroll-thumb-hover: rgba(148, 163, 184, 0.38);
+  --scroll-thumb-active: rgba(14, 165, 233, 0.55);
+  color-scheme: dark;
 }
 
 [data-theme='light'] {
@@ -47,6 +52,58 @@
   --status-danger: #dc2626;
   --status-danger-soft: rgba(220, 38, 38, 0.1);
   --status-neutral: #64748b;
+
+  --scroll-thumb: rgba(100, 116, 139, 0.24);
+  --scroll-thumb-hover: rgba(71, 85, 105, 0.44);
+  --scroll-thumb-active: rgba(2, 132, 199, 0.55);
+  color-scheme: light;
+}
+
+/* Global Theme-Aware Custom Scrollbars */
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background 140ms ease;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--scroll-thumb-active);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
 }
 
 *,
