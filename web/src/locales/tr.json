@@ -348,6 +348,14 @@
     "copyInfo": "Bu kurulumda doğrulanmış son 500 aktarım. Yerel kopya oluşturmak siteye yazmaz. Geri yükleme için Yedekler sayfasını kullanın.",
     "search": "Dosya veya domain ara",
     "recover": "Yerel kopya al",
+    "checkCopy": "Drive’da denetle",
+    "checks": {
+      "matched": "Boyut ve SHA-256 eşleşiyor",
+      "changed": "Boyut veya SHA-256 değişmiş",
+      "trashed": "Çöp kutusunda",
+      "unavailable": "Bulunamadı veya erişim yok",
+      "unknown": "Drive sağlama toplamı sunmadı"
+    },
     "recovered": "Kopya doğrulandı ve Yedekler listesine eklendi.",
     "done": "İşlem tamamlandı.",
     "wait": "İşlem sürüyor…"

@@ -127,6 +127,8 @@ func (s *Service) execute(ctx context.Context, user, session, origin, action str
 		err = s.selectFolder(ctx, &c, in)
 	case "upload":
 		err = s.upload(ctx, &c, in.Backup)
+	case "check":
+		out["state"], err = s.checkCopy(ctx, c, in.File)
 	case "recover":
 		err = s.recoverCopy(ctx, c, in.File, user)
 	default:

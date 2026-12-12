@@ -217,3 +217,46 @@ func TestDriveTransfer(t *testing.T) {
 	}
 	s.syncOne(ctx)
 }
+
+func TestCopyStatus(t *testing.T) {
+	s := setup(t)
+	ctx := t.Context()
+	c := credentials{Account: "owner"}
+	_, err := s.store.Writer.Exec("INSERT INTO drive_copies(file_id,account,backup_id,domain_id,domain_name,scope,filename,folder,bytes,digest) VALUES('item','owner','id','domain','sample.test','files','f.zip','folder',123,'abcd')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct {
+		code        int
+		body, state string
+	}{
+		{200, `{"id":"item","size":"123","sha256Checksum":"abcd"}`, "matched"},
+		{200, `{"id":"item","size":"123","sha256Checksum":"ffff"}`, "changed"},
+		{200, `{"id":"item","trashed":true}`, "trashed"},
+		{200, `{"id":"item"}`, "unknown"},
+		{404, "", "unavailable"},
+		{429, "", ""},
+	} {
+		s.client.Transport = fakeTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/drive/v3/files/item" || r.URL.Query().Get("alt") != "" || r.Method != "GET" {
+				t.Fatal(r.URL)
+			}
+			return reply(v.code, v.body), nil
+		})
+		if _, err = s.checkCopy(ctx, credentials{Account: "different"}, "item"); err == nil {
+			t.Fatal("wrong account accepted")
+		}
+		state, e := s.checkCopy(ctx, c, "item")
+		if state != v.state || (e != nil) != (v.code == 429) {
+			t.Fatal(state, e)
+		}
+		list, e := s.copies(ctx, c)
+		want := v.state
+		if v.code == 429 {
+			want = "unavailable"
+		}
+		if e != nil || len(list) != 1 || list[0].CheckState != want || list[0].CheckedAt == "" {
+			t.Fatal(list, e)
+		}
+	}
+}

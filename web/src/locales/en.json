@@ -348,6 +348,14 @@
     "copyInfo": "Last 500 verified transfers from this installation. Local copies do not modify your site. Use Backups to restore.",
     "search": "Search files or domains",
     "recover": "Get local copy",
+    "checkCopy": "Check on Drive",
+    "checks": {
+      "matched": "Size and SHA-256 match",
+      "changed": "Size or SHA-256 changed",
+      "trashed": "In trash",
+      "unavailable": "Missing or inaccessible",
+      "unknown": "Drive provided no checksum"
+    },
     "recovered": "Verified copy added to Backups.",
     "done": "Done.",
     "wait": "Working…"

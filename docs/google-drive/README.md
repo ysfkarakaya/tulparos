@@ -57,3 +57,12 @@ Mevcut site dosyaları için önce doğrulanmış bir yerel dosya kopyası oluş
 | Onay | Geçici ortamda işlem sonucu |
 |---|---|
 | ![Geri yükleme onayı](restore-confirm.webp) | ![İşlem sonucu](restore-finish.webp) |
+
+## Kopyayı yeniden denetleme
+
+Drive kopyaları sekmesinde **Drive’da denetle** ile Google’ın bildirdiği boyut ve SHA-256 değeri, ilk yükleme kaydıyla karşılaştırılır. Bu işlem arşivi indirmez. Son kontrol zamanı ile sonuç hesap ve dosya bazında saklanır. Dosya bulunamadığında erişim yetkisi kaybolmuş da olabilir. Geçici API hatası önceki sonucu değiştirmez. Panel otomatik olarak yeni kopya oluşturmaz veya silmez.
+
+Örnek ekranlar simüle edilmiş sağlayıcı yanıtıyla sandbox ortamında alınmıştır. Gerçek hesap doğrulaması bekliyor.
+
+![Drive denetimi](copy-desktop.webp)
+![Mobil denetim](copy-mobile.webp)

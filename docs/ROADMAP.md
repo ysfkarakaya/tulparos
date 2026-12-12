@@ -7,7 +7,8 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 - [x] Takvim çalıştırma, aynı dakika için tek kayıt, doğrulanmış kopyadan sonra takvim bazında yerel temizleme, duraklatma ve sürdürme.
 - [x] İsteğe bağlı periyodik HTTP/SSL kontrolü ve kesinti sonrası iyileşme bildirimi. Zamanlama testi yerel sahte HTTP yanıtları kullanır.
 - [x] Geçici yerel Restic deposunda saklama testi, manuel doğrulama ve site yedeklerinin zamanlanmış dosya kurtarma provası.
-- [ ] Uzak kopya takibi ve harici Restic deposunda saklama doğrulaması.
+- [x] Drive kopyalarında isteğe bağlı boyut, SHA-256 ve erişim takibi. Simüle edilmiş HTTP yanıtları ve Chromium ile sınandı.
+- [ ] Harici Restic deposunda saklama doğrulaması.
 - [ ] MariaDB ve PostgreSQL için ayrı içe aktarma yolları, boş sunucuda doğrulama. Gerçek Google Drive, S3, R2 ve SFTP aktarım testleri.
 - [ ] Mail sunucusu hesap eşitleme, gerçek DKIM anahtarları ve dış DNS doğrulama.
 - [ ] WordPress ayarlarının siteye uygulanması ve Git dağıtımında önceki sürüme dönüş.

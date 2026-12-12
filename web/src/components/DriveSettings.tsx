@@ -14,6 +14,8 @@ import {
 import { Modal, Select } from './UI';
 
 interface DriveCopy {
+  CheckedAt?: string;
+  CheckState?: string;
   File: string;
   Name: string;
   Date: string;
@@ -134,6 +136,7 @@ export function DriveSettings({ close }: { close: () => void }) {
         );
       if (action === 'upload' || action === 'folder') setBackup('');
       await load();
+      if (action === 'check') return;
       setNotice(t(action === 'recover' ? 'drive.recovered' : 'drive.done'));
     } catch (e) {
       setError(errText(e instanceof Error ? e.message : 'failed'));
@@ -449,7 +452,7 @@ export function DriveSettings({ close }: { close: () => void }) {
               .map((x) => (
                 <section key={x.File}>
                   <div className="drive-row">
-                    <div style={{ flex: 1 }}>
+                    <div style={{ flex: "1 1 210px", minWidth: 0 }}>
                       <a
                         href={'https://drive.google.com/open?id=' + encodeURIComponent(x.File)}
                         target="_blank"
@@ -461,11 +464,19 @@ export function DriveSettings({ close }: { close: () => void }) {
                         {new Date(x.Date).toLocaleString()} · {(x.Bytes / 2 ** 20).toFixed(2)} MB
                       </div>
                     </div>
+                    <button className="btn" onClick={() => run('check', { file: x.File })}>
+                      <RefreshCw size={14} /> {t('drive.checkCopy')}
+                    </button>
                     <button className="btn" onClick={() => run('recover', { file: x.File })}>
                       <Download size={14} />
                       {t('drive.recover')}
                     </button>
                   </div>
+                  {x.CheckedAt && x.CheckState && (
+                    <div role="status" style={{ color: x.CheckState === 'matched' ? 'var(--ink-accent)' : 'var(--status-warn)' }}>
+                      {t('drive.checks.' + x.CheckState)} · {new Date(x.CheckedAt).toLocaleString()}
+                    </div>
+                  )}
                 </section>
               ))}
           </>

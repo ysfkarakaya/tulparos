@@ -22,6 +22,7 @@ const folderType = "application/vnd.google-apps.folder"
 const chunkSize int64 = 8 << 20
 
 type copyInfo struct {
+	CheckState, CheckedAt                           string
 	File, Name, Domain, Scope, Date, Folder, Backup string
 	Bytes                                           int64
 }
@@ -82,7 +83,7 @@ func (s *Service) selectFolder(ctx context.Context, c *credentials, in input) er
 	return s.save(ctx, *c)
 }
 func (s *Service) copies(ctx context.Context, c credentials) ([]copyInfo, error) {
-	rows, err := s.store.Reader.QueryContext(ctx, "SELECT file_id,filename,domain_name,scope,created_at,folder,backup_id,bytes FROM drive_copies WHERE account=? ORDER BY created_at DESC LIMIT 500", c.Account)
+	rows, err := s.store.Reader.QueryContext(ctx, "SELECT file_id,filename,domain_name,scope,created_at,folder,backup_id,bytes,check_state,checked_at FROM drive_copies WHERE account=? ORDER BY created_at DESC LIMIT 500", c.Account)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,7 @@ func (s *Service) copies(ctx context.Context, c credentials) ([]copyInfo, error)
 	list := []copyInfo{}
 	for rows.Next() {
 		var x copyInfo
-		if err = rows.Scan(&x.File, &x.Name, &x.Domain, &x.Scope, &x.Date, &x.Folder, &x.Backup, &x.Bytes); err != nil {
+		if err = rows.Scan(&x.File, &x.Name, &x.Domain, &x.Scope, &x.Date, &x.Folder, &x.Backup, &x.Bytes, &x.CheckState, &x.CheckedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, x)
@@ -300,4 +301,46 @@ func (s *Service) syncOne(ctx context.Context) {
 		err = s.upload(ctx, &c, id)
 	}
 	s.lastError = publicError(err)
+}
+
+// Compare provider metadata against the original local upload receipt.
+func (s *Service) checkCopy(ctx context.Context, c credentials, id string) (string, error) {
+	var size int64
+	var digest string
+	if err := s.store.Reader.QueryRowContext(ctx, "SELECT bytes,digest FROM drive_copies WHERE account=? AND file_id=?", c.Account, id).Scan(&size, &digest); err != nil {
+		return "", errors.New("archive")
+	}
+	res, err := s.request(ctx, "GET", filesURL+"/"+url.PathEscape(id)+"?fields=id,size,sha256Checksum,trashed&supportsAllDrives=true", c.Access, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	state := ""
+	if res.StatusCode == http.StatusNotFound {
+		res.Body.Close()
+		state = "unavailable"
+	} else {
+		var info struct {
+			ID      string
+			Trashed bool
+			Size    int64  `json:"size,string"`
+			Hash    string `json:"sha256Checksum"`
+		}
+		if err = decode(res, &info); err != nil {
+			return "", err
+		}
+		switch {
+		case info.ID != id:
+			return "", errors.New("integrity")
+		case info.Trashed:
+			state = "trashed"
+		case info.Hash == "":
+			state = "unknown"
+		case info.Size != size || info.Hash != digest:
+			state = "changed"
+		default:
+			state = "matched"
+		}
+	}
+	_, err = s.store.Writer.ExecContext(ctx, "UPDATE drive_copies SET check_state=?,checked_at=? WHERE account=? AND file_id=?", state, time.Now().UTC().Format(time.RFC3339), c.Account, id)
+	return state, err
 }
