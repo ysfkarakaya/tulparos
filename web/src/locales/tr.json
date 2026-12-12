@@ -383,7 +383,17 @@
     "routerLogsBtn": "Trafik Log",
     "routerHits": "{{count}} istek",
     "routerStartedOk": "TulparOS Canlı Web Sunucusu başlatıldı ({{addr}}) — {{synced}} tünel otomatik senkronlandı!",
-    "routerStoppedOk": "TulparOS Canlı Web Sunucusu durduruldu."
+    "routerStoppedOk": "TulparOS Canlı Web Sunucusu durduruldu.",
+    "tabZones": "Cloudflare Alan Adları",
+    "tabSettings": "Ayarlar & Otomasyon",
+    "stateLive": "Canlı Bağlı",
+    "stateSim": "Simülasyon",
+    "stateStopped": "Durduruldu",
+    "stateMissing": "Binary Eksik",
+    "searchZones": "Alan adı ara...",
+    "manualTunnelBtn": "Manuel / Tailscale",
+    "automationCard": "Cloudflare Otomasyon Kuralları",
+    "enginesCard": "Yerel Yayın Motorları"
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",

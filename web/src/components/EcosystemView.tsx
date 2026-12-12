@@ -5,15 +5,11 @@ import {
   Bell,
   Boxes,
   CheckCircle2,
-  Cloud,
   Copy,
-  GitBranch,
   Layers,
-  Loader2,
   Pencil,
   Play,
   Plus,
-  Power,
   RefreshCw,
   Rocket,
   Server,
@@ -26,37 +22,10 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, User } from '../types';
-import { CloudflarePanel } from './CloudflarePanel';
+import { TunnelsWorkspace } from './TunnelsWorkspace';
 import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export type EcosystemPage = 'tunnels' | 'wordpress' | 'security' | 'nodes';
-
-interface TunnelItem {
-  id: string;
-  provider: 'cloudflare' | 'tailscale';
-  name: string;
-  public_hostname: string;
-  local_target: string;
-  status: 'running' | 'stopped';
-  has_token: boolean;
-  cf_tunnel_id?: string;
-  connector_status?: string;
-  created_at: string;
-}
-
-interface GitDeployItem {
-  id: string;
-  domain_id: string;
-  domain_name: string;
-  repo_url: string;
-  branch: string;
-  build_cmd: string;
-  webhook_url: string;
-  last_commit: string;
-  last_status: string;
-  last_log: string;
-  last_deployed_at?: string;
-}
 
 interface WordPressSite {
   id: string;
@@ -152,29 +121,6 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const isAdmin = currentUser.role === 'admin';
 
   const [domains, setDomains] = useState<DomainItem[]>([]);
-
-  // 1. Tunnels & Git
-  const [tunTab, setTunTab] = useState<'tunnels' | 'git'>(() => (routeTab === 'git' ? 'git' : 'tunnels'));
-  const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
-  const [cfConnected, setCfConnected] = useState(false);
-  const [tunManualMode, setTunManualMode] = useState(false);
-  const [tunBusy, setTunBusy] = useState(false);
-  const [tunModal, setTunModal] = useState(false);
-  const [tunProvider, setTunProvider] = useState<'cloudflare' | 'tailscale'>('cloudflare');
-  const [tunName, setTunName] = useState('');
-  const [tunHost, setTunHost] = useState('');
-  const [tunTarget, setTunTarget] = useState('http://127.0.0.1:80');
-  const [tunToken, setTunToken] = useState('');
-  const [editTun, setEditTun] = useState<(TunnelItem & { token: string }) | null>(null);
-
-  const [gitDeploys, setGitDeploys] = useState<GitDeployItem[]>([]);
-  const [gitModal, setGitModal] = useState(false);
-  const [gitDomain, setGitDomain] = useState('');
-  const [gitRepo, setGitRepo] = useState('');
-  const [gitBranch, setGitBranch] = useState('main');
-  const [gitBuild, setGitBuild] = useState('');
-  const [editGit, setEditGit] = useState<GitDeployItem | null>(null);
-  const [gitSecretBanner, setGitSecretBanner] = useState<string | null>(null);
   const [logModal, setLogModal] = useState<{ title: string; text: string } | null>(null);
 
   // 2. WordPress & Migration
@@ -216,7 +162,6 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [limitEditing, setLimitEditing] = useState<ResourceLimitRec | null>(null);
 
   useEffect(() => {
-    if (page === 'tunnels') setTunTab(routeTab === 'git' ? 'git' : 'tunnels');
     if (page === 'wordpress') setWpTab(routeTab === 'migration' ? 'migration' : 'wp');
     if (page === 'nodes') setNodeTab(routeTab === 'limits' ? 'limits' : 'nodes');
   }, [page, routeTab]);
@@ -227,7 +172,6 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
       const list = ((await r.json()) as { domains: DomainItem[] }).domains || [];
       setDomains(list);
       if (list.length > 0) {
-        setGitDomain((p) => p || list[0].id);
         setWpDomain((p) => p || list[0].id);
       }
     }
@@ -235,14 +179,7 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
 
   const loadData = useCallback(async () => {
     try {
-      if (page === 'tunnels') {
-        const [tRes, gRes] = await Promise.all([
-          api<{ tunnels: TunnelItem[] }>('/api/v1/tunnels'),
-          api<{ deploys: GitDeployItem[] }>('/api/v1/git-deploys'),
-        ]);
-        setTunnels(tRes.tunnels || []);
-        setGitDeploys(gRes.deploys || []);
-      } else if (page === 'wordpress') {
+      if (page === 'wordpress') {
         const [wRes, mRes] = await Promise.all([
           api<{ sites: WordPressSite[] }>('/api/v1/wordpress'),
           api<{ migrations: MigrationJob[] }>('/api/v1/migrations'),
@@ -274,573 +211,19 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   };
 
   // =========================================================================
-  // 1. TUNNELS & GIT AUTO-DEPLOY
+  // 1. TUNNELS & GIT AUTO-DEPLOY (Unified Clean Workspace)
   // =========================================================================
   if (page === 'tunnels') {
-    const useAutoCF = tunProvider === 'cloudflare' && cfConnected && !tunManualMode;
-
-    const createTunnel = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (tunBusy) return;
-      setTunBusy(true);
-      try {
-        if (useAutoCF) {
-          const domMatch = domains.find((d) => d.name.toLowerCase() === tunHost.trim().toLowerCase());
-          await api('/api/v1/cloudflare/tunnels/one-click', {
-            method: 'POST',
-            body: JSON.stringify({
-              domain_id: domMatch ? domMatch.id : '',
-              hostname: tunHost.trim(),
-              local_target: tunTarget.trim(),
-            }),
-          });
-          onToast(t('cf.tunnel1ClickOk'));
-        } else {
-          await api('/api/v1/tunnels', {
-            method: 'POST',
-            body: JSON.stringify({
-              provider: tunProvider,
-              name: tunName,
-              public_hostname: tunHost,
-              local_target: tunTarget,
-              token: tunToken,
-            }),
-          });
-          onToast(t('eco.tunnelCreated'));
-        }
-        setTunModal(false);
-        setTunName('');
-        setTunHost('');
-        setTunToken('');
-        void loadData();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Error');
-      } finally {
-        setTunBusy(false);
-      }
-    };
-
-    const createGit = async (e: React.FormEvent) => {
-      e.preventDefault();
-      try {
-        const res = await api<{ webhook_secret: string }>('/api/v1/git-deploys', {
-          method: 'POST',
-          body: JSON.stringify({
-            domain_id: gitDomain,
-            repo_url: gitRepo,
-            branch: gitBranch,
-            build_cmd: gitBuild,
-          }),
-        });
-        setGitModal(false);
-        setGitRepo('');
-        setGitBuild('');
-        setGitSecretBanner(res.webhook_secret);
-        onToast(t('eco.gitCreated'));
-        void loadData();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Error');
-      }
-    };
-
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <CloudflarePanel
-          currentUser={currentUser}
-          domains={domains}
-          onToast={onToast}
-          onTunnelCreated={() => void loadData()}
-          onStatusChange={setCfConnected}
-        />
-
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <div>
-              <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Cloud size={16} color="var(--accent-primary)" />
-                <span>{t('eco.tunnelsTitle')}</span>
-                <InfoTip text={tunTab === 'tunnels' ? t('tips.tunnel') : t('tips.gitDeploy')} />
-              </h2>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('eco.tunnelsSub')}</div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <div className="tabs">
-                <button
-                  type="button"
-                  className={`tab-btn ${tunTab === 'tunnels' ? 'active' : ''}`}
-                  onClick={() => { setTunTab('tunnels'); onTabChange?.(undefined); }}
-                >
-                  {t('eco.tabTunnels')} ({tunnels.length})
-                </button>
-                <button
-                  type="button"
-                  className={`tab-btn ${tunTab === 'git' ? 'active' : ''}`}
-                  onClick={() => { setTunTab('git'); onTabChange?.('git'); }}
-                >
-                  {t('eco.tabGit')} ({gitDeploys.length})
-                </button>
-              </div>
-              {tunTab === 'tunnels' ? (
-                <button type="button" className="btn btn-primary" onClick={() => setTunModal(true)}>
-                  <Plus size={13} /> {t('eco.newTunnel')}
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary" disabled={domains.length === 0} onClick={() => setGitModal(true)}>
-                  <GitBranch size={13} /> {t('eco.newGit')}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {gitSecretBanner && tunTab === 'git' && (
-            <div className="secret-banner mono">
-              <span>Webhook HMAC Secret (shown once): <strong>{gitSecretBanner}</strong></span>
-              <button type="button" className="btn" onClick={() => copy(gitSecretBanner)}>
-                <Copy size={12} /> {t('topbar.copy')}
-              </button>
-            </div>
-          )}
-
-          {tunTab === 'tunnels' ? (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Provider</th>
-                    <th>Name</th>
-                    <th>Public HTTPS Hostname</th>
-                    <th>Local Target</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tunnels.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
-                          <span className="badge badge-accent mono">{item.provider}</span>
-                          {item.cf_tunnel_id && (
-                            <span className="badge badge-ok" style={{ fontSize: 10 }}>API</span>
-                          )}
-                        </div>
-                      </td>
-                      <td><strong>{item.name}</strong></td>
-                      <td className="mono">
-                        <a
-                          href={`https://${item.public_hostname}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: 'var(--accent)', textDecoration: 'none' }}
-                        >
-                          https://{item.public_hostname}
-                        </a>
-                      </td>
-                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{item.local_target}</td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
-                          <span className={`badge ${item.status === 'running' ? 'badge-ok' : ''}`}>
-                            <span className={`dot ${item.status === 'running' ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
-                            {item.status}
-                          </span>
-                          {item.connector_status && item.connector_status !== 'idle' && (
-                            <span className="badge mono" style={{ fontSize: 10 }}>{item.connector_status}</span>
-                          )}
-                        </div>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn"
-                            title={t('cf.tunnelLogsBtn')}
-                            onClick={async () => {
-                              const res = await api<{ logs: string[] }>(`/api/v1/tunnels/${item.id}/logs`);
-                              setLogModal({
-                                title: `cloudflared Log — ${item.public_hostname}`,
-                                text: (res.logs || []).join('\n'),
-                              });
-                            }}
-                          >
-                            {t('cf.tunnelLogsBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            title={t('common.edit')}
-                            onClick={() => setEditTun({ ...item, token: '' })}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={async () => {
-                              await api(`/api/v1/tunnels/${item.id}/toggle`, { method: 'POST' });
-                              void loadData();
-                            }}
-                          >
-                            <Power size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-icon btn-danger-ghost"
-                            onClick={async () => {
-                              await api(`/api/v1/tunnels/${item.id}`, { method: 'DELETE' });
-                              onToast(t('common.deletedOk'));
-                              void loadData();
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {tunnels.length === 0 && (
-                    <tr>
-                      <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
-                        Cloudflare Tunnel veya Tailscale ekleyerek port açmadan HTTPS yayın başlat.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Domain</th>
-                    <th>Repository & Branch</th>
-                    <th>Webhook Endpoint</th>
-                    <th>Last Deploy</th>
-                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {gitDeploys.map((g) => (
-                    <tr key={g.id}>
-                      <td className="mono"><strong>{g.domain_name}</strong></td>
-                      <td>
-                        <div className="mono" style={{ fontSize: 12 }}>{g.repo_url}</div>
-                        <span className="badge badge-accent mono">{g.branch}</span>
-                      </td>
-                      <td>
-                        <button type="button" className="copy-chip mono" onClick={() => copy(window.location.origin + g.webhook_url)}>
-                          <span>{g.webhook_url.slice(0, 30)}…</span>
-                          <Copy size={11} />
-                        </button>
-                      </td>
-                      <td className="mono" style={{ fontSize: 11.5 }}>
-                        <span className={`badge ${g.last_status === 'success' ? 'badge-ok' : ''}`}>
-                          {g.last_commit ? `#${g.last_commit}` : g.last_status}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={async () => {
-                              await api(`/api/v1/git-deploys/${g.id}/trigger`, { method: 'POST' });
-                              onToast(t('eco.gitDeployed'));
-                              void loadData();
-                            }}
-                          >
-                            <Rocket size={12} /> {t('eco.deployNow')}
-                          </button>
-                          {g.last_log && (
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => setLogModal({ title: `${g.domain_name} (#${g.last_commit})`, text: g.last_log })}
-                            >
-                              Log
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn"
-                            title={t('common.edit')}
-                            onClick={() => setEditGit({ ...g })}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-icon btn-danger-ghost"
-                            onClick={async () => {
-                              await api(`/api/v1/git-deploys/${g.id}`, { method: 'DELETE' });
-                              onToast(t('common.deletedOk'));
-                              void loadData();
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {gitDeploys.length === 0 && (
-                    <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
-                        {domains.length === 0 ? t('modules.needDomain') : 'Henüz Git deposu bağlanmadı.'}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        {/* New Tunnel Modal */}
-        <Modal
-          open={tunModal}
-          onClose={() => setTunModal(false)}
-          title={t('eco.newTunnel')}
-          subtitle={t('tips.tunnel')}
-          icon={<Cloud size={16} />}
-          footer={
-            <>
-              <button type="button" className="btn" disabled={tunBusy} onClick={() => setTunModal(false)}>{t('common.cancel')}</button>
-              <button type="submit" form="tunnel-form" className="btn btn-primary" disabled={tunBusy}>
-                {tunBusy && <Loader2 size={13} className="t-spin" />}
-                {tunBusy ? (useAutoCF ? t('common.cfWorking') : t('common.creating')) : t('eco.newTunnel')}
-              </button>
-            </>
-          }
-        >
-          <form id="tunnel-form" className="form-stack" onSubmit={createTunnel}>
-            <div className="form-grid-2">
-              <div className="field">
-                <FieldLabel label="Provider" tip={t('tips.tunnel')} />
-                <Select
-                  value={tunProvider}
-                  onChange={(v) => setTunProvider(v as 'cloudflare' | 'tailscale')}
-                  options={[
-                    {
-                      value: 'cloudflare',
-                      label: 'Cloudflare Tunnel',
-                      description: cfConnected ? t('cf.autoApiBadge') : 'Zero-port cloudflared HTTPS',
-                    },
-                    { value: 'tailscale', label: 'Tailscale Funnel', description: 'Private mesh + public funnel' },
-                  ]}
-                />
-              </div>
-              {!useAutoCF && (
-                <label className="field">
-                  <FieldLabel label="Tunnel Name" />
-                  <input className="input" placeholder="office-web" value={tunName} onChange={(e) => setTunName(e.target.value)} required />
-                </label>
-              )}
-              {useAutoCF && domains.length > 0 && (
-                <div className="field">
-                  <FieldLabel label="TulparOS Domain (optional)" />
-                  <Select
-                    mono
-                    value={domains.find((d) => d.name.toLowerCase() === tunHost.toLowerCase())?.id || ''}
-                    onChange={(val) => {
-                      const found = domains.find((d) => d.id === val);
-                      if (found) setTunHost(found.name);
-                    }}
-                    options={[
-                      { value: '', label: 'Custom Hostname' },
-                      ...domains.map((d) => ({ value: d.id, label: d.name, badge: d.runtime_type })),
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
-
-            {tunProvider === 'cloudflare' && cfConnected && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 8,
-                  padding: '9px 11px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(34,197,94,0.35)',
-                  background: 'rgba(34,197,94,0.08)',
-                  fontSize: 12,
-                  color: 'var(--text-primary)',
-                  lineHeight: 1.5,
-                }}
-              >
-                <CheckCircle2 size={14} color="#22c55e" style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{t('cf.autoModeNote')}</span>
-              </div>
-            )}
-
-            <div className="form-grid-2">
-              <label className="field">
-                <FieldLabel label="Public Hostname" />
-                <input className="input mono" placeholder="app.example.com" value={tunHost} onChange={(e) => setTunHost(e.target.value)} required />
-              </label>
-              <label className="field">
-                <FieldLabel label="Local Target" />
-                <input className="input mono" value={tunTarget} onChange={(e) => setTunTarget(e.target.value)} required />
-              </label>
-            </div>
-
-            {tunProvider === 'cloudflare' && cfConnected && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <FieldLabel label={t('cf.manualTokenToggle')} />
-                <ToggleSwitch checked={tunManualMode} onChange={setTunManualMode} />
-              </div>
-            )}
-
-            {!useAutoCF && (
-              <label className="field">
-                <FieldLabel label="Tunnel Token / Auth Key (AES-256-GCM)" />
-                <PasswordInput placeholder="eyJhIjoi..." value={tunToken} onChange={(e) => setTunToken(e.target.value)} />
-              </label>
-            )}
-          </form>
-        </Modal>
-
-        {/* New Git Deploy Modal */}
-        <Modal
-          open={gitModal}
-          onClose={() => setGitModal(false)}
-          title={t('eco.newGit')}
-          subtitle={t('tips.gitDeploy')}
-          icon={<GitBranch size={16} />}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setGitModal(false)}>{t('common.cancel')}</button>
-              <button type="submit" form="git-form" className="btn btn-primary">{t('eco.newGit')}</button>
-            </>
-          }
-        >
-          <form id="git-form" className="form-stack" onSubmit={createGit}>
-            <div className="field">
-              <FieldLabel label="Target Domain" />
-              <Select
-                mono
-                value={gitDomain}
-                onChange={setGitDomain}
-                options={domains.map((d) => ({ value: d.id, label: d.name, badge: d.runtime_type }))}
-              />
-            </div>
-            <label className="field">
-              <FieldLabel label="Git Repository URL" />
-              <input className="input mono" placeholder="https://github.com/org/site.git" value={gitRepo} onChange={(e) => setGitRepo(e.target.value)} required />
-            </label>
-            <div className="form-grid-2">
-              <label className="field">
-                <FieldLabel label="Branch" />
-                <input className="input mono" value={gitBranch} onChange={(e) => setGitBranch(e.target.value)} />
-              </label>
-              <label className="field">
-                <FieldLabel label="Build Command (optional)" />
-                <input className="input mono" placeholder="npm run build" value={gitBuild} onChange={(e) => setGitBuild(e.target.value)} />
-              </label>
-            </div>
-          </form>
-        </Modal>
-
-        <Modal
-          open={Boolean(editTun)}
-          onClose={() => setEditTun(null)}
-          title={editTun ? `${t('common.edit')}: ${editTun.name}` : ''}
-          icon={<Cloud size={16} />}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setEditTun(null)}>{t('common.cancel')}</button>
-              <button type="submit" form="edit-tun-form" className="btn btn-primary">{t('common.save')}</button>
-            </>
-          }
-        >
-          {editTun && (
-            <form
-              id="edit-tun-form"
-              className="form-stack"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await api(`/api/v1/tunnels/${editTun.id}`, { method: 'PATCH', body: JSON.stringify(editTun) });
-                setEditTun(null);
-                onToast(t('common.updatedOk'));
-                void loadData();
-              }}
-            >
-              <label className="field">
-                <FieldLabel label="Tunnel Name" />
-                <input className="input" value={editTun.name} onChange={(e) => setEditTun({ ...editTun, name: e.target.value })} required />
-              </label>
-              <div className="form-grid-2">
-                <label className="field">
-                  <FieldLabel label="Public Hostname" />
-                  <input className="input mono" value={editTun.public_hostname} onChange={(e) => setEditTun({ ...editTun, public_hostname: e.target.value })} required />
-                </label>
-                <label className="field">
-                  <FieldLabel label="Local Target" />
-                  <input className="input mono" value={editTun.local_target} onChange={(e) => setEditTun({ ...editTun, local_target: e.target.value })} required />
-                </label>
-              </div>
-              <label className="field">
-                <FieldLabel label="New Token (optional)" />
-                <PasswordInput placeholder="Boş bırakırsanız değişmez" value={editTun.token} onChange={(e) => setEditTun({ ...editTun, token: e.target.value })} />
-              </label>
-            </form>
-          )}
-        </Modal>
-
-        <Modal
-          open={Boolean(editGit)}
-          onClose={() => setEditGit(null)}
-          title={editGit ? `${t('common.edit')} Git: ${editGit.domain_name}` : ''}
-          icon={<GitBranch size={16} />}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setEditGit(null)}>{t('common.cancel')}</button>
-              <button type="submit" form="edit-git-form" className="btn btn-primary">{t('common.save')}</button>
-            </>
-          }
-        >
-          {editGit && (
-            <form
-              id="edit-git-form"
-              className="form-stack"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await api(`/api/v1/git-deploys/${editGit.id}`, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ repo_url: editGit.repo_url, branch: editGit.branch, build_cmd: editGit.build_cmd }),
-                });
-                setEditGit(null);
-                onToast(t('common.updatedOk'));
-                void loadData();
-              }}
-            >
-              <label className="field">
-                <FieldLabel label="Repository URL" />
-                <input className="input mono" value={editGit.repo_url} onChange={(e) => setEditGit({ ...editGit, repo_url: e.target.value })} required />
-              </label>
-              <div className="form-grid-2">
-                <label className="field">
-                  <FieldLabel label="Branch" />
-                  <input className="input mono" value={editGit.branch} onChange={(e) => setEditGit({ ...editGit, branch: e.target.value })} required />
-                </label>
-                <label className="field">
-                  <FieldLabel label="Build Command" />
-                  <input className="input mono" value={editGit.build_cmd} onChange={(e) => setEditGit({ ...editGit, build_cmd: e.target.value })} />
-                </label>
-              </div>
-            </form>
-          )}
-        </Modal>
-
-        <Modal open={Boolean(logModal)} onClose={() => setLogModal(null)} title={logModal?.title || ''} size="lg">
-          <pre className="log-box mono" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{logModal?.text}</pre>
-        </Modal>
-      </div>
+      <TunnelsWorkspace
+        currentUser={currentUser}
+        domains={domains}
+        routeTab={routeTab}
+        onTabChange={onTabChange}
+        onToast={onToast}
+      />
     );
   }
-
   // =========================================================================
   // 2. WORDPRESS TOOLKIT & CPANEL/PLESK MIGRATION
   // =========================================================================

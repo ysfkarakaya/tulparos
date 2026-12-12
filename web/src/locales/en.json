@@ -383,7 +383,17 @@
     "routerLogsBtn": "Traffic Logs",
     "routerHits": "{{count}} hits",
     "routerStartedOk": "TulparOS Live Web Server started ({{addr}}) — {{synced}} tunnel(s) synced automatically!",
-    "routerStoppedOk": "TulparOS Live Web Server stopped."
+    "routerStoppedOk": "TulparOS Live Web Server stopped.",
+    "tabZones": "Cloudflare Zones",
+    "tabSettings": "Settings & Automation",
+    "stateLive": "Live Connected",
+    "stateSim": "Simulated",
+    "stateStopped": "Stopped",
+    "stateMissing": "Binary Missing",
+    "searchZones": "Filter zones...",
+    "manualTunnelBtn": "Manual / Tailscale",
+    "automationCard": "Cloudflare Automation Rules",
+    "enginesCard": "Local Publishing Engines"
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",
