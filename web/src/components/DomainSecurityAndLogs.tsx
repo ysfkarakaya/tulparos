@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { DomainItem, DomainLogItem, DomainProtectionItem } from '../types';
+import { DomainUptimeAndAnalytics } from './EnterpriseModalsAndCards';
 import { FieldLabel, Modal, PasswordInput } from './UI';
 
 interface Props {
@@ -141,6 +142,9 @@ export function DomainSecurityAndLogs({ domain, onPatchDomain, onToast }: Props)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Row 0: Live Uptime & SSL Monitor + Site Traffic & IP Analytics */}
+      <DomainUptimeAndAnalytics domain={domain} onPatchDomain={onPatchDomain} onToast={onToast} />
+
       {/* Row 1: Directory Privacy (HTTP Basic Auth) + Domain IP Blocker & Custom Maintenance */}
       <div className="form-grid-2" style={{ alignItems: 'start' }}>
         {/* Directory Privacy */}

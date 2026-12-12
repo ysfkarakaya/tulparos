@@ -185,7 +185,11 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 	}
 	indexPath := filepath.Join(docRoot, "index.html")
 	if _, err := os.Stat(indexPath); os.IsNotExist(err) {
-		welcome := RenderDefaultWelcomePage(name, req.RuntimeType, req.RuntimeVersion, req.SSLEnabled)
+		brandName := ""
+		if owner != nil && strings.TrimSpace(owner.Branding.BrandName) != "" {
+			brandName = owner.Branding.BrandName
+		}
+		welcome := RenderDefaultWelcomePage(name, req.RuntimeType, req.RuntimeVersion, req.SSLEnabled, brandName)
 		_ = os.WriteFile(indexPath, []byte(welcome), 0o640)
 	}
 

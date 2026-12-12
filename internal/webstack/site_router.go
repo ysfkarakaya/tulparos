@@ -43,6 +43,9 @@ type RedirectLookupFunc func(ctx context.Context, domainID string) ([]core.Domai
 // ProtectionLookupFunc fetches active HTTP Basic Auth rules for a matched domain.
 type ProtectionLookupFunc func(ctx context.Context, domainID string) ([]core.DomainProtection, error)
 
+// BrandLookupFunc resolves optional White-Label branding (BrandName, AccentColor) for a domain owner.
+type BrandLookupFunc func(ctx context.Context, userID string) (brandName, accentColor string)
+
 // DomainLogEntry is a structured per-domain HTTP access/error log entry served to Domain Hub Live Logs.
 type DomainLogEntry struct {
 	Timestamp  string  `json:"timestamp"`
@@ -56,6 +59,24 @@ type DomainLogEntry struct {
 	Message    string  `json:"message,omitempty"`
 }
 
+// DomainAnalyticsSummary aggregates live traffic, status breakdown, top error URLs, and top IPs.
+type DomainAnalyticsSummary struct {
+	TotalRequests int                `json:"total_requests"`
+	Status2xx     int                `json:"status_2xx"`
+	Status3xx     int                `json:"status_3xx"`
+	Status4xx     int                `json:"status_4xx"`
+	Status5xx     int                `json:"status_5xx"`
+	AvgLatencyMs  float64            `json:"avg_latency_ms"`
+	TopErrorPaths []AnalyticsCounter `json:"top_error_paths"`
+	TopClientIPs  []AnalyticsCounter `json:"top_client_ips"`
+}
+
+// AnalyticsCounter is a key+count pair for top IPs or top error paths.
+type AnalyticsCounter struct {
+	Key   string `json:"key"`
+	Count int    `json:"count"`
+}
+
 // SiteRouter is TulparOS's lightweight, zero-trace, toggleable multi-domain HTTP server.
 // It binds strictly to 127.0.0.1:<port> (default 8088) so Cloudflare Tunnel or local preview
 // can serve TulparOS domains live without conflicting with port 80 or installing OS services.
@@ -64,6 +85,7 @@ type SiteRouter struct {
 	lookup           DomainLookupFunc
 	redirectLookup   RedirectLookupFunc
 	protectionLookup ProtectionLookupFunc
+	brandLookup      BrandLookupFunc
 	runtimesDir      string
 	srv              *http.Server
 	ln               net.Listener
@@ -98,6 +120,72 @@ func (r *SiteRouter) SetProtectionLookup(fn ProtectionLookupFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.protectionLookup = fn
+}
+
+// SetBrandLookup attaches a White-Label branding provider for Maintenance & Unmapped pages.
+func (r *SiteRouter) SetBrandLookup(fn BrandLookupFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.brandLookup = fn
+}
+
+// DomainAnalytics computes live status breakdown, average latency, top error URLs, and top IPs for domainName.
+func (r *SiteRouter) DomainAnalytics(domainName string) DomainAnalyticsSummary {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	dn := strings.ToLower(strings.TrimSpace(domainName))
+	var sum DomainAnalyticsSummary
+	errPaths := map[string]int{}
+	ipHits := map[string]int{}
+	var totalMs float64
+
+	for _, e := range r.entries {
+		eNoWWW := strings.TrimPrefix(strings.ToLower(e.Host), "www.")
+		if dn != "" && eNoWWW != dn {
+			continue
+		}
+		sum.TotalRequests++
+		totalMs += e.DurationMs
+		switch {
+		case e.Status >= 500:
+			sum.Status5xx++
+			errPaths[fmt.Sprintf("%d %s", e.Status, e.Path)]++
+		case e.Status >= 400:
+			sum.Status4xx++
+			errPaths[fmt.Sprintf("%d %s", e.Status, e.Path)]++
+		case e.Status >= 300:
+			sum.Status3xx++
+		default:
+			sum.Status2xx++
+		}
+		if e.ClientIP != "" {
+			ipHits[e.ClientIP]++
+		}
+	}
+	if sum.TotalRequests > 0 {
+		sum.AvgLatencyMs = totalMs / float64(sum.TotalRequests)
+	}
+	sum.TopErrorPaths = topCounters(errPaths, 8)
+	sum.TopClientIPs = topCounters(ipHits, 8)
+	return sum
+}
+
+func topCounters(m map[string]int, limit int) []AnalyticsCounter {
+	out := make([]AnalyticsCounter, 0, len(m))
+	for k, v := range m {
+		out = append(out, AnalyticsCounter{Key: k, Count: v})
+	}
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].Count > out[i].Count {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // DomainLogs returns structured access/error logs filtered for domainName (newest first).
@@ -376,6 +464,18 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if matched.MaintenanceMode {
+		brandName, brandAccent := "TulparOS", "#0ea5e9"
+		r.mu.Lock()
+		bLookup := r.brandLookup
+		r.mu.Unlock()
+		if bLookup != nil {
+			if bn, ba := bLookup(req.Context(), matched.UserID); bn != "" {
+				brandName = bn
+				if ba != "" {
+					brandAccent = ba
+				}
+			}
+		}
 		mTitle := strings.TrimSpace(matched.MaintenanceTitle)
 		if mTitle == "" {
 			mTitle = matched.Name + " — Bakım Modu"
@@ -386,8 +486,8 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		rec.Header().Set("Content-Type", "text/html; charset=utf-8")
 		rec.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprintf(rec, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>body{font-family:system-ui,sans-serif;background:#0b0d11;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:460px;padding:30px;border:1px solid #242b38;border-radius:12px;background:#12161f;text-align:center}h1{margin:0 0 10px;font-size:20px}p{color:#94a3b8;font-size:14px;line-height:1.6;margin:0}</style></head><body><main><h1>%s</h1><p>%s</p></main></body></html>`,
-			html.EscapeString(mTitle), html.EscapeString(mTitle), html.EscapeString(mMsg))
+		_, _ = fmt.Fprintf(rec, `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>body{font-family:system-ui,sans-serif;background:#070a10;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px}main{max-width:480px;width:100%%;padding:32px;border:1px solid #242b38;border-top:3px solid %s;border-radius:14px;background:#10141c;text-align:center}h1{margin:0 0 10px;font-size:21px}p{color:#94a3b8;font-size:14px;line-height:1.65;margin:0}footer{margin-top:18px;font-size:11.5px;color:#64748b}</style></head><body><main><h1>%s</h1><p>%s</p><footer>Powered by %s</footer></main></body></html>`,
+			html.EscapeString(mTitle), html.EscapeString(brandAccent), html.EscapeString(mTitle), html.EscapeString(mMsg), html.EscapeString(brandName))
 		return
 	}
 
@@ -551,11 +651,18 @@ func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBi
 }
 
 func (r *SiteRouter) serveUnmappedHostPage(w http.ResponseWriter, host string) {
+	brandName := ""
+	r.mu.Lock()
+	bLookup := r.brandLookup
+	r.mu.Unlock()
+	if bLookup != nil {
+		brandName, _ = bLookup(context.Background(), "")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(core.RenderUnmappedHostPage(host)))
+	_, _ = w.Write([]byte(core.RenderUnmappedHostPage(host, brandName)))
 }
 
 func routerClientIP(req *http.Request) string {

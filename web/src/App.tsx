@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   Archive,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -126,6 +127,9 @@ export function App() {
   const [uiSlots, setUISlots] = useState<ActiveSlotItem[]>([]);
   const [routerInfo, setRouterInfo] = useState<{ running: boolean; port: number } | null>(null);
   const [ephemeralInfo, setEphemeralInfo] = useState<{ active: boolean; public_url?: string; access_url?: string } | null>(null);
+  const [notifications, setNotifications] = useState<Array<{ id: string; level: string; title: string; body: string; link?: string; is_read: boolean; created_at: string }>>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const [chartTab, setChartTab] = useState<'compute' | 'network' | 'disk'>('compute');
   const [svcFilter, setSvcFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -210,13 +214,14 @@ export function App() {
         fetch('/api/v1/packages'),
         fetch('/api/v1/plugins/ui-slots'),
         fetch('/api/v1/domains'),
+        fetch('/api/v1/notifications'),
       ];
       const isAdm = currentUser.role === 'admin';
       if (isAdm) {
         reqs.push(fetch('/api/v1/webstack/router/status'), fetch('/api/v1/security/shield'));
       }
       const resArr = await Promise.all(reqs);
-      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes, slotRes, dRes] = resArr;
+      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes, slotRes, dRes, nRes] = resArr;
       if (hRes.ok) setHealth((await hRes.json()) as HealthInfo);
       if (tsRes.ok) {
         const tsData = (await tsRes.json()) as { samples: TelemetrySample[]; latest: SystemMetrics };
@@ -230,8 +235,13 @@ export function App() {
       if (pRes.ok) setPackages(((await pRes.json()) as { packages: HostingPackage[] }).packages || []);
       if (slotRes.ok) setUISlots(((await slotRes.json()) as { slots: ActiveSlotItem[] }).slots || []);
       if (dRes.ok) setDomains(((await dRes.json()) as { domains: DomainItem[] }).domains || []);
-      if (isAdm && resArr[9]?.ok) {
-        const rData = (await resArr[9].json()) as {
+      if (nRes.ok) {
+        const nData = (await nRes.json()) as { notifications?: typeof notifications; unread?: number };
+        setNotifications(nData.notifications || []);
+        setUnreadCount(Number(nData.unread || 0));
+      }
+      if (isAdm && resArr[10]?.ok) {
+        const rData = (await resArr[10].json()) as {
           router?: { running: boolean; listen_port?: number; port?: number };
           running?: boolean;
           listen_port?: number;
@@ -240,8 +250,8 @@ export function App() {
         const rt = rData.router || rData;
         setRouterInfo({ running: Boolean(rt.running), port: Number(rt.listen_port || rt.port || 8088) });
       }
-      if (isAdm && resArr[10]?.ok) {
-        const shData = (await resArr[10].json()) as { ephemeral?: { active: boolean; public_url?: string; access_url?: string } };
+      if (isAdm && resArr[11]?.ok) {
+        const shData = (await resArr[11].json()) as { ephemeral?: { active: boolean; public_url?: string; access_url?: string } };
         setEphemeralInfo(shData.ephemeral || { active: false });
       }
     } catch {
@@ -968,6 +978,43 @@ export function App() {
             <button
               type="button"
               className="btn btn-icon"
+              style={{ position: 'relative' }}
+              onClick={() => {
+                setProfileMenuOpen(false);
+                setQuickCreateOpen(false);
+                setNotifOpen((v) => !v);
+              }}
+              title="Bildirim Merkezi"
+              aria-label="Bildirim Merkezi"
+            >
+              <Bell size={14} />
+              {unreadCount > 0 && (
+                <span
+                  className="mono"
+                  style={{
+                    position: 'absolute',
+                    top: -4,
+                    right: -4,
+                    minWidth: 16,
+                    height: 16,
+                    padding: '0 4px',
+                    borderRadius: 999,
+                    background: 'var(--brand-spark)',
+                    color: '#090b10',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-icon"
               onClick={() => setConsoleOpen((v) => !v)}
               title={t('topbar.terminal')}
               aria-label={t('topbar.terminal')}
@@ -1023,6 +1070,66 @@ export function App() {
               </span>
               <ChevronDown size={12} className="hide-mobile" style={{ color: 'var(--text-muted)' }} />
             </button>
+
+            {notifOpen && (
+              <div className="dropdown-menu" style={{ right: 120, width: 340, maxHeight: 420, overflowY: 'auto' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px 8px', borderBottom: '1px solid var(--border-subtle)', marginBottom: 4 }}>
+                  <strong style={{ fontSize: 12.5 }}>Bildirimler ({unreadCount} okunmamış)</strong>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      className="link-btn"
+                      style={{ fontSize: 11 }}
+                      onClick={async () => {
+                        await fetch('/api/v1/notifications/read-all', { method: 'POST' });
+                        setUnreadCount(0);
+                        setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+                      }}
+                    >
+                      Tümünü oku
+                    </button>
+                  )}
+                </div>
+                {notifications.length === 0 ? (
+                  <div style={{ padding: 18, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                    Henüz bildirim yok — tüm sistem sakin.
+                  </div>
+                ) : (
+                  notifications.slice(0, 15).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      className="nav-item"
+                      style={{
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: 2,
+                        padding: '8px 10px',
+                        opacity: n.is_read ? 0.65 : 1,
+                        borderLeft: !n.is_read ? '2px solid var(--accent-primary)' : '2px solid transparent',
+                      }}
+                      onClick={async () => {
+                        if (!n.is_read) {
+                          await fetch(`/api/v1/notifications/${n.id}/read`, { method: 'POST' });
+                          setUnreadCount((c) => Math.max(0, c - 1));
+                          setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+                        }
+                        setNotifOpen(false);
+                        if (n.link && n.link.startsWith('/domains/')) {
+                          const parts = n.link.replace('/domains/', '').split('/');
+                          goPage('domains', parts[0], parts[1]);
+                        } else if (n.link === '/tulparos') {
+                          goPage('tulparos');
+                        }
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, fontSize: 12 }}>{n.title}</div>
+                      {n.body && <div style={{ fontSize: 11, color: 'var(--text-muted)', textAlign: 'left' }}>{n.body}</div>}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
 
             {quickCreateOpen && (
               <div className="dropdown-menu" style={{ right: 110 }}>

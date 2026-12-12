@@ -94,6 +94,21 @@ func NewServer(
 	}, filepath.Join(cfg.DataDir, "runtimes"))
 	s.siteRouter.SetRedirectLookup(s.coreSvc.ListDomainRedirects)
 	s.siteRouter.SetProtectionLookup(s.coreSvc.ListDomainProtections)
+	s.siteRouter.SetBrandLookup(func(ctx context.Context, userID string) (string, string) {
+		if userID != "" {
+			if u, err := s.coreSvc.GetUserByID(ctx, userID); err == nil && u != nil && u.Branding.BrandName != "" {
+				return u.Branding.BrandName, u.Branding.AccentColor
+			}
+		}
+		var raw string
+		if err := s.store.Reader.QueryRowContext(ctx, `SELECT COALESCE(branding_json,'') FROM users WHERE role='admin' ORDER BY created_at ASC LIMIT 1`).Scan(&raw); err == nil && raw != "" {
+			var b core.Branding
+			if json.Unmarshal([]byte(raw), &b) == nil && b.BrandName != "" {
+				return b.BrandName, b.AccentColor
+			}
+		}
+		return "", ""
+	})
 	s.fcgiMgr = webstack.NewFastCGIPoolManager(filepath.Join(cfg.DataDir, "runtimes"), 2)
 	s.restoreSiteRouter(bgCtx)
 	s.hostingSvc.SetSandboxMode(cfg.Sandbox)
@@ -368,6 +383,43 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/cloudflare/connector/install", s.handleCloudflareConnectorInstall)
 			r.Get("/tunnels/{id}/logs", s.handleGetTunnelLogs)
 			r.Get("/webstack/router/status", s.handleSiteRouterStatus)
+
+			// Enterprise Platform Suite: 1-Click Restore, Retention Policies, Uptime/SSL Monitor, Analytics, SQL Explorer, PM2 App Processes, Webmail/Test Mail, Notifications, App Store, .tulparpack
+			r.Post("/backups/{id}/restore", s.handleRestoreBackup)
+			r.Get("/backup-policies", s.handleListBackupPolicies)
+			r.Post("/backup-policies", s.handleCreateBackupPolicy)
+			r.Delete("/backup-policies/{id}", s.handleDeleteBackupPolicy)
+
+			r.Get("/monitors", s.handleListDomainMonitors)
+			r.Get("/domains/{id}/monitor", s.handleGetDomainMonitor)
+			r.Post("/domains/{id}/monitor/check", s.handleCheckDomainMonitor)
+			r.Get("/domains/{id}/analytics", s.handleDomainAnalytics)
+
+			r.Get("/databases/{id}/tables", s.handleDatabaseTables)
+			r.Post("/databases/{id}/query", s.handleDatabaseQuery)
+			r.Get("/databases/{id}/export", s.handleDatabaseExport)
+			r.Post("/databases/{id}/import", s.handleDatabaseImport)
+
+			r.Get("/apps/catalog", s.handleListAppCatalog)
+			r.Post("/domains/{id}/apps/install", s.handleInstallCatalogApp)
+			r.Get("/apps/processes", s.handleListAppProcesses)
+			r.Post("/apps/processes", s.handleCreateAppProcess)
+			r.Post("/apps/processes/{id}/start", s.handleStartAppProcess)
+			r.Post("/apps/processes/{id}/stop", s.handleStopAppProcess)
+			r.Get("/apps/processes/{id}/logs", s.handleAppProcessLogs)
+			r.Delete("/apps/processes/{id}", s.handleDeleteAppProcess)
+
+			r.Get("/mail/webmail", s.handleGetWebmailConfig)
+			r.Put("/mail/webmail", s.handleSaveWebmailConfig)
+			r.Post("/mail/send-test", s.handleSendTestEmail)
+
+			r.Get("/notifications", s.handleListNotifications)
+			r.Post("/notifications/read-all", s.handleReadAllNotifications)
+			r.Post("/notifications/{id}/read", s.handleReadNotification)
+			r.Delete("/notifications/{id}", s.handleDeleteNotification)
+
+			r.Post("/system/export-pack", s.handleExportTulparPack)
+			r.Post("/system/import-pack", s.handleImportTulparPack)
 			r.Post("/webstack/router/toggle", s.handleSiteRouterToggle)
 			r.Get("/webstack/router/logs", s.handleSiteRouterLogs)
 			r.Get("/system/about", s.handleSystemAbout)

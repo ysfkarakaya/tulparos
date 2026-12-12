@@ -51,7 +51,7 @@ func (s *Server) requireOwnedRow(w http.ResponseWriter, r *http.Request, table, 
 		err = s.store.Reader.QueryRowContext(r.Context(), `
 			SELECT d.user_id FROM mailboxes m JOIN domains d ON d.id = m.domain_id WHERE m.id = ?
 		`, id).Scan(&ownerID)
-	case "hosted_databases", "sftp_accounts", "backups", "cron_jobs", "tunnels", "wordpress_sites", "git_deploys", "migration_jobs", "alert_channels":
+	case "hosted_databases", "sftp_accounts", "backups", "backup_policies", "app_processes", "cron_jobs", "tunnels", "wordpress_sites", "git_deploys", "migration_jobs", "alert_channels":
 		err = s.store.Reader.QueryRowContext(r.Context(), `SELECT user_id FROM `+table+` WHERE id = ?`, id).Scan(&ownerID)
 	default:
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})

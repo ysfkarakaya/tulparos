@@ -38,6 +38,7 @@ import {
 import { api } from '../api';
 import type { DomainItem, DomainPHPSettings, DomainRedirectItem } from '../types';
 import { DomainSecurityAndLogs } from './DomainSecurityAndLogs';
+import { BackupPoliciesCard, DomainAppsAndProcesses, SQLExplorerModal } from './EnterpriseModalsAndCards';
 import { ConfirmModal, FieldLabel, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
 export type DomainHubTabId =
@@ -312,6 +313,10 @@ export function DomainHubTabs({
   const [dbUser, setDbUser] = useState('');
   const [dbPass, setDbPass] = useState('');
   const [dbRemote, setDbRemote] = useState(false);
+  const [sqlDb, setSqlDb] = useState<DBItem | null>(null);
+  const [webmailURL, setWebmailURL] = useState('');
+  const [testMailOpen, setTestMailOpen] = useState(false);
+  const [testMailTo, setTestMailTo] = useState('');
 
   const [wpModal, setWpModal] = useState(false);
   const [wpTitle, setWpTitle] = useState('');
@@ -440,6 +445,12 @@ export function DomainHubTabs({
 
   useEffect(() => {
     void loadAll();
+    void fetch('/api/v1/mail/webmail')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { webmail?: { enabled?: boolean; url?: string } } | null) => {
+        if (d?.webmail?.enabled && d.webmail.url) setWebmailURL(d.webmail.url);
+      })
+      .catch(() => {});
   }, [loadAll]);
 
   const matchedZone = useMemo(() => {
@@ -1197,6 +1208,7 @@ export function DomainHubTabs({
       {/* 4. APPS TAB (Sub-pills: WordPress Toolkit | Git Auto-Deploy)      */}
       {/* ================================================================= */}
       {tab === 'apps' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <div className="tabs">
@@ -1337,6 +1349,15 @@ export function DomainHubTabs({
             </div>
           )}
         </section>
+        <DomainAppsAndProcesses
+          domain={domain}
+          onToast={onToast}
+          onReloadDomains={async () => {
+            onReloadDomains?.();
+            await loadAll();
+          }}
+        />
+        </div>
       )}
 
       {/* ================================================================= */}
@@ -1735,9 +1756,19 @@ export function DomainHubTabs({
               <Mail size={15} color="var(--accent-primary)" />
               <span>{t('hub.tabMail')} ({mailboxes.length}) — @{domain.name}</span>
             </h3>
-            <button type="button" className="btn btn-primary" onClick={() => { setMbLocal('info'); setMbPass(''); setMbQuota(1024); setMbForward(''); setMbModal(true); }}>
-              <Plus size={12} /> {t('modules.addMailbox')}
-            </button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {webmailURL && (
+                <a href={webmailURL} target="_blank" rel="noreferrer" className="btn" style={{ textDecoration: 'none' }}>
+                  Webmail <ExternalLink size={11} />
+                </a>
+              )}
+              <button type="button" className="btn" onClick={() => setTestMailOpen(true)}>
+                <Play size={11} /> Test Mail Gönder
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => { setMbLocal('info'); setMbPass(''); setMbQuota(1024); setMbForward(''); setMbModal(true); }}>
+                <Plus size={12} /> {t('modules.addMailbox')}
+              </button>
+            </div>
           </div>
 
           <div
@@ -1896,22 +1927,27 @@ export function DomainHubTabs({
                     </td>
                     <td><span className={`badge ${d.remote_access ? 'badge-ok' : ''}`}>{d.remote_access ? 'Açık' : 'Lokal'}</span></td>
                     <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-icon btn-danger-ghost"
-                        onClick={() =>
-                          setConfirmDel({
-                            label: d.db_name,
-                            run: async () => {
-                              await api(`/api/v1/databases/${d.id}`, { method: 'DELETE' });
-                              onToast(t('common.deletedOk'));
-                              await loadAll();
-                            },
-                          })
-                        }
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <button type="button" className="btn" onClick={() => setSqlDb(d)} title="Dahili SQL Gezgini">
+                          <Terminal size={11} /> SQL Gezgini
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon btn-danger-ghost"
+                          onClick={() =>
+                            setConfirmDel({
+                              label: d.db_name,
+                              run: async () => {
+                                await api(`/api/v1/databases/${d.id}`, { method: 'DELETE' });
+                                onToast(t('common.deletedOk'));
+                                await loadAll();
+                              },
+                            })
+                          }
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -2073,22 +2109,44 @@ export function DomainHubTabs({
                         <td className="mono tabular">{b.size_mb.toFixed(1)} MB</td>
                         <td className="mono" style={{ color: 'var(--text-muted)' }}>{b.created_at}</td>
                         <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-icon btn-danger-ghost"
-                            onClick={() =>
-                              setConfirmDel({
-                                label: b.snapshot_id,
-                                run: async () => {
-                                  await api(`/api/v1/backups/${b.id}`, { method: 'DELETE' });
-                                  onToast(t('common.deletedOk'));
-                                  await loadAll();
-                                },
-                              })
-                            }
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={actionBusy !== null}
+                              onClick={() =>
+                                setConfirmDel({
+                                  label: `${b.snapshot_id} yedeğini ${domain.name} üzerine GERİ YÜKLE (öncesinde otomatik güvenlik yedeği alınır)`,
+                                  run: async () => {
+                                    const res = await api<{ restore: { restored_files: number; pending_sql: string[] } }>(`/api/v1/backups/${b.id}/restore`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({ domain_id: domain.id }),
+                                    });
+                                    onToast(`Yedek geri yüklendi (${res.restore.restored_files} dosya)!`);
+                                    await loadAll();
+                                  },
+                                })
+                              }
+                            >
+                              <RefreshCw size={11} /> Geri Yükle
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={() =>
+                                setConfirmDel({
+                                  label: b.snapshot_id,
+                                  run: async () => {
+                                    await api(`/api/v1/backups/${b.id}`, { method: 'DELETE' });
+                                    onToast(t('common.deletedOk'));
+                                    await loadAll();
+                                  },
+                                })
+                              }
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2104,8 +2162,57 @@ export function DomainHubTabs({
               </div>
             </section>
           )}
+          {bkSub === 'backups' && <BackupPoliciesCard domain={domain} onToast={onToast} />}
         </div>
       )}
+
+      {/* Built-in SQL Explorer Modal */}
+      <SQLExplorerModal db={sqlDb} onClose={() => setSqlDb(null)} onToast={onToast} />
+
+      {/* Test Email Sender Modal */}
+      <Modal
+        open={testMailOpen}
+        onClose={() => setTestMailOpen(false)}
+        title={`Test E-Postası Gönder — @${domain.name}`}
+        subtitle="SMTP Relay bağlıysa anlık gerçek teslimat yapar, bağlı değilse kuyruğa ekler."
+        icon={<Mail size={16} />}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setTestMailOpen(false)}>{t('common.cancel')}</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!testMailTo.includes('@')}
+              onClick={async () => {
+                try {
+                  const res = await api<{ status: string; detail: string }>('/api/v1/mail/send-test', {
+                    method: 'POST',
+                    body: JSON.stringify({ from: `noreply@${domain.name}`, to: testMailTo }),
+                  });
+                  onToast(res.detail || `Test maili: ${res.status}`);
+                  setTestMailOpen(false);
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'Gönderim hatası');
+                }
+              }}
+            >
+              Gönder
+            </button>
+          </>
+        }
+      >
+        <label className="field">
+          <FieldLabel label="Alıcı E-Posta Adresi" />
+          <input
+            autoFocus
+            type="email"
+            className="input mono"
+            placeholder="ornek@gmail.com"
+            value={testMailTo}
+            onChange={(e) => setTestMailTo(e.target.value)}
+          />
+        </label>
+      </Modal>
 
       {/* ==================== MODALS ==================== */}
 

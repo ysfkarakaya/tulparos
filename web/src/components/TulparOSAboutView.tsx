@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { User } from '../types';
+import { ServerMigrationPackCard } from './EnterpriseModalsAndCards';
 
 export interface UpdateCommitItem {
   sha: string;
@@ -776,6 +777,8 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
           </div>
         </section>
       )}
+
+      {isAdmin && <ServerMigrationPackCard onToast={onToast} />}
     </div>
   );
 }

@@ -7,8 +7,13 @@ import (
 )
 
 // RenderDefaultWelcomePage generates TulparOS's modern, self-contained, zero-dependency
-// default landing page for newly provisioned domains and subdomains.
-func RenderDefaultWelcomePage(domainName, runtimeType, runtimeVersion string, sslEnabled bool) string {
+// default landing page for newly provisioned domains and subdomains (with optional White-Label brand name).
+func RenderDefaultWelcomePage(domainName, runtimeType, runtimeVersion string, sslEnabled bool, brandOverride ...string) string {
+	brandName := "TulparOS"
+	if len(brandOverride) > 0 && strings.TrimSpace(brandOverride[0]) != "" {
+		brandName = strings.TrimSpace(brandOverride[0])
+	}
+	safeBrand := html.EscapeString(brandName)
 	safeDomain := html.EscapeString(strings.TrimSpace(domainName))
 	rt := strings.ToUpper(strings.TrimSpace(runtimeType))
 	if rt == "" {
@@ -303,7 +308,7 @@ func RenderDefaultWelcomePage(domainName, runtimeType, runtimeVersion string, ss
             <path d="M9.5 14.5L14.5 11.5" stroke="#f59e0b" stroke-width="1.9" stroke-linecap="round"/>
           </svg>
         </span>
-        <span>TulparOS</span>
+        <span>` + safeBrand + `</span>
         <span class="brand-tag">HOSTING CONTROL LAYER</span>
       </div>
       <span class="live-pill"><span class="dot"></span> YAYINDA · HTTP 200</span>
@@ -378,7 +383,12 @@ func RenderDefaultWelcomePage(domainName, runtimeType, runtimeVersion string, ss
 
 // RenderUnmappedHostPage renders a polished, zero-leakage landing page when DNS points to this server
 // but no matching domain or subdomain is configured in TulparOS yet.
-func RenderUnmappedHostPage(host string) string {
+func RenderUnmappedHostPage(host string, brandOverride ...string) string {
+	brandName := "TulparOS"
+	if len(brandOverride) > 0 && strings.TrimSpace(brandOverride[0]) != "" {
+		brandName = strings.TrimSpace(brandOverride[0])
+	}
+	safeBrand := html.EscapeString(brandName)
 	cleanHost := strings.TrimSpace(host)
 	if cleanHost == "" {
 		cleanHost = "unknown-host"
@@ -633,7 +643,7 @@ func RenderUnmappedHostPage(host string) string {
             <path d="M9.5 14.5L14.5 11.5" stroke="#f59e0b" stroke-width="1.9" stroke-linecap="round"/>
           </svg>
         </span>
-        <span>TulparOS</span>
+        <span>` + safeBrand + `</span>
         <span class="brand-tag">HOSTING CONTROL LAYER</span>
       </div>
       <span class="warn-pill"><span class="dot"></span> EŞLEŞME BULUNAMADI · HTTP 404</span>
