@@ -122,6 +122,7 @@
     "tab_apikeys": "API Keys",
     "tab_webhooks": "HMAC Webhooks",
     "tab_2fa": "2FA (TOTP)",
+    "tab_shield": "Access Shield & Telegram",
     "tab_templates": "Templates",
     "tab_branding": "White-Label",
     "createKey": "Generate API Key",

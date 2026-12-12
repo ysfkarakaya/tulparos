@@ -42,6 +42,7 @@ func main() {
 	rootCmd.AddCommand(newUpdateCmd())
 	rootCmd.AddCommand(newDoctorCmd())
 	rootCmd.AddCommand(newAuthCmd())
+	rootCmd.AddCommand(newUnlockCmd())
 	rootCmd.AddCommand(newFirewallCmd())
 	rootCmd.AddCommand(newPluginCmd())
 	rootCmd.AddCommand(newAgentCmd())
@@ -62,6 +63,38 @@ func newVersionCmd() *cobra.Command {
 				version.Version, runtime.GOOS, runtime.GOARCH, version.Commit, version.BuildDate)
 		},
 	}
+}
+
+func newUnlockCmd() *cobra.Command {
+	var dataDir string
+	cmd := &cobra.Command{
+		Use:   "unlock",
+		Short: "Emergency recovery: disable Panel Access Shield (Stealth Path, IP Whitelist, Country Filter, Tunnel-Only)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg := config.DefaultConfig()
+			if dataDir != "" {
+				cfg.DataDir = dataDir
+			}
+			store, err := db.Open(cfg.DBPath())
+			if err != nil {
+				return fmt.Errorf("open database: %w", err)
+			}
+			defer func() { _ = store.Close() }()
+			_, err = store.Writer.ExecContext(cmd.Context(), `
+				UPDATE panel_access_shield SET
+					stealth_enabled = 0, ip_whitelist_enabled = 0, country_whitelist_csv = '', tunnel_only_mode = 0,
+					updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+				WHERE id = 1
+			`)
+			if err != nil {
+				return err
+			}
+			fmt.Println("TulparOS Access Shield unlocked cleanly (Stealth Path, IP Whitelist, Country Filter & Tunnel-Only disabled).")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dataDir, "data-dir", "", "Path to TulparOS data directory")
+	return cmd
 }
 
 func runServer(ctx context.Context, cfg config.Config, safeMode bool) error {

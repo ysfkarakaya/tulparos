@@ -518,12 +518,14 @@ export function App() {
             </span>
             <span className="kbd tabular">{overview?.hosting_summary.domains ?? 0}</span>
           </button>
-          <button type="button" className={`nav-item ${activePage === 'runtimes' ? 'active' : ''}`} onClick={() => goPage('runtimes')}>
-            <span className="nav-item-left">
-              <Cpu size={15} strokeWidth={1.6} />
-              {t('nav.runtimes')}
-            </span>
-          </button>
+          {currentUser.role === 'admin' && (
+            <button type="button" className={`nav-item ${activePage === 'runtimes' ? 'active' : ''}`} onClick={() => goPage('runtimes')}>
+              <span className="nav-item-left">
+                <Cpu size={15} strokeWidth={1.6} />
+                {t('nav.runtimes')}
+              </span>
+            </button>
+          )}
 
           <div className="nav-label">{t('nav.admin')}</div>
           {currentUser.role !== 'customer' && (
@@ -544,13 +546,15 @@ export function App() {
               </button>
             </>
           )}
-          <button type="button" className={`nav-item ${activePage === 'plugins' ? 'active' : ''}`} onClick={() => goPage('plugins')}>
-            <span className="nav-item-left">
-              <Puzzle size={15} strokeWidth={1.6} />
-              {t('nav.plugins')}
-            </span>
-            <span className="kbd tabular">{overview?.hosting_summary.plugins_active ?? 0}</span>
-          </button>
+          {currentUser.role === 'admin' && (
+            <button type="button" className={`nav-item ${activePage === 'plugins' ? 'active' : ''}`} onClick={() => goPage('plugins')}>
+              <span className="nav-item-left">
+                <Puzzle size={15} strokeWidth={1.6} />
+                {t('nav.plugins')}
+              </span>
+              <span className="kbd tabular">{overview?.hosting_summary.plugins_active ?? 0}</span>
+            </button>
+          )}
           <button type="button" className={`nav-item ${activePage === 'automation' ? 'active' : ''}`} onClick={() => goPage('automation')}>
             <span className="nav-item-left">
               <KeyRound size={15} strokeWidth={1.6} />
@@ -560,13 +564,15 @@ export function App() {
 
           <div className="nav-label">{t('nav.resources')}</div>
           {[
-            { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId, highlight: false },
-            { icon: Database, label: t('nav.databases'), page: 'databases' as PageId, highlight: true },
-            { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId, highlight: true },
-            { icon: Network, label: t('nav.dns'), page: 'dns' as PageId, highlight: true },
-            { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId, highlight: true },
-            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId, highlight: true },
-          ].map((item) => (
+            { icon: FolderOpen, label: t('nav.files'), page: 'domains' as PageId, highlight: false, adminOnly: false },
+            { icon: Database, label: t('nav.databases'), page: 'databases' as PageId, highlight: true, adminOnly: false },
+            { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId, highlight: true, adminOnly: false },
+            { icon: Network, label: t('nav.dns'), page: 'dns' as PageId, highlight: true, adminOnly: false },
+            { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId, highlight: true, adminOnly: false },
+            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId, highlight: true, adminOnly: true },
+          ]
+            .filter((item) => !item.adminOnly || currentUser.role === 'admin')
+            .map((item) => (
             <button
               key={item.label}
               type="button"
@@ -582,11 +588,13 @@ export function App() {
 
           <div className="nav-label">{t('nav.ecosystem')}</div>
           {[
-            { icon: Cloud, label: t('nav.tunnels'), page: 'tunnels' as PageId },
-            { icon: Layers, label: t('nav.wordpress'), page: 'wordpress' as PageId },
-            { icon: ShieldCheck, label: t('nav.security'), page: 'security' as PageId },
-            { icon: Server, label: t('nav.nodes'), page: 'nodes' as PageId },
-          ].map((item) => (
+            { icon: Cloud, label: t('nav.tunnels'), page: 'tunnels' as PageId, roles: ['admin', 'reseller', 'customer'] },
+            { icon: Layers, label: t('nav.wordpress'), page: 'wordpress' as PageId, roles: ['admin', 'reseller', 'customer'] },
+            { icon: ShieldCheck, label: t('nav.security'), page: 'security' as PageId, roles: ['admin', 'reseller'] },
+            { icon: Server, label: t('nav.nodes'), page: 'nodes' as PageId, roles: ['admin'] },
+          ]
+            .filter((item) => item.roles.includes(currentUser.role))
+            .map((item) => (
             <button
               key={item.page}
               type="button"
@@ -809,8 +817,9 @@ export function App() {
           {activePage === 'domains' && (
             <DomainsView
               uiSlots={uiSlots}
+              isAdmin={currentUser.role === 'admin'}
               onToast={showToast}
-              onOpenRuntimes={() => goPage('runtimes')}
+              onOpenRuntimes={currentUser.role === 'admin' ? () => goPage('runtimes') : undefined}
               routeSub={route.sub}
               routeTab={route.tab}
               onRouteChange={(sub, tab) => goPage('domains', sub, tab)}

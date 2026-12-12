@@ -228,6 +228,7 @@ func (s *Server) Close() {
 		s.siteRouter.Stop()
 	}
 	if s.hostingSvc != nil {
+		s.hostingSvc.CloseEphemeralPanelTunnel("server shutdown")
 		s.hostingSvc.StopAllConnectors()
 	}
 }

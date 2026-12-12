@@ -1,0 +1,364 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+
+func newTestAPIServer(t *testing.T) (*Server, func()) {
+	t.Helper()
+	modules.InvalidateAccessShieldCache()
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "tulpar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := secrets.OpenOrCreate(filepath.Join(tmp, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmp
+	cfg.Sandbox = true
+	cfg.Dev = true
+	srv := NewServer(cfg, store, vault, osadapter.NewSandbox(), nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return srv, func() {
+		srv.Close()
+		_ = store.Close()
+		modules.InvalidateAccessShieldCache()
+	}
+}
+
+func doReq(srv http.Handler, method, path, token string, body any, headers map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	var rBody io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rBody = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, rBody)
+	req.RemoteAddr = "127.0.0.1:54321"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAccessShieldEphemeralTunnelAndTelegram(t *testing.T) {
+	srv, cleanup := newTestAPIServer(t)
+	defer cleanup()
+
+	// Setup admin
+	rec := doReq(srv, "POST", "/api/v1/auth/setup", "", map[string]any{
+		"username": "rootadmin", "email": "root@tulpar.test", "password": "StrongPass#2026", "locale": "tr", "seed_demo": false,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var setupRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupRes)
+	adminTok := setupRes.Token
+
+	// Mock Telegram Bot API
+	tgHit := false
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "inline_keyboard") && strings.Contains(string(raw), "ephemeral:open") {
+			tgHit = true
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+	origTG := modules.TelegramAPIBaseURL
+	modules.TelegramAPIBaseURL = tgSrv.URL
+	defer func() { modules.TelegramAPIBaseURL = origTG }()
+
+	// Enable Stealth Path + IP Whitelist + Country Whitelist + Telegram
+	rec = doReq(srv, "PUT", "/api/v1/security/shield", adminTok, map[string]any{
+		"stealth_enabled":       true,
+		"stealth_path":          "/gizli-kapi-99",
+		"stealth_drop_mode":     "404",
+		"ip_whitelist_enabled":  true,
+		"ip_whitelist_csv":      "127.0.0.1, 10.20.30.0/24",
+		"country_whitelist_csv": "TR",
+		"telegram_enabled":      true,
+		"telegram_bot_token":    "12345:TESTTOKEN",
+		"telegram_chat_id":      "99887766",
+		"telegram_notify_login": true,
+		"ephemeral_ttl_min":     30,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save shield failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Direct access to /api/v1/auth/me without stealth gate cookie -> hidden 404!
+	recBlocked := doReq(srv, "GET", "/api/v1/auth/me", adminTok, nil, nil)
+	if recBlocked.Code != http.StatusNotFound {
+		t.Fatalf("expected stealth 404 without gate cookie, got %d", recBlocked.Code)
+	}
+
+	// 2. Non-whitelisted IP hitting stealth door -> blocked 404!
+	recBadIP := doReq(srv, "GET", "/gizli-kapi-99", "", nil, map[string]string{"X-Forwarded-For": "203.0.113.55"})
+	if recBadIP.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-whitelisted IP, got %d", recBadIP.Code)
+	}
+
+	// 3. Non-whitelisted Country -> blocked 404!
+	recBadCC := doReq(srv, "GET", "/gizli-kapi-99", "", nil, map[string]string{"CF-IPCountry": "US"})
+	if recBadCC.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-TR country, got %d", recBadCC.Code)
+	}
+
+	// 4. Allowed IP + Allowed Country hits stealth door -> 302 + sets tulpar_gate cookie -> unlocks panel!
+	recKnock := doReq(srv, "GET", "/gizli-kapi-99", "", nil, map[string]string{"X-Forwarded-For": "10.20.30.42", "CF-IPCountry": "TR"})
+	if recKnock.Code != http.StatusFound || len(recKnock.Result().Cookies()) == 0 {
+		t.Fatalf("expected 302 + gate cookie on stealth door, got %d cookies=%d", recKnock.Code, len(recKnock.Result().Cookies()))
+	}
+	gateCookie := recKnock.Result().Cookies()[0]
+
+	recAllowed := doReq(srv, "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{"X-Forwarded-For": "10.20.30.42", "CF-IPCountry": "TR"}, gateCookie)
+	if recAllowed.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid stealth gate cookie, got %d: %s", recAllowed.Code, recAllowed.Body.String())
+	}
+
+	// 5. Telegram test dispatches interactive inline buttons
+	recTG := doReq(srv, "POST", "/api/v1/security/telegram/test", adminTok, nil, nil, gateCookie)
+	if recTG.Code != http.StatusOK || !tgHit {
+		t.Fatalf("expected Telegram test message with inline keyboard, code=%d hit=%v body=%s", recTG.Code, tgHit, recTG.Body.String())
+	}
+
+	// 6. Ephemeral Panel Tunnel opens & ?gate=<token> unlocks even from an outside IP until closed!
+	recOpen := doReq(srv, "POST", "/api/v1/security/ephemeral-tunnel/open", adminTok, map[string]any{"ttl_minutes": 15}, nil, gateCookie)
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("open ephemeral tunnel failed: %d %s", recOpen.Code, recOpen.Body.String())
+	}
+	var ephRes struct {
+		Ephemeral modules.EphemeralTunnelState `json:"ephemeral"`
+	}
+	_ = json.Unmarshal(recOpen.Body.Bytes(), &ephRes)
+	if !ephRes.Ephemeral.Active || !strings.Contains(ephRes.Ephemeral.AccessURL, "?gate=") {
+		t.Fatalf("unexpected ephemeral state: %+v", ephRes.Ephemeral)
+	}
+	gateParam := strings.SplitN(ephRes.Ephemeral.AccessURL, "?gate=", 2)[1]
+
+	// Outside IP uses one-time ?gate=... -> gets ephemeral cookie -> accesses panel cleanly!
+	recEphKnock := doReq(srv, "GET", "/?gate="+gateParam, "", nil, map[string]string{"X-Forwarded-For": "198.51.100.77"})
+	if recEphKnock.Code != http.StatusFound || len(recEphKnock.Result().Cookies()) == 0 {
+		t.Fatalf("expected ephemeral gate redirect, got %d", recEphKnock.Code)
+	}
+	ephCookie := recEphKnock.Result().Cookies()[0]
+	recEphOK := doReq(srv, "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{"X-Forwarded-For": "198.51.100.77"}, ephCookie)
+	if recEphOK.Code != http.StatusOK {
+		t.Fatalf("expected outside IP with active ephemeral cookie to succeed, got %d", recEphOK.Code)
+	}
+
+	// Close ephemeral tunnel -> outside IP cookie MUST immediately be rejected (404)!
+	recClose := doReq(srv, "POST", "/api/v1/security/ephemeral-tunnel/close", adminTok, nil, nil, gateCookie)
+	if recClose.Code != http.StatusOK {
+		t.Fatalf("close ephemeral failed: %d", recClose.Code)
+	}
+	recEphClosed := doReq(srv, "GET", "/api/v1/auth/me", adminTok, nil, map[string]string{"X-Forwarded-For": "198.51.100.77"}, ephCookie)
+	if recEphClosed.Code != http.StatusNotFound {
+		t.Fatalf("expected closed ephemeral tunnel cookie to be rejected with 404, got %d", recEphClosed.Code)
+	}
+}
+
+func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
+	srv, cleanup := newTestAPIServer(t)
+	defer cleanup()
+
+	// 1. Setup Admin (root) with demo reseller + customers
+	rec := doReq(srv, "POST", "/api/v1/auth/setup", "", map[string]any{
+		"username": "rootadmin", "email": "root@rbac.test", "password": "StrongPass#2026", "locale": "tr", "seed_demo": true,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var adminSetup struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &adminSetup)
+	adminTok := adminSetup.Token
+
+	// Create Reseller, CustomerA (under Reseller), and CustomerB (under Admin)
+	pkgsRec := doReq(srv, "GET", "/api/v1/packages", adminTok, nil, nil)
+	var pkgs struct {
+		Packages []struct{ ID string `json:"id"` } `json:"packages"`
+	}
+	_ = json.Unmarshal(pkgsRec.Body.Bytes(), &pkgs)
+	pkgID := pkgs.Packages[0].ID
+
+	mkUser := func(actorTok, uname, email, role string) (id, tok string) {
+		r := doReq(srv, "POST", "/api/v1/users", actorTok, map[string]any{
+			"username": uname, "email": email, "password": "UserPass#2026", "role": role, "package_id": pkgID,
+		}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("create user %s failed: %d %s", uname, r.Code, r.Body.String())
+		}
+		var uRes struct {
+			User struct{ ID string `json:"id"` } `json:"user"`
+		}
+		_ = json.Unmarshal(r.Body.Bytes(), &uRes)
+		l := doReq(srv, "POST", "/api/v1/auth/login", "", map[string]any{"login": uname, "password": "UserPass#2026"}, nil)
+		if l.Code != http.StatusOK {
+			t.Fatalf("login %s failed: %d %s", uname, l.Code, l.Body.String())
+		}
+		var lRes struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(l.Body.Bytes(), &lRes)
+		return uRes.User.ID, lRes.Token
+	}
+
+	_, resellerTok := mkUser(adminTok, "bayi1", "bayi1@rbac.test", "reseller")
+	_, custATok := mkUser(resellerTok, "musteri_a", "a@rbac.test", "customer")
+	_, custBTok := mkUser(adminTok, "musteri_b", "b@rbac.test", "customer")
+
+	// Helper to assert every role can comfortably use its own modules
+	testOwnHostingWorkflow := func(roleLabel, tok, domName string) (domID, dnsID, mbID, dbID, bkID, cronID string) {
+		// Create domain
+		r := doReq(srv, "POST", "/api/v1/domains", tok, map[string]any{
+			"name": domName, "runtime_type": "php", "runtime_version": "8.3", "ssl_enabled": true,
+		}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create domain failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var dRes struct{ Domain struct{ ID string `json:"id"` } `json:"domain"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &dRes)
+		domID = dRes.Domain.ID
+
+		// Subdomain
+		r = doReq(srv, "POST", "/api/v1/domains/"+domID+"/subdomains", tok, map[string]any{"prefix": "blog", "runtime_type": "php"}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create subdomain failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		// Per-domain PHP.ini
+		r = doReq(srv, "PUT", "/api/v1/domains/"+domID+"/php-settings", tok, map[string]any{"memory_limit": "512M", "upload_max_filesize": "128M"}, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("[%s] update php.ini failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		// Redirect
+		r = doReq(srv, "POST", "/api/v1/domains/"+domID+"/redirects", tok, map[string]any{"source_path": "/old", "target_url": "/new", "status_code": 301}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create redirect failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		// DNS
+		r = doReq(srv, "POST", "/api/v1/domains/"+domID+"/dns", tok, map[string]any{"record_type": "A", "name": "app", "value": "203.0.113.10", "ttl": 300}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] add DNS failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var dnsRes struct{ Record struct{ ID string `json:"id"` } `json:"record"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &dnsRes)
+		dnsID = dnsRes.Record.ID
+		// Mailbox
+		r = doReq(srv, "POST", "/api/v1/domains/"+domID+"/mailboxes", tok, map[string]any{"local_part": "info", "password": "MailPass#2026", "quota_mb": 512}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create mailbox failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var mbRes struct{ Mailbox struct{ ID string `json:"id"` } `json:"mailbox"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &mbRes)
+		mbID = mbRes.Mailbox.ID
+		// Database
+		dbSlug := strings.ReplaceAll(strings.Split(domName, ".")[0], "-", "_") + "_db"
+		r = doReq(srv, "POST", "/api/v1/databases", tok, map[string]any{"engine": "mariadb", "db_name": dbSlug, "db_user": dbSlug + "u", "password": "DbPass#2026"}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create database failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var dbRes struct{ Database struct{ ID string `json:"id"` } `json:"database"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &dbRes)
+		dbID = dbRes.Database.ID
+		// Domain Files Backup
+		r = doReq(srv, "POST", "/api/v1/backups", tok, map[string]any{"domain_id": domID, "target": "local", "scope": "files"}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create domain backup failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var bkRes struct{ Backup struct{ ID string `json:"id"` } `json:"backup"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &bkRes)
+		bkID = bkRes.Backup.ID
+		// Cron
+		r = doReq(srv, "POST", "/api/v1/crons", tok, map[string]any{"name": "hourly", "schedule": "0 * * * *", "command": "echo ok"}, nil)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("[%s] create cron failed: %d %s", roleLabel, r.Code, r.Body.String())
+		}
+		var crRes struct{ Cron struct{ ID string `json:"id"` } `json:"cron"` }
+		_ = json.Unmarshal(r.Body.Bytes(), &crRes)
+		cronID = crRes.Cron.ID
+		return
+	}
+
+	// Admin, Reseller, CustomerA, CustomerB ALL comfortably run their full hosting stack!
+	admDom, admDNS, admMB, admDB, admBK, admCron := testOwnHostingWorkflow("admin", adminTok, "admin-site.test")
+	testOwnHostingWorkflow("reseller", resellerTok, "bayi-site.test")
+	custADom, _, _, _, _, _ := testOwnHostingWorkflow("customerA", custATok, "a-site.test")
+	custBDom, custBDNS, custBMB, custBDB, custBBK, custBCron := testOwnHostingWorkflow("customerB", custBTok, "b-site.test")
+
+	// Reseller CAN inspect/manage their own customerA's domain, but CANNOT touch customerB's domain!
+	if r := doReq(srv, "GET", "/api/v1/domains/"+custADom+"/dns", resellerTok, nil, nil); r.Code != http.StatusOK {
+		t.Fatalf("expected reseller to access own customerA domain, got %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/v1/domains/"+custBDom+"/dns", resellerTok, nil, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("expected reseller blocked from unrelated customerB domain (403), got %d", r.Code)
+	}
+
+	// Strict IDOR / Cross-Tenant Attack Matrix: CustomerA MUST be blocked (403) from touching Admin or CustomerB resources!
+	idorChecks := []struct {
+		method, path string
+	}{
+		{"DELETE", "/api/v1/domains/" + admDom},
+		{"DELETE", "/api/v1/domains/" + custBDom},
+		{"DELETE", "/api/v1/dns/" + admDNS},
+		{"DELETE", "/api/v1/dns/" + custBDNS},
+		{"DELETE", "/api/v1/mailboxes/" + admMB},
+		{"DELETE", "/api/v1/mailboxes/" + custBMB},
+		{"DELETE", "/api/v1/databases/" + admDB},
+		{"DELETE", "/api/v1/databases/" + custBDB},
+		{"DELETE", "/api/v1/backups/" + admBK},
+		{"DELETE", "/api/v1/backups/" + custBBK},
+		{"DELETE", "/api/v1/crons/" + admCron},
+		{"DELETE", "/api/v1/crons/" + custBCron},
+		// Admin-only control plane endpoints MUST return 403 for both Customer & Reseller!
+		{"GET", "/api/v1/security/shield"},
+		{"GET", "/api/v1/nodes"},
+		{"GET", "/api/v1/system/reconcile"},
+	}
+	for _, chk := range idorChecks {
+		if r := doReq(srv, chk.method, chk.path, custATok, nil, nil); r.Code != http.StatusForbidden {
+			t.Fatalf("RBAC/IDOR BREACH for customerA on %s %s: expected 403, got %d (%s)", chk.method, chk.path, r.Code, r.Body.String())
+		}
+	}
+	for _, adminPath := range []string{"/api/v1/security/shield", "/api/v1/nodes", "/api/v1/system/reconcile"} {
+		if r := doReq(srv, "GET", adminPath, resellerTok, nil, nil); r.Code != http.StatusForbidden {
+			t.Fatalf("RBAC BREACH for reseller on GET %s: expected 403, got %d", adminPath, r.Code)
+		}
+	}
+	// CustomerA cannot create a panel-wide backup (domain_id == "")!
+	if r := doReq(srv, "POST", "/api/v1/backups", custATok, map[string]any{"target": "local", "scope": "full"}, nil); r.Code == http.StatusCreated {
+		t.Fatalf("SECURITY BREACH: customerA was allowed to create a panel-wide backup!")
+	}
+}

@@ -45,6 +45,9 @@ func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if _, ok := s.requireAuthorizedDomainID(w, r, req.DomainID); !ok {
+		return
+	}
 	item, err := s.hostingSvc.CreateTunnel(r.Context(), ac.User.ID, req.DomainID, req.Provider, req.Name, req.PublicHostname, req.LocalTarget, req.Token)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -57,6 +60,9 @@ func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleToggleTunnel(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "tunnels", id) {
+		return
+	}
 	next, err := s.hostingSvc.ToggleTunnel(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -69,6 +75,9 @@ func (s *Server) handleToggleTunnel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteTunnel(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "tunnels", id) {
+		return
+	}
 	if err := s.hostingSvc.DeleteTunnel(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -101,6 +110,9 @@ func (s *Server) handleInstallWordPress(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if _, ok := s.requireAuthorizedDomainID(w, r, req.DomainID); !ok {
+		return
+	}
 	site, err := s.hostingSvc.InstallWordPress(r.Context(), ac.User.ID, req.DomainID, req.SiteTitle, req.AdminUser, req.AdminEmail)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -113,6 +125,9 @@ func (s *Server) handleInstallWordPress(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleCloneWordPressStaging(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "wordpress_sites", id) {
+		return
+	}
 	stg, err := s.hostingSvc.CloneWordPressStaging(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -125,6 +140,9 @@ func (s *Server) handleCloneWordPressStaging(w http.ResponseWriter, r *http.Requ
 func (s *Server) handlePushWordPressLive(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "wordpress_sites", id) {
+		return
+	}
 	liveURL, err := s.hostingSvc.PushStagingToLive(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -136,6 +154,9 @@ func (s *Server) handlePushWordPressLive(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "wordpress_sites", id) {
+		return
+	}
 	var req struct {
 		DebugMode  bool `json:"debug_mode"`
 		AutoUpdate bool `json:"auto_update"`
@@ -154,6 +175,9 @@ func (s *Server) handlePatchWordPress(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteWordPress(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "wordpress_sites", id) {
+		return
+	}
 	if err := s.hostingSvc.DeleteWordPress(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -186,6 +210,9 @@ func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if _, ok := s.requireAuthorizedDomainID(w, r, req.DomainID); !ok {
+		return
+	}
 	item, secret, err := s.hostingSvc.CreateGitDeploy(r.Context(), ac.User.ID, req.DomainID, req.RepoURL, req.Branch, req.BuildCmd)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -198,6 +225,9 @@ func (s *Server) handleCreateGitDeploy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "git_deploys", id) {
+		return
+	}
 	item, err := s.hostingSvc.TriggerGitDeploy(r.Context(), id, "manual:"+ac.User.Username)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -209,6 +239,9 @@ func (s *Server) handleTriggerGitDeploy(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDeleteGitDeploy(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "git_deploys", id) {
+		return
+	}
 	if err := s.hostingSvc.DeleteGitDeploy(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -366,6 +399,9 @@ func (s *Server) handleCreateAlertChannel(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "alert_channels", id) {
+		return
+	}
 	ts, err := s.hostingSvc.TestAlertChannel(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -376,6 +412,9 @@ func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "alert_channels", id) {
+		return
+	}
 	if err := s.hostingSvc.DeleteAlertChannel(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -386,6 +425,11 @@ func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request
 // --- 6. Multi-Server RemoteAgent & Resource Isolation ---
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
 	m, _ := s.adapter.CollectMetrics(r.Context())
 	s.hostingSvc.EnsureLocalNode(r.Context(), m.Hostname, m.LocalIP, m.CPUPercent, m.MemPercent, m.DiskPercent)
 	nodes, err := s.hostingSvc.ListNodes(r.Context())

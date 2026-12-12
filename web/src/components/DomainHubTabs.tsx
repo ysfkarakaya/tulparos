@@ -386,7 +386,7 @@ export function DomainHubTabs({
 
       const subs = ((subRes as { subdomains?: DomainItem[] } | null)?.subdomains) || [];
       const rds = ((rdRes as { redirects?: DomainRedirectItem[] } | null)?.redirects) || [];
-      const allCrons = ((cronRes as { jobs?: CronItem[] } | null)?.jobs) || [];
+      const allCrons = ((cronRes as { crons?: CronItem[]; jobs?: CronItem[] } | null)?.crons) || ((cronRes as { jobs?: CronItem[] } | null)?.jobs) || [];
       const domCrons = allCrons.filter((c) => !c.domain_id || c.domain_id === domain.id);
       const dRecs = ((dnsRes as { records?: DNSRecord[] } | null)?.records) || [];
       const mbs = ((mbRes as { mailboxes?: MailboxItem[] } | null)?.mailboxes) || [];

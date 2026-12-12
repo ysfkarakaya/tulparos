@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, ExternalLink, KeyRound, Pencil, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+import { AccessShieldPanel } from './AccessShieldPanel';
 import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 
 interface AutomationViewProps {
@@ -12,25 +13,26 @@ interface AutomationViewProps {
   onTabChange?: (tab?: string) => void;
 }
 
-const VALID_AUTO_TABS = new Set(['apikeys', 'webhooks', '2fa', 'templates', 'branding']);
+const VALID_AUTO_TABS = new Set(['apikeys', 'webhooks', '2fa', 'shield', 'templates', 'branding']);
 
 export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, onTabChange }: AutomationViewProps) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding'>(() =>
+  const isAdmin = currentUser.role === 'admin';
+  const [tab, setTab] = useState<'apikeys' | 'webhooks' | '2fa' | 'shield' | 'templates' | 'branding'>(() =>
     routeTab && VALID_AUTO_TABS.has(routeTab)
-      ? (routeTab as 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding')
+      ? (routeTab as 'apikeys' | 'webhooks' | '2fa' | 'shield' | 'templates' | 'branding')
       : 'apikeys',
   );
 
   useEffect(() => {
     if (routeTab && VALID_AUTO_TABS.has(routeTab)) {
-      setTab(routeTab as 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding');
+      setTab(routeTab as 'apikeys' | 'webhooks' | '2fa' | 'shield' | 'templates' | 'branding');
     } else if (!routeTab) {
       setTab('apikeys');
     }
   }, [routeTab]);
 
-  const switchTab = (next: 'apikeys' | 'webhooks' | '2fa' | 'templates' | 'branding') => {
+  const switchTab = (next: 'apikeys' | 'webhooks' | '2fa' | 'shield' | 'templates' | 'branding') => {
     setTab(next);
     onTabChange?.(next === 'apikeys' ? undefined : next);
   };
@@ -216,12 +218,14 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
       </div>
 
       <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
-        {(['apikeys', 'webhooks', '2fa', 'templates', 'branding'] as const).map((k) => (
+        {(['apikeys', 'webhooks', '2fa', ...(isAdmin ? (['shield'] as const) : []), 'templates', 'branding'] as const).map((k) => (
           <button key={k} type="button" className={`tab-btn ${tab === k ? 'active' : ''}`} onClick={() => switchTab(k)}>
             {t(`automation.tab_${k}`)}
           </button>
         ))}
       </div>
+
+      {tab === 'shield' && isAdmin && <AccessShieldPanel onToast={onToast} />}
 
       {tab === 'apikeys' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

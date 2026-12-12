@@ -137,6 +137,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		locked := s.bfGuard.RecordFailure(guardKey)
 		s.coreSvc.RecordAudit(r.Context(), req.Login, "", "auth.login_failed", req.Login, r.RemoteAddr, "")
+		s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), false, req.Login, extractClientIP(r), err.Error())
 		status := http.StatusUnauthorized
 		if locked {
 			status = http.StatusTooManyRequests
@@ -146,6 +147,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.bfGuard.Reset(guardKey)
+	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username, extractClientIP(r), "")
 	setSessionCookie(w, token, s.cfg.Dev)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":  user,

@@ -31,6 +31,7 @@ const CodeEditor = lazy(() => import('./CodeEditor'));
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
+  isAdmin?: boolean;
   onToast: (msg: string) => void;
   onOpenRuntimes?: () => void;
   routeSub?: string;
@@ -42,6 +43,7 @@ const ALL_PHP_EXTS = ['opcache', 'mbstring', 'zip', 'gd', 'imagick', 'intl', 'pd
 
 export function DomainsView({
   uiSlots,
+  isAdmin = false,
   onToast,
   onOpenRuntimes,
   routeSub,
@@ -835,7 +837,7 @@ export function DomainsView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <SiteRouterControl isAdmin={true} onToast={onToast} />
+      {isAdmin && <SiteRouterControl isAdmin={true} onToast={onToast} />}
 
       <section className="card">
         <div className="section-head">

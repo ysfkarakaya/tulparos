@@ -100,6 +100,7 @@ func NewServer(
 	s.hostingSvc.RestoreCloudflareConnectors(bgCtx)
 	s.hostingSvc.SeedDefaultRuntimes(bgCtx, filepath.Join(cfg.DataDir, "runtimes"))
 	s.hostingSvc.StartBackgroundWorkers(bgCtx, cfg.Sandbox)
+	s.hostingSvc.StartTelegramGuardLoop(bgCtx, fmt.Sprintf("http://127.0.0.1:%d", cfg.Port))
 	s.watchdog = supervisor.NewWatchdog(adapter, 30*time.Second, func(svcName string, failures int, lastErr error) {
 		msg := fmt.Sprintf("Service %s failed %d consecutive times: %v", svcName, failures, lastErr)
 		s.coreSvc.RecordAudit(context.Background(), "watchdog", "", "service.alert", svcName, "127.0.0.1", msg)
@@ -142,6 +143,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(s.accessShieldMiddleware)
 	r.Use(s.securityHeaders)
 	if s.cfg.Dev {
 		r.Use(s.devCORS)
@@ -306,6 +308,11 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/security/advisor", s.handleSecurityAdvisor)
 			r.Post("/security/fix/{id}", s.handleApplySecurityFix)
+			r.Get("/security/shield", s.handleGetAccessShield)
+			r.Put("/security/shield", s.handleSaveAccessShield)
+			r.Post("/security/ephemeral-tunnel/open", s.handleOpenEphemeralTunnel)
+			r.Post("/security/ephemeral-tunnel/close", s.handleCloseEphemeralTunnel)
+			r.Post("/security/telegram/test", s.handleTestTelegramGuard)
 			r.Post("/alerts/channels", s.handleCreateAlertChannel)
 			r.Patch("/alerts/channels/{id}", s.handleUpdateAlertChannel)
 			r.Post("/alerts/channels/{id}/test", s.handleTestAlertChannel)

@@ -198,9 +198,11 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
         // ignore
       }
     })();
-    void loadReconcile();
+    if (isAdmin) {
+      void loadReconcile();
+    }
     void loadJobs();
-  }, [checkUpdates, loadJobs, loadReconcile, onUpdateStatus]);
+  }, [checkUpdates, isAdmin, loadJobs, loadReconcile, onUpdateStatus]);
 
   const applyGitUpdate = async () => {
     setApplying(true);
@@ -420,22 +422,24 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
           <ShieldCheck size={13} />
           <span>{t('systemHealth.tabUpdates')}</span>
         </button>
-        <button
-          type="button"
-          className={`tab-btn ${aboutTab === 'reconcile' ? 'active' : ''}`}
-          onClick={() => {
-            setAboutTab('reconcile');
-            void loadReconcile();
-          }}
-        >
-          <Activity size={13} />
-          <span>{t('systemHealth.tabReconcile')}</span>
-          {reconcile && reconcile.summary.drift > 0 && (
-            <span className="badge badge-danger mono" style={{ fontSize: 10 }}>
-              {reconcile.summary.drift}
-            </span>
-          )}
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            className={`tab-btn ${aboutTab === 'reconcile' ? 'active' : ''}`}
+            onClick={() => {
+              setAboutTab('reconcile');
+              void loadReconcile();
+            }}
+          >
+            <Activity size={13} />
+            <span>{t('systemHealth.tabReconcile')}</span>
+            {reconcile && reconcile.summary.drift > 0 && (
+              <span className="badge badge-danger mono" style={{ fontSize: 10 }}>
+                {reconcile.summary.drift}
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           className={`tab-btn ${aboutTab === 'jobs' ? 'active' : ''}`}

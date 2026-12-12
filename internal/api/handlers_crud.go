@@ -98,6 +98,9 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateDNS(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "dns_records", id) {
+		return
+	}
 	var req modules.DNSRecord
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
@@ -114,6 +117,9 @@ func (s *Server) handleUpdateDNS(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "mailboxes", id) {
+		return
+	}
 	var req struct {
 		QuotaMB     int    `json:"quota_mb"`
 		HourlyLimit int    `json:"hourly_limit"`
@@ -135,6 +141,9 @@ func (s *Server) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateDatabase(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "hosted_databases", id) {
+		return
+	}
 	var req struct {
 		RemoteAccess bool   `json:"remote_access"`
 		Password     string `json:"password"`
@@ -154,6 +163,9 @@ func (s *Server) handleUpdateDatabase(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateSFTP(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "sftp_accounts", id) {
+		return
+	}
 	var req struct {
 		QuotaMB  int    `json:"quota_mb"`
 		ReadOnly bool   `json:"read_only"`
@@ -174,6 +186,9 @@ func (s *Server) handleUpdateSFTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
+		return
+	}
 	var req struct {
 		Name     string `json:"name"`
 		Schedule string `json:"schedule"`
@@ -197,6 +212,9 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateTunnel(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "tunnels", id) {
+		return
+	}
 	var req struct {
 		Name           string `json:"name"`
 		PublicHostname string `json:"public_hostname"`
@@ -218,6 +236,9 @@ func (s *Server) handleUpdateTunnel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateGitDeploy(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "git_deploys", id) {
+		return
+	}
 	var req struct {
 		RepoURL  string `json:"repo_url"`
 		Branch   string `json:"branch"`
@@ -238,6 +259,9 @@ func (s *Server) handleUpdateGitDeploy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateAlertChannel(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "alert_channels", id) {
+		return
+	}
 	var req struct {
 		Name    string `json:"name"`
 		Target  string `json:"target"`
@@ -283,6 +307,9 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteMigration(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "migration_jobs", id) {
+		return
+	}
 	if err := s.hostingSvc.DeleteMigration(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

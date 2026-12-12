@@ -53,7 +53,11 @@ func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteDNSRecord(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "dns_records", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteDNSRecord(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -135,7 +139,11 @@ func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteMailbox(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "mailboxes", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteMailbox(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -224,7 +232,11 @@ func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteDatabase(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "hosted_databases", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteDatabase(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -256,9 +268,9 @@ func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	var dom *core.Domain
-	if req.DomainID != "" {
-		dom, _ = s.coreSvc.GetDomain(r.Context(), req.DomainID)
+	dom, ok := s.requireAuthorizedDomainID(w, r, req.DomainID)
+	if !ok {
+		return
 	}
 	acc, err := s.hostingSvc.CreateSFTP(r.Context(), &ac.User, dom, req.Username, req.Password, req.QuotaMB, req.ReadOnly)
 	if err != nil {
@@ -270,7 +282,11 @@ func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSFTP(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteSFTP(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "sftp_accounts", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteSFTP(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -300,9 +316,9 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	var dom *core.Domain
-	if req.DomainID != "" {
-		dom, _ = s.coreSvc.GetDomain(r.Context(), req.DomainID)
+	dom, ok := s.requireAuthorizedDomainID(w, r, req.DomainID)
+	if !ok {
+		return
 	}
 	bk, err := s.hostingSvc.CreateBackup(r.Context(), &ac.User, dom, req.Target, req.Scope)
 	if err != nil {
@@ -316,7 +332,11 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteBackup(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "backups", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteBackup(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -407,7 +427,11 @@ func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
-	c, err := s.hostingSvc.RunCronNow(r.Context(), chi.URLParam(r, "id"), s.cfg.Sandbox)
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
+		return
+	}
+	c, err := s.hostingSvc.RunCronNow(r.Context(), id, s.cfg.Sandbox)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -417,7 +441,11 @@ func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) {
-	if err := s.hostingSvc.DeleteCron(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "cron_jobs", id) {
+		return
+	}
+	if err := s.hostingSvc.DeleteCron(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

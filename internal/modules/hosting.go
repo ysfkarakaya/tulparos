@@ -797,7 +797,7 @@ func (h *HostingService) VerifyBackup(ctx context.Context, id string) (int64, er
 
 func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID string, zw *zip.Writer, filesArchived *int) (int, error) {
 	rows, err := h.store.Reader.QueryContext(ctx, `
-		SELECT engine, db_name, db_user, password_enc, host, port FROM databases WHERE user_id = ?
+		SELECT engine, db_name, db_user, password_enc, host, port FROM hosted_databases WHERE user_id = ?
 	`, userID)
 	if err != nil {
 		return 0, err
