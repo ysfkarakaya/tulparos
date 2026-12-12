@@ -1,0 +1,33 @@
+{
+  "output": {
+    "filePath": "docs/CODEBASE_MAP.md",
+    "style": "markdown",
+    "compress": true,
+    "removeComments": false,
+    "removeEmptyLines": true,
+    "showLineNumbers": false,
+    "headerText": "TulparOS Sıkıştırılmış Kod Haritası (Repomix Tree-sitter). Tüm dosyaları okumadan önce sembolleri ve paketleri buradan incele."
+  },
+  "include": [
+    "cmd/**",
+    "internal/**",
+    "pkg/**",
+    "web/src/**",
+    "web/embed.go",
+    "scripts/**",
+    ".github/workflows/**"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "web/node_modules/**",
+      "web/dist/**",
+      ".dev-data/**",
+      "docs/CODEBASE_MAP.md",
+      "*.lock",
+      "package-lock.json",
+      "go.sum"
+    ]
+  }
+}

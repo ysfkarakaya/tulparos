@@ -1,0 +1,36 @@
+# Binaries & build artifacts
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+
+# Local development & sandbox data
+.dev-data/
+*.db
+*.db-wal
+*.db-shm
+*.bak
+master.key
+
+# Frontend
+web/node_modules/
+web/dist/
+!web/dist/.gitkeep
+web/.vite/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
