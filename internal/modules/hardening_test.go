@@ -5,12 +5,16 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/db"
 	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/webstack"
 )
 
 func TestAuditHardeningRealOutputs(t *testing.T) {
@@ -135,5 +139,155 @@ func TestAuditHardeningRealOutputs(t *testing.T) {
 	}
 	if !seen[JobStatusCompleted] || !seen[JobStatusFailed] || !seen[JobStatusRolledBack] {
 		t.Fatalf("expected persistent jobs with completed, failed, and rolled_back statuses; got %+v", seen)
+	}
+}
+
+func TestSecondAuditAllEightFindings(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	store, err := db.Open(filepath.Join(tmp, "tulpar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	vault, err := secrets.OpenOrCreate(filepath.Join(tmp, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreSvc := core.NewService(store, vault)
+	admin, err := coreSvc.SetupAdmin(ctx, "admin", "admin@audit2.test", "StrongPass#2026", "tr", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := coreSvc.CreateDomain(ctx, admin, filepath.Join(tmp, "sites"), core.Domain{
+		Name: "tenant.test", RuntimeType: "php", RuntimeVersion: "8.4", SSLEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dom.DocumentRoot, "hello.txt"), []byte(strings.Repeat("TulparOS-CRC-Verify-Payload-", 200)), 0o640)
+
+	svc := NewHostingService(store, vault, filepath.Join(tmp, "backups"))
+
+	// FINDING #3: Bit-flipping 1 byte inside compressed ZIP payload MUST FAIL VerifyBackup!
+	bkp, err := svc.CreateBackup(ctx, admin, dom, "local", "files")
+	if err != nil {
+		t.Fatalf("create domain files backup: %v", err)
+	}
+	// FINDING #4: Domain backup MUST NOT contain tulparos-panel.sqlite!
+	zr, err := zip.OpenReader(bkp.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if strings.Contains(strings.ToLower(f.Name), "tulparos-panel.sqlite") {
+			_ = zr.Close()
+			t.Fatalf("SECURITY VIOLATION: panel SQLite leaked into customer domain backup: %s", f.Name)
+		}
+	}
+	_ = zr.Close()
+
+	// Domain database-only backup with no tenant DB MUST fail (never fall back to panel SQLite!)
+	if _, err := svc.CreateBackup(ctx, admin, dom, "local", "database"); err == nil {
+		t.Fatalf("expected domain database backup without tenant DB to fail instead of backing up panel SQLite")
+	}
+
+	// Admin panel-wide database backup MUST contain panel/tulparos-panel.sqlite
+	panelBkp, err := svc.CreateBackup(ctx, admin, nil, "local", "database")
+	if err != nil {
+		t.Fatalf("admin panel database backup failed: %v", err)
+	}
+	pzr, err := zip.OpenReader(panelBkp.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasPanelDB := false
+	for _, f := range pzr.File {
+		if f.Name == "panel/tulparos-panel.sqlite" {
+			hasPanelDB = true
+		}
+	}
+	_ = pzr.Close()
+	if !hasPanelDB {
+		t.Fatalf("expected panel/tulparos-panel.sqlite inside admin panel backup")
+	}
+
+	// Corrupt 1 byte inside the ACTUAL compressed deflate payload (via f.DataOffset()) -> VerifyBackup MUST detect it!
+	zrOff, err := zip.OpenReader(bkp.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataOff, err := zrOff.File[0].DataOffset()
+	_ = zrOff.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawZip, err := os.ReadFile(bkp.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawZip[dataOff+2] ^= 0xFF
+	if err := os.WriteFile(bkp.ArchivePath, rawZip, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, vErr := svc.VerifyBackup(ctx, bkp.ID); vErr == nil {
+		t.Fatalf("CORRUPT ZIP PASSED VERIFICATION! Expected CRC/flate error after flipping compressed payload byte at offset %d", dataOff+2)
+	}
+
+	// FINDING #1 & #2: Compile real fake PHP 8.1.0 binary inside runtimes/php/8.4 -> MUST FAIL version mismatch (NEVER mark 8.4 installed!)
+	rtDir := filepath.Join(tmp, "runtimes")
+	svc.SeedDefaultRuntimes(ctx, rtDir)
+	php84Dir := filepath.Join(rtDir, "php", "8.4")
+	_ = os.MkdirAll(php84Dir, 0o750)
+	binName := "php"
+	if runtime.GOOS == "windows" {
+		binName = "php.exe"
+	}
+	buildFakePHP := func(verStr, outPath string) {
+		srcDir := t.TempDir()
+		src := `package main
+import "fmt"
+func main() { fmt.Println("PHP ` + verStr + ` (cli)") }
+`
+		_ = os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(src), 0o644)
+		cmd := exec.Command("go", "build", "-o", outPath, filepath.Join(srcDir, "main.go"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build fake php stub failed: %s (%v)", string(out), err)
+		}
+	}
+	buildFakePHP("8.1.0", filepath.Join(php84Dir, binName))
+	if _, err := svc.InstallOrUpdateRuntime(ctx, "php-8.4", rtDir); err == nil {
+		t.Fatalf("VERSION MISMATCH BUG: PHP 8.1.0 binary was accepted as PHP 8.4!")
+	}
+	// Replace with matching PHP 8.4.7 binary -> MUST SUCCEED and record actual patch version 8.4.7 & source='managed'!
+	buildFakePHP("8.4.7", filepath.Join(php84Dir, binName))
+	rt84, err := svc.InstallOrUpdateRuntime(ctx, "php-8.4", rtDir)
+	if err != nil {
+		t.Fatalf("expected matching PHP 8.4.7 binary to succeed: %v", err)
+	}
+	if rt84.Status != "installed" || rt84.InstalledVersion != "8.4.7" || rt84.Source != "managed" {
+		t.Fatalf("unexpected verified runtime record: %+v", rt84)
+	}
+
+	// FINDING #6: Dynamic Multi-PHP FastCGIPoolManager ports
+	if webstack.FastCGIPortForChannel("7.4") == webstack.FastCGIPortForChannel("8.4") {
+		t.Fatalf("FastCGI channels must not share the same port")
+	}
+	mgr := webstack.NewFastCGIPoolManager(rtDir, 2)
+	if len(mgr.ActiveChannels()) != 0 {
+		t.Fatalf("expected 0 idle FastCGI pools before on-demand start")
+	}
+
+	// Job Manager restart recovery & cancel
+	stuckID := svc.StartJob(ctx, "backup", "stuck.test", "simulating crash")
+	recovered := svc.RecoverInterruptedJobs(ctx)
+	if recovered < 1 {
+		t.Fatalf("expected RecoverInterruptedJobs to recover stuck job %s", stuckID)
+	}
+	cancID := svc.StartJob(ctx, "migration", "cancel.test", "running")
+	if err := svc.CancelJob(ctx, cancID); err != nil {
+		t.Fatalf("CancelJob failed: %v", err)
 	}
 }

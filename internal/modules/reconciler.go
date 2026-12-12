@@ -113,34 +113,40 @@ func (h *HostingService) ReconcileSystem(ctx context.Context, in ReconcileInput)
 		_ = bRows.Close()
 	}
 
-	// 2. Audit Runtimes: verify every installed/simulated runtime binary really runs --version
+	// 2. Audit Runtimes: verify every installed/simulated runtime binary strictly matches its channel!
 	if rRows, err := h.store.Reader.QueryContext(ctx, `
 		SELECT id, engine, channel, status, install_path
-		FROM runtimes WHERE status IN ('installed', 'update_available', 'simulated')
+		FROM runtimes WHERE status IN ('installed', 'update_available', 'simulated', 'failed')
 		ORDER BY engine, channel DESC
 	`); err == nil {
 		for rRows.Next() {
 			var id, engine, channel, status, installPath string
 			if rRows.Scan(&id, &engine, &channel, &status, &installPath) == nil {
-				binPath, verLine, ok := VerifyRuntimeBinary(engine, installPath)
+				ver := VerifyRuntimeBinaryForChannel(engine, channel, installPath, true)
 				label := fmt.Sprintf("Runtime: %s %s", strings.ToUpper(engine), channel)
-				if ok {
+				if ver.Found {
 					checks = append(checks, ReconcileItem{
 						Resource: label, Category: "runtime",
-						PanelState: status, ActualState: "verified (" + verLine + ")",
-						Status: "ok", Detail: binPath,
+						PanelState: status, ActualState: fmt.Sprintf("verified %s (%s)", ver.ActualVersion, ver.Source),
+						Status: "ok", Detail: ver.BinaryPath,
+					})
+				} else if ver.MismatchVer != "" {
+					checks = append(checks, ReconcileItem{
+						Resource: label, Category: "runtime",
+						PanelState: status, ActualState: "version mismatch: found " + ver.MismatchVer,
+						Status: "drift", Detail: installPath,
 					})
 				} else if status == "simulated" {
 					checks = append(checks, ReconcileItem{
 						Resource: label, Category: "runtime",
-						PanelState: "simulated", ActualState: "no host binary (simulated)",
+						PanelState: "simulated", ActualState: "no matching binary (simulated)",
 						Status: "simulated", Detail: installPath,
 					})
 				} else {
 					checks = append(checks, ReconcileItem{
 						Resource: label, Category: "runtime",
-						PanelState: status, ActualState: "binary not found",
-						Status: "drift", Detail: "Install binary or re-verify runtime path: " + installPath,
+						PanelState: status, ActualState: "channel " + channel + " binary not found",
+						Status: "drift", Detail: "Install matching " + engine + " " + channel + " binary",
 					})
 				}
 			}

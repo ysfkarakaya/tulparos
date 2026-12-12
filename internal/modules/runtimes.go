@@ -7,12 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/tulparos/tulparos/internal/installer"
 )
+
+var semverRegex = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)
 
 // RuntimeVersion represents a managed PHP, Node.js, or Python runtime channel.
 type RuntimeVersion struct {
@@ -21,7 +24,8 @@ type RuntimeVersion struct {
 	Channel           string `json:"channel"`
 	InstalledVersion  string `json:"installed_version"`
 	LatestVersion     string `json:"latest_version"`
-	Status            string `json:"status"` // installed | available | update_available
+	Status            string `json:"status"` // installed | available | update_available | simulated | failed
+	Source            string `json:"source"` // managed | system | none
 	IsDefault         bool   `json:"is_default"`
 	AutoUpdate        bool   `json:"auto_update"`
 	EOLDate           string `json:"eol_date"`
@@ -71,6 +75,7 @@ func (h *HostingService) SeedDefaultRuntimes(ctx context.Context, runtimesRoot s
 func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, error) {
 	rows, err := h.store.Reader.QueryContext(ctx, `
 		SELECT r.id, r.engine, r.channel, r.installed_version, r.latest_version, r.status,
+		       COALESCE(r.source, 'managed'),
 		       r.is_default, r.auto_update, r.eol_date, r.install_path,
 		       r.memory_limit, r.upload_max_filesize, r.max_execution_time,
 		       (SELECT COUNT(1) FROM domains d WHERE d.runtime_type = r.engine AND d.runtime_version = r.channel) AS domains_using
@@ -88,6 +93,7 @@ func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, er
 		var defInt, autoInt int
 		if err := rows.Scan(
 			&r.ID, &r.Engine, &r.Channel, &r.InstalledVersion, &r.LatestVersion, &r.Status,
+			&r.Source,
 			&defInt, &autoInt, &r.EOLDate, &r.InstallPath,
 			&r.MemoryLimit, &r.UploadMaxFilesize, &r.MaxExecutionTime, &r.DomainsUsing,
 		); err == nil {
@@ -99,9 +105,42 @@ func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, er
 	return out, nil
 }
 
-// VerifyRuntimeBinary checks whether a real executable binary exists for engine in installPath
-// (or host PATH / Laragon php dirs) and verifies it actually runs --version cleanly.
-func VerifyRuntimeBinary(engine, installPath string) (binPath, actualVer string, ok bool) {
+// ParseRuntimeSemver extracts the numeric version (e.g. "8.4.5", "22.19.0", "3.12.9") from --version output.
+func ParseRuntimeSemver(output string) string {
+	firstLine := strings.TrimSpace(strings.SplitN(output, "\n", 2)[0])
+	if m := semverRegex.FindStringSubmatch(firstLine); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
+
+// ChannelMatchesVersion strictly checks whether parsedVer satisfies expectedChannel (e.g. "8.4.5" matches "8.4", "8.1.0" does NOT).
+func ChannelMatchesVersion(parsedVer, expectedChannel string) bool {
+	parsedVer = strings.TrimSpace(parsedVer)
+	expectedChannel = strings.TrimSpace(expectedChannel)
+	if expectedChannel == "" {
+		return parsedVer != ""
+	}
+	if parsedVer == "" {
+		return false
+	}
+	return parsedVer == expectedChannel || strings.HasPrefix(parsedVer, expectedChannel+".")
+}
+
+// RuntimeVerification holds strict binary verification output including managed vs system provenance.
+type RuntimeVerification struct {
+	Found         bool
+	BinaryPath    string
+	ActualVersion string // parsed semver e.g. "8.4.5"
+	RawOutput     string
+	Source        string // managed | system | none
+	MismatchVer   string // non-empty when managed binary exists but reported a different major/minor channel
+}
+
+// VerifyRuntimeBinaryForChannel verifies that a real executable exists, runs --version cleanly,
+// parses its actual semver, distinguishes TulparOS-managed binaries from host system binaries,
+// and strictly enforces expectedChannel matching.
+func VerifyRuntimeBinaryForChannel(engine, expectedChannel, installPath string, allowSystemFallback bool) RuntimeVerification {
 	names := []string{engine}
 	if runtime.GOOS == "windows" {
 		switch engine {
@@ -116,43 +155,10 @@ func VerifyRuntimeBinary(engine, installPath string) (binPath, actualVer string,
 		names = []string{"python3", "python"}
 	}
 
-	candidates := []string{}
-	if installPath != "" {
-		for _, n := range names {
-			candidates = append(candidates,
-				filepath.Join(installPath, n),
-				filepath.Join(installPath, "bin", n),
-			)
-		}
-		// Also check single nested extracted folder (e.g. installPath/node-v22.../bin/node)
-		if entries, err := os.ReadDir(installPath); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					for _, n := range names {
-						candidates = append(candidates,
-							filepath.Join(installPath, e.Name(), n),
-							filepath.Join(installPath, e.Name(), "bin", n),
-						)
-					}
-				}
-			}
-		}
-	}
-	for _, n := range names {
-		if p, err := exec.LookPath(n); err == nil {
-			candidates = append(candidates, p)
-		}
-	}
-	if runtime.GOOS == "windows" && engine == "php" {
-		if matches, _ := filepath.Glob(`C:\laragon\bin\php\php*\php.exe`); len(matches) > 0 {
-			candidates = append(candidates, matches[len(matches)-1])
-		}
-	}
-
-	for _, c := range candidates {
+	probeBinary := func(c string) (parsedVer, firstLine string, ok bool) {
 		st, err := os.Stat(c)
 		if err != nil || st.IsDir() {
-			continue
+			return "", "", false
 		}
 		vCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		flag := "--version"
@@ -161,17 +167,87 @@ func VerifyRuntimeBinary(engine, installPath string) (binPath, actualVer string,
 		}
 		out, err := exec.CommandContext(vCtx, c, flag).CombinedOutput()
 		cancel()
-		if err == nil {
-			firstLine := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
-			return c, firstLine, true
+		if err != nil {
+			return "", "", false
+		}
+		firstLine = strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+		return ParseRuntimeSemver(firstLine), firstLine, true
+	}
+
+	// 1. Check TulparOS-managed installPath ONLY first.
+	managedCandidates := []string{}
+	if installPath != "" {
+		for _, n := range names {
+			managedCandidates = append(managedCandidates,
+				filepath.Join(installPath, n),
+				filepath.Join(installPath, "bin", n),
+			)
+		}
+		if entries, err := os.ReadDir(installPath); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					for _, n := range names {
+						managedCandidates = append(managedCandidates,
+							filepath.Join(installPath, e.Name(), n),
+							filepath.Join(installPath, e.Name(), "bin", n),
+						)
+					}
+				}
+			}
 		}
 	}
-	return "", "", false
+
+	var managedMismatch string
+	for _, c := range managedCandidates {
+		if ver, line, ok := probeBinary(c); ok {
+			if ChannelMatchesVersion(ver, expectedChannel) {
+				return RuntimeVerification{
+					Found: true, BinaryPath: c, ActualVersion: ver, RawOutput: line, Source: "managed",
+				}
+			}
+			if ver != "" && managedMismatch == "" {
+				managedMismatch = ver
+			}
+		}
+	}
+	if managedMismatch != "" {
+		return RuntimeVerification{Found: false, Source: "managed", MismatchVer: managedMismatch}
+	}
+
+	// 2. Optional host system fallback (strictly version-matched — e.g. PHP 8.3 NEVER satisfies PHP 8.4!).
+	if allowSystemFallback {
+		sysCandidates := []string{}
+		for _, n := range names {
+			if p, err := exec.LookPath(n); err == nil {
+				sysCandidates = append(sysCandidates, p)
+			}
+		}
+		if runtime.GOOS == "windows" && engine == "php" {
+			if matches, _ := filepath.Glob(`C:\laragon\bin\php\php*\php.exe`); len(matches) > 0 {
+				sysCandidates = append(sysCandidates, matches...)
+			}
+		}
+		for _, c := range sysCandidates {
+			if ver, line, ok := probeBinary(c); ok && ChannelMatchesVersion(ver, expectedChannel) {
+				return RuntimeVerification{
+					Found: true, BinaryPath: c, ActualVersion: ver, RawOutput: line, Source: "system",
+				}
+			}
+		}
+	}
+
+	return RuntimeVerification{Found: false, Source: "none"}
+}
+
+// VerifyRuntimeBinary checks whether any real executable binary exists for engine (channel-agnostic helper).
+func VerifyRuntimeBinary(engine, installPath string) (binPath, actualVer string, ok bool) {
+	v := VerifyRuntimeBinaryForChannel(engine, "", installPath, true)
+	return v.BinaryPath, v.RawOutput, v.Found
 }
 
 // InstallOrUpdateRuntime downloads & extracts the pinned runtime binary via installer.DownloadAndExtract
-// when available, verifies it with --version, and ONLY marks status='installed' when a real binary is verified.
-// When no downloadable artifact is available for the current OS/arch in sandbox mode, marks status='simulated' honestly.
+// when a verified catalog entry exists, checks download errors explicitly, verifies actual semver against
+// the requested channel, and NEVER marks a mismatched or absent binary as 'installed'.
 func (h *HostingService) InstallOrUpdateRuntime(ctx context.Context, id, runtimesRoot string) (*RuntimeVersion, error) {
 	var engine, channel, latest string
 	err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, channel, latest_version FROM runtimes WHERE id = ?`, id).Scan(&engine, &channel, &latest)
@@ -184,37 +260,60 @@ func (h *HostingService) InstallOrUpdateRuntime(ctx context.Context, id, runtime
 		return nil, err
 	}
 	jobID := h.StartJob(ctx, "runtime_install", id, fmt.Sprintf("Installing %s %s (%s)", engine, channel, latest))
+	markFailed := func(reason error) (*RuntimeVersion, error) {
+		_, _ = h.store.Writer.ExecContext(ctx, `
+			UPDATE runtimes SET status = 'failed', source = 'none', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?
+		`, id)
+		h.FinishJob(ctx, jobID, JobStatusFailed, reason.Error(), map[string]any{"channel": channel})
+		return nil, reason
+	}
 
-	// 1. Check pinned catalog and download real archive if an entry matches this engine+OS+arch
+	// 1. Check pinned catalog for exact engine-channel artifact; never ignore download errors!
 	if cat, cErr := installer.LoadCatalog(); cErr == nil {
 		if entry, ok := cat.Find(engine+"-"+channel, runtime.GOOS, runtime.GOARCH); ok && entry.URL != "" {
-			_, _, _ = installer.DownloadAndExtract(ctx, nil, entry.URL, entry.SHA256, installPath)
-		} else if entry, ok := cat.Find(engine, runtime.GOOS, runtime.GOARCH); ok && entry.URL != "" {
-			_, _, _ = installer.DownloadAndExtract(ctx, nil, entry.URL, entry.SHA256, installPath)
+			if entry.SHA256 != "" && entry.SHA256 != "pending-release-pin" {
+				h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 30, "Downloading verified archive from catalog")
+				if _, _, dlErr := installer.DownloadAndExtract(ctx, nil, entry.URL, entry.SHA256, installPath); dlErr != nil {
+					return markFailed(fmt.Errorf("download %s-%s failed: %w", engine, channel, dlErr))
+				}
+			}
 		}
 	}
 
-	// 2. Verify whether an executable binary actually runs --version cleanly
-	h.UpdateJob(ctx, jobID, JobStatusVerifying, "Verifying executable binary with --version")
+	// 2. Strictly verify binary version matches requested channel (e.g. PHP 8.1 NEVER satisfies PHP 8.4!).
+	h.UpdateJobProgress(ctx, jobID, JobStatusVerifying, 75, "Verifying binary version against channel "+channel)
+	ver := VerifyRuntimeBinaryForChannel(engine, channel, installPath, true)
+	if ver.MismatchVer != "" {
+		return markFailed(fmt.Errorf("runtime version mismatch for %s: requested channel %s, binary reported %s", id, channel, ver.MismatchVer))
+	}
+
 	status := "simulated"
-	installedVer := latest
-	if binPath, actualVer, ok := VerifyRuntimeBinary(engine, installPath); ok {
+	installedVer := ""
+	source := "none"
+	if ver.Found {
 		status = "installed"
-		_ = os.WriteFile(filepath.Join(installPath, "VERSION"), []byte(latest+"\n"+binPath+"\n"+actualVer+"\n"), 0o640)
-		h.FinishJob(ctx, jobID, JobStatusCompleted, "Verified binary: "+actualVer, map[string]any{"binary_path": binPath})
+		installedVer = ver.ActualVersion
+		source = ver.Source
+		_ = os.WriteFile(filepath.Join(installPath, "VERSION"), []byte(ver.ActualVersion+"\n"+ver.BinaryPath+"\n"+ver.RawOutput+"\n"), 0o640)
+		h.FinishJob(ctx, jobID, JobStatusCompleted, fmt.Sprintf("Verified %s binary (%s): %s", source, ver.ActualVersion, ver.BinaryPath), map[string]any{
+			"binary_path": ver.BinaryPath, "version": ver.ActualVersion, "source": source,
+		})
 	} else {
-		// Honest status: NEVER claim 'installed' when only a VERSION text file exists!
+		// Honest status: NEVER claim 'installed' when no version-matching binary exists!
 		_ = os.WriteFile(filepath.Join(installPath, "VERSION"), []byte(latest+" (simulated)\n"), 0o640)
-		h.FinishJob(ctx, jobID, JobStatusSimulated, "No executable binary available for this OS/sandbox — recorded honestly as simulated", map[string]any{"install_path": installPath})
+		h.FinishJob(ctx, jobID, JobStatusSimulated, "No matching "+engine+" "+channel+" binary available — recorded honestly as simulated", map[string]any{
+			"install_path": installPath, "channel": channel,
+		})
 	}
 
 	_, err = h.store.Writer.ExecContext(ctx, `
 		UPDATE runtimes
-		SET installed_version = ?, status = ?, install_path = ?,
+		SET installed_version = ?, status = ?, source = ?, install_path = ?,
 		    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?
-	`, installedVer, status, installPath, id)
+	`, installedVer, status, source, installPath, id)
 	if err != nil {
+		h.FinishJob(ctx, jobID, JobStatusFailed, err.Error(), nil)
 		return nil, err
 	}
 	return h.getRuntime(ctx, id)
@@ -237,21 +336,22 @@ func (h *HostingService) UninstallRuntime(ctx context.Context, id string) error 
 	}
 	_, err = h.store.Writer.ExecContext(ctx, `
 		UPDATE runtimes
-		SET installed_version = '', status = 'available', install_path = '',
+		SET installed_version = '', status = 'available', source = 'none', install_path = '',
 		    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?
 	`, id)
 	return err
 }
 
-// SetDefaultRuntime sets an installed runtime as the default version for its engine.
+// SetDefaultRuntime sets a genuinely installed runtime as the default version for its engine.
+// Explicitly refuses 'available', 'simulated', and 'failed' runtimes.
 func (h *HostingService) SetDefaultRuntime(ctx context.Context, id string) (*RuntimeVersion, error) {
 	rt, err := h.getRuntime(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if rt.Status == "available" {
-		return nil, errors.New("install this runtime version before setting it as default")
+	if rt.Status != "installed" && rt.Status != "update_available" {
+		return nil, fmt.Errorf("cannot set %s as default while status is %q; install a verified binary first", id, rt.Status)
 	}
 	if _, err := h.store.Writer.ExecContext(ctx, `UPDATE runtimes SET is_default = 0 WHERE engine = ?`, rt.Engine); err != nil {
 		return nil, err

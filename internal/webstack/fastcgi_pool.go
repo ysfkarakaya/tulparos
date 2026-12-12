@@ -29,6 +29,101 @@ type FastCGIPool struct {
 	restarts int
 }
 
+// FastCGIPortForChannel returns a deterministic non-overlapping base port per PHP version channel.
+// e.g. "7.4" -> 9174, "8.1" -> 9181, "8.2" -> 9182, "8.3" -> 9183, "8.4" -> 9184.
+func FastCGIPortForChannel(channel string) int {
+	switch channel {
+	case "7.4":
+		return 9174
+	case "8.0":
+		return 9180
+	case "8.1":
+		return 9181
+	case "8.2":
+		return 9182
+	case "8.3":
+		return 9183
+	case "8.4":
+		return 9184
+	case "8.5":
+		return 9185
+	default:
+		return 9100
+	}
+}
+
+// FastCGIPoolManager manages multiple PHP version FastCGI pools dynamically on-demand,
+// avoiding idle RAM consumption for unused PHP versions.
+type FastCGIPoolManager struct {
+	mu          sync.Mutex
+	runtimesDir string
+	workers     int
+	pools       map[string]*FastCGIPool
+}
+
+// NewFastCGIPoolManager constructs an on-demand multi-PHP FastCGI pool manager.
+func NewFastCGIPoolManager(runtimesDir string, workersPerPool int) *FastCGIPoolManager {
+	if workersPerPool <= 0 {
+		workersPerPool = 2
+	}
+	return &FastCGIPoolManager{
+		runtimesDir: runtimesDir,
+		workers:     workersPerPool,
+		pools:       make(map[string]*FastCGIPool),
+	}
+}
+
+// EnsurePool lazily starts a FastCGI pool for the given PHP channel if its php-cgi binary exists.
+func (m *FastCGIPoolManager) EnsurePool(ctx context.Context, channel, binName string) (*FastCGIPool, error) {
+	if channel == "" {
+		channel = "8.3"
+	}
+	m.mu.Lock()
+	if existing, ok := m.pools[channel]; ok {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	pool := NewFastCGIPool(FastCGIPoolConfig{
+		Channel:    channel,
+		BinaryPath: filepath.Join(m.runtimesDir, "php", channel, binName),
+		BasePort:   FastCGIPortForChannel(channel),
+		Workers:    m.workers,
+	})
+	m.pools[channel] = pool
+	m.mu.Unlock()
+
+	if err := pool.Start(ctx); err != nil {
+		m.mu.Lock()
+		delete(m.pools, channel)
+		m.mu.Unlock()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// StopAll gracefully shuts down all active PHP FastCGI pools.
+func (m *FastCGIPoolManager) StopAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for ch, p := range m.pools {
+		p.Stop()
+		delete(m.pools, ch)
+	}
+}
+
+// ActiveChannels returns all PHP channels that currently have running FastCGI pools.
+func (m *FastCGIPoolManager) ActiveChannels() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.pools))
+	for ch, p := range m.pools {
+		if running, _, _ := p.Stats(); running {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
 // NewFastCGIPool creates a FastCGI worker pool supervisor.
 func NewFastCGIPool(cfg FastCGIPoolConfig) *FastCGIPool {
 	if cfg.Workers <= 0 {

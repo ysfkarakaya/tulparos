@@ -46,7 +46,7 @@ type Server struct {
 	pluginMgr  *plugin.Manager
 	webDriver  webstack.WebDriver
 	siteRouter *webstack.SiteRouter
-	fcgiPool   *webstack.FastCGIPool
+	fcgiMgr    *webstack.FastCGIPoolManager
 	watchdog   *supervisor.Watchdog
 	bgCancel   context.CancelFunc
 	bfGuard    *auth.BruteForceGuard
@@ -93,21 +93,10 @@ func NewServer(
 		return s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
 	}, filepath.Join(cfg.DataDir, "runtimes"))
 	s.siteRouter.SetRedirectLookup(s.coreSvc.ListDomainRedirects)
-	phpCGIBin := "php-cgi"
-	if runtime.GOOS == "windows" {
-		phpCGIBin = "php-cgi.exe"
-	}
-	s.fcgiPool = webstack.NewFastCGIPool(webstack.FastCGIPoolConfig{
-		Channel:    "8.3",
-		BinaryPath: filepath.Join(cfg.DataDir, "runtimes", "php", "8.3", phpCGIBin),
-		BasePort:   9100,
-		Workers:    4,
-	})
-	if !cfg.Sandbox {
-		_ = s.fcgiPool.Start(bgCtx)
-	}
+	s.fcgiMgr = webstack.NewFastCGIPoolManager(filepath.Join(cfg.DataDir, "runtimes"), 2)
 	s.restoreSiteRouter(bgCtx)
 	s.hostingSvc.SetSandboxMode(cfg.Sandbox)
+	s.hostingSvc.RecoverInterruptedJobs(bgCtx)
 	s.hostingSvc.RestoreCloudflareConnectors(bgCtx)
 	s.hostingSvc.SeedDefaultRuntimes(bgCtx, filepath.Join(cfg.DataDir, "runtimes"))
 	s.hostingSvc.StartBackgroundWorkers(bgCtx, cfg.Sandbox)
@@ -358,6 +347,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/system/update/apply", s.handleSystemUpdateApply)
 			r.Get("/system/reconcile", s.handleSystemReconcile)
 			r.Get("/jobs", s.handleListJobs)
+			r.Post("/jobs/{id}/cancel", s.handleCancelJob)
 			r.Get("/mail/queue", s.handleListMailQueue)
 			r.Post("/mail/queue", s.handleEnqueueMail)
 			r.Post("/mail/queue/{id}/retry", s.handleRetryMailQueue)

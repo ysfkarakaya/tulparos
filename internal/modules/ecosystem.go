@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -794,7 +795,16 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 		lower := strings.ToLower(f.Name)
 		if strings.HasSuffix(lower, ".sql") {
 			dbsCount++
-			fmt.Fprintf(&logBuf, "SQL dump verified: %s (%d bytes, sha256=%s)\n", f.Name, written, hex.EncodeToString(hasher.Sum(nil))[:12])
+			sumHex := hex.EncodeToString(hasher.Sum(nil))[:12]
+			importedDB, sqlNote, sqlErr := h.tryImportMigrationSQL(ctx, userID, targetDomain, target)
+			if sqlErr != nil {
+				return rollback(fmt.Errorf("SQL import failed for %s: %w", f.Name, sqlErr))
+			}
+			if importedDB != "" {
+				fmt.Fprintf(&logBuf, "SQL imported into database %s: %s (%d bytes, sha256=%s)\n", importedDB, f.Name, written, sumHex)
+			} else {
+				fmt.Fprintf(&logBuf, "SQL verified (pending DB engine import): %s (%d bytes, sha256=%s) — %s\n", f.Name, written, sumHex, sqlNote)
+			}
 		} else if strings.HasSuffix(lower, ".db") || strings.Contains(lower, "dnszones/") {
 			imported := h.importBindZoneFile(ctx, targetDomainID, target)
 			if imported > 0 {
@@ -817,6 +827,58 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 
 	fmt.Fprintf(&logBuf, "Verified and committed %d file(s) (%d bytes), %d SQL dump(s), %d DNS item(s) with zero truncation.\n", filesCount, totalBytes, dbsCount, dnsCount)
 	return recordJob("completed")
+}
+
+// tryImportMigrationSQL imports an extracted .sql file into a real MariaDB/MySQL server when
+// TULPAR_MYSQL_ADMIN_HOST + mysql/mariadb CLI are configured, returning ("", note, nil) honestly when no DB engine is configured.
+func (h *HostingService) tryImportMigrationSQL(ctx context.Context, userID, targetDomain, sqlPath string) (dbName, note string, err error) {
+	mysqlHost := strings.TrimSpace(os.Getenv("TULPAR_MYSQL_ADMIN_HOST"))
+	if mysqlHost == "" {
+		return "", "TULPAR_MYSQL_ADMIN_HOST not configured; SQL file staged intact for manual/CLI import", nil
+	}
+	bin, ok := findExecutable("mysql")
+	if !ok {
+		bin, ok = findExecutable("mariadb")
+	}
+	if !ok {
+		return "", "mysql/mariadb CLI not installed; SQL file staged intact", nil
+	}
+	mysqlUser := strings.TrimSpace(os.Getenv("TULPAR_MYSQL_ADMIN_USER"))
+	if mysqlUser == "" {
+		mysqlUser = "root"
+	}
+	mysqlPass := os.Getenv("TULPAR_MYSQL_ADMIN_PASS")
+	mysqlPort := strings.TrimSpace(os.Getenv("TULPAR_MYSQL_ADMIN_PORT"))
+	if mysqlPort == "" {
+		mysqlPort = "3306"
+	}
+	base := strings.TrimSuffix(filepath.Base(sqlPath), filepath.Ext(sqlPath))
+	dbName = "mig_" + sanitizeIdent(targetDomain) + "_" + sanitizeIdent(base)
+	if len(dbName) > 48 {
+		dbName = dbName[:48]
+	}
+
+	// Create target database
+	createCmd := exec.CommandContext(ctx, bin, "-h", mysqlHost, "-P", mysqlPort, "-u", mysqlUser, "-e", "CREATE DATABASE IF NOT EXISTS `"+dbName+"`;")
+	createCmd.Env = append(os.Environ(), "MYSQL_PWD="+mysqlPass)
+	if out, cErr := createCmd.CombinedOutput(); cErr != nil {
+		return "", "", fmt.Errorf("create database %s: %s (%w)", dbName, strings.TrimSpace(string(out)), cErr)
+	}
+
+	// Stream SQL file directly into mysql stdin (zero RAM buffering!)
+	f, err := os.Open(sqlPath)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = f.Close() }()
+	impCmd := exec.CommandContext(ctx, bin, "-h", mysqlHost, "-P", mysqlPort, "-u", mysqlUser, dbName)
+	impCmd.Env = append(os.Environ(), "MYSQL_PWD="+mysqlPass)
+	impCmd.Stdin = f
+	if out, iErr := impCmd.CombinedOutput(); iErr != nil {
+		return "", "", fmt.Errorf("import SQL into %s: %s (%w)", dbName, strings.TrimSpace(string(out)), iErr)
+	}
+	_ = userID
+	return dbName, "imported", nil
 }
 
 func moveDirContents(src, dst string) error {

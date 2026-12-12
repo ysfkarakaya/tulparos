@@ -221,8 +221,8 @@ func (s *Server) Close() {
 	if s.bgCancel != nil {
 		s.bgCancel()
 	}
-	if s.fcgiPool != nil {
-		s.fcgiPool.Stop()
+	if s.fcgiMgr != nil {
+		s.fcgiMgr.StopAll()
 	}
 	if s.siteRouter != nil {
 		s.siteRouter.Stop()

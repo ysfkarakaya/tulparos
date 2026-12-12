@@ -62,6 +62,13 @@ func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated
 			caddyBin = p
 		}
 	}
+	if !s.cfg.Sandbox && d.RuntimeType == "php" && s.fcgiMgr != nil {
+		binName := "php-cgi"
+		if os.PathSeparator == '\\' {
+			binName = "php-cgi.exe"
+		}
+		_, _ = s.fcgiMgr.EnsurePool(ctx, d.RuntimeVersion, binName)
+	}
 	sitesDir := filepath.Join(s.cfg.DataDir, "caddy", "sites")
 	return webstack.WriteValidateAndReload(ctx, sitesDir, caddyBin, d.Name, rendered)
 }

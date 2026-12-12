@@ -31,7 +31,7 @@
   - **HATA 03 & 06 (PHP & WordPress):** `LoadCatalog` + `DownloadAndExtract` + gerçek `--version` doğrulaması (`VerifyRuntimeBinary`) ve gerçek `wordpress.org/latest.zip` indirme/açma + tuzlu `wp-config.php` + staging URL dönüşümü bağlandı; kurulum yoksa dürüstçe `simulated` işaretlenir.
   - **HATA 04 & 05 (Git Deploy & OS Limitleri):** `TriggerGitDeploy` gerçek `RunRealGitDeploy`'a bağlandı; Windows Job Objects (`SetInformationJobObject` + açık handle haritası) ve Linux cgroups v2 (`systemctl` hata kontrolü) dürüst `enforced` takibiyle sertleştirildi.
   - **Motor Bağlantıları & Zero-Trace:** `TestAlertChannel → DispatchAlertHTTP`, `EmitWebhookEvent → DispatchWebhook`, 5 dk periyodik DDNS işçisi, `supervisor.NewWatchdog`, `WriteValidateAndReload` + `NewFastCGIPool`, Tier-2 `StartProcessRPC` ve WAL-güvenli (`VACUUM INTO`) artımlı manifest kurucu (`installer.go`) bağlandı.
-  - **Kalıcı Görev Yöneticisi (`012_jobs.sql`, `jobs.go`) & Gerçeklik Denetleyicisi (`reconciler.go`) + Gerçek-Çıktı Testleri (`hardening_test.go`).**
+  - **İkinci Denetim Sertleştirme (`014_runtime_and_jobs_hardening.sql`):** Runtime `CHECK` kısıtı (`simulated`/`failed` + `source` managed/system), sıkı SemVer kanal doğrulaması (`PHP 8.1 != PHP 8.4`), tam ZIP streaming CRC32 doğrulama, müşteri/panel DB yedek izolasyonu, katı WAL `VACUUM INTO`, dinamik on-demand çoklu-PHP `FastCGIPoolManager`, Migration SQL import, ve Job Manager ilerleme % / iptal / restart kurtarma eklendi.
 
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).

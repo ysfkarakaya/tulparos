@@ -39,24 +39,37 @@ func TestRuntimeManagerLifecycle(t *testing.T) {
 		t.Fatalf("expected error setting available runtime as default")
 	}
 
-	// Install php-8.4 (marks 'installed' ONLY if a real executable php binary is verified, else honestly 'simulated')
+	// Install php-8.4 (marks 'installed' ONLY if a real PHP 8.4.x binary is verified, else honestly 'simulated' with no CHECK constraint error!)
 	rt, err := svc.InstallOrUpdateRuntime(ctx, "php-8.4", rtDir)
 	if err != nil {
 		t.Fatalf("install php-8.4: %v", err)
 	}
-	if (rt.Status != "installed" && rt.Status != "simulated") || rt.InstalledVersion != "8.4.5" {
+	if rt.Status != "installed" && rt.Status != "simulated" {
 		t.Fatalf("unexpected runtime install state: %+v", rt)
 	}
 
-	// Set php-8.4 as default
-	rt, err = svc.SetDefaultRuntime(ctx, "php-8.4")
-	if err != nil || !rt.IsDefault {
-		t.Fatalf("set default php-8.4 failed: %v, %+v", err, rt)
-	}
-
-	// Refuses uninstalling default runtime
-	if err := svc.UninstallRuntime(ctx, "php-8.4"); err == nil {
-		t.Fatalf("expected error uninstalling default runtime")
+	// Simulated runtime MUST NOT be allowed as default!
+	if rt.Status == "simulated" {
+		if _, err := svc.SetDefaultRuntime(ctx, "php-8.4"); err == nil {
+			t.Fatalf("expected error setting simulated runtime as default")
+		}
+		// Seeded php-8.2 is 'installed' so setting it as default works
+		defRT, err := svc.SetDefaultRuntime(ctx, "php-8.2")
+		if err != nil || !defRT.IsDefault {
+			t.Fatalf("set default php-8.2 failed: %v, %+v", err, defRT)
+		}
+		if err := svc.UninstallRuntime(ctx, "php-8.2"); err == nil {
+			t.Fatalf("expected error uninstalling default runtime")
+		}
+	} else {
+		// Real PHP 8.4 binary exists on host
+		rt, err = svc.SetDefaultRuntime(ctx, "php-8.4")
+		if err != nil || !rt.IsDefault {
+			t.Fatalf("set default php-8.4 failed: %v, %+v", err, rt)
+		}
+		if err := svc.UninstallRuntime(ctx, "php-8.4"); err == nil {
+			t.Fatalf("expected error uninstalling default runtime")
+		}
 	}
 
 	// Update php.ini settings and auto-update flag
@@ -89,8 +102,10 @@ func TestRuntimeManagerLifecycle(t *testing.T) {
 		t.Fatalf("expected php-8.5 to be discovered by CheckRuntimeUpdates")
 	}
 
-	// Uninstall non-default php-8.2 succeeds
-	if err := svc.UninstallRuntime(ctx, "php-8.2"); err != nil {
-		t.Fatalf("uninstall php-8.2: %v", err)
+	// Uninstall non-default php-8.4 succeeds when not default
+	if !rt.IsDefault {
+		if err := svc.UninstallRuntime(ctx, "php-8.4"); err != nil {
+			t.Fatalf("uninstall php-8.4: %v", err)
+		}
 	}
 }

@@ -378,8 +378,8 @@ func sameFile(a, b string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(ai, bi)
 }
 
-// snapshotSQLiteWAL performs a consistent WAL-safe SQLite snapshot via VACUUM INTO,
-// falling back to copyFile if the source file is not a valid SQLite database.
+// snapshotSQLiteWAL performs a consistent WAL-safe SQLite snapshot via VACUUM INTO.
+// For real SQLite databases, refuses to silently fall back to raw copyFile on error (prevents WAL corruption).
 func snapshotSQLiteWAL(ctx context.Context, srcDB, dstDB string) error {
 	if err := os.MkdirAll(filepath.Dir(dstDB), 0o750); err != nil {
 		return err
@@ -390,20 +390,21 @@ func snapshotSQLiteWAL(ctx context.Context, srcDB, dstDB string) error {
 		_, _ = io.ReadFull(f, hdr)
 		_ = f.Close()
 	}
+	// Non-SQLite placeholder files (e.g. unit test fixtures) use plain copyFile.
 	if !strings.HasPrefix(string(hdr), "SQLite format 3") {
 		return copyFile(srcDB, dstDB, 0o640)
 	}
 	dsn := "file:" + filepath.ToSlash(srcDB) + "?_pragma=busy_timeout(5000)&mode=ro"
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return copyFile(srcDB, dstDB, 0o640)
+		return fmt.Errorf("open SQLite for WAL-safe snapshot: %w", err)
 	}
 	escaped := strings.ReplaceAll(filepath.ToSlash(dstDB), "'", "''")
 	_, vErr := conn.ExecContext(ctx, "VACUUM INTO '"+escaped+"'")
 	_ = conn.Close()
 	if vErr != nil {
 		_ = os.Remove(dstDB)
-		return copyFile(srcDB, dstDB, 0o640)
+		return fmt.Errorf("WAL-safe VACUUM INTO failed (refusing unsafe raw copy): %w", vErr)
 	}
 	return nil
 }

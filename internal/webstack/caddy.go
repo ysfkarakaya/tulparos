@@ -92,8 +92,9 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 		case "php":
 			fmt.Fprintf(&b, "\troot * %s\n", docRoot)
 			if runtime.GOOS == "windows" {
-				// Windows uses TulparOS FastCGI Process Pool Supervisor (plan.md §11.5 #1)
-				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:9101 127.0.0.1:9102 {\n\t\t# PHP %s Windows FastCGI Pool\n\t}\n", s.RuntimeVersion)
+				// Windows uses TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (plan.md §11.5 #1)
+				basePort := FastCGIPortForChannel(s.RuntimeVersion)
+				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s Windows FastCGI Pool\n\t}\n", basePort, basePort+1, s.RuntimeVersion)
 			} else {
 				fmt.Fprintf(&b, "\tphp_fastcgi unix//run/tulpar-php%s-%s.sock\n", s.RuntimeVersion, s.Domain)
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"os"
@@ -593,6 +594,10 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		return nil, err
 	}
 
+	if domain == nil && actor.Role != core.RoleAdmin {
+		return nil, errors.New("panel-wide backups require admin role")
+	}
+
 	// Determine source directory and verify it actually exists on disk before claiming success.
 	srcDir := ""
 	if domain != nil {
@@ -611,10 +616,11 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		if backupTargetPath == "" {
 			backupTargetPath = filepath.Dir(h.backupsDir)
 		}
+		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 40, "Running restic backup")
 		cmd := exec.CommandContext(ctx, resticBin, "backup", backupTargetPath, "--tag", domName)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return nil, fmt.Errorf("restic backup failed: %s (%w)", strings.TrimSpace(string(out)), err)
+			return failJob(fmt.Errorf("restic backup failed: %s (%w)", strings.TrimSpace(string(out)), err))
 		}
 		id := uuid.NewString()
 		_, err = h.store.Writer.ExecContext(ctx, `
@@ -622,8 +628,11 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 			VALUES (?, ?, NULLIF(?,''), ?, 'restic', ?, ?, ?, ?, ?, 'completed')
 		`, id, actor.ID, domID, domName, target, scope, resticRepo, 0.0, snapID)
 		if err != nil {
-			return nil, err
+			return failJob(err)
 		}
+		h.FinishJob(ctx, jobID, JobStatusCompleted, "Restic snapshot completed: "+snapID, map[string]any{
+			"backup_id": id, "repository": resticRepo, "snapshot_id": snapID,
+		})
 		return &BackupRecord{
 			ID: id, UserID: actor.ID, DomainID: domID, DomainName: domName, Engine: "restic",
 			Target: target, Scope: scope, ArchivePath: resticRepo, SizeMB: 0, SnapshotID: snapID,
@@ -638,7 +647,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 
 	zf, err := os.OpenFile(tmpZip, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
-		return nil, fmt.Errorf("create backup archive: %w", err)
+		return failJob(fmt.Errorf("create backup archive: %w", err))
 	}
 	zw := zip.NewWriter(zf)
 	filesArchived := 0
@@ -686,6 +695,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 	var buildErr error
 	// 1. Include site files for files/full/snapshot scopes
 	if scope != "database" {
+		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 30, "Archiving site files")
 		if domain != nil {
 			buildErr = addDirToZip(srcDir, "files")
 		} else {
@@ -696,17 +706,26 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		}
 	}
 
-	// 2. Include WAL-safe SQLite panel snapshot for panel-all or full/database backups
-	if buildErr == nil && (domain == nil || scope == "database" || scope == "full") {
+	// 2. Strict Tenant vs Panel Database Isolation (NEVER leak tulparos-panel.sqlite into a customer domain backup!)
+	if buildErr == nil && domain == nil && (scope == "database" || scope == "full" || scope == "snapshot") {
+		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 60, "Taking WAL-safe panel SQLite snapshot")
 		snapDB := filepath.Join(h.backupsDir, ".snap-"+snapID+".sqlite")
 		_ = os.Remove(snapDB)
-		// Escape single quotes in path for VACUUM INTO
 		escaped := strings.ReplaceAll(snapDB, "'", "''")
 		if _, vErr := h.store.Writer.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); vErr == nil {
-			buildErr = addFileToZip(snapDB, "database/tulparos-panel.sqlite")
+			buildErr = addFileToZip(snapDB, "panel/tulparos-panel.sqlite")
 			_ = os.Remove(snapDB)
-		} else if scope == "database" {
-			buildErr = fmt.Errorf("database snapshot failed: %w", vErr)
+		} else {
+			buildErr = fmt.Errorf("panel SQLite WAL snapshot failed: %w", vErr)
+		}
+	} else if buildErr == nil && domain != nil && (scope == "database" || scope == "full") {
+		// Dump ONLY the tenant's own databases (MariaDB/PostgreSQL via mysqldump/pg_dump).
+		h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 60, "Dumping tenant databases")
+		dumpedCount, dumpErr := h.dumpTenantDatabasesToZip(ctx, domain.UserID, zw, &filesArchived)
+		if dumpErr != nil && scope == "database" {
+			buildErr = dumpErr
+		} else if scope == "database" && dumpedCount == 0 {
+			buildErr = errors.New("no tenant database could be dumped for this domain (configure MariaDB/PostgreSQL client tools or create a tenant database first)")
 		}
 	}
 
@@ -715,24 +734,24 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 	if buildErr != nil || closeZipErr != nil || closeFileErr != nil || filesArchived == 0 {
 		_ = os.Remove(tmpZip)
 		if buildErr != nil {
-			return nil, fmt.Errorf("backup archive failed: %w", buildErr)
+			return failJob(fmt.Errorf("backup archive failed: %w", buildErr))
 		}
 		if closeZipErr != nil {
-			return nil, fmt.Errorf("finalize backup zip: %w", closeZipErr)
+			return failJob(fmt.Errorf("finalize backup zip: %w", closeZipErr))
 		}
 		if closeFileErr != nil {
-			return nil, fmt.Errorf("close backup file: %w", closeFileErr)
+			return failJob(fmt.Errorf("close backup file: %w", closeFileErr))
 		}
-		return nil, errors.New("backup archive contained zero files; refusing to mark completed")
+		return failJob(errors.New("backup archive contained zero files; refusing to mark completed"))
 	}
 
 	if err := os.Rename(tmpZip, archivePath); err != nil {
 		_ = os.Remove(tmpZip)
-		return nil, fmt.Errorf("commit backup archive: %w", err)
+		return failJob(fmt.Errorf("commit backup archive: %w", err))
 	}
 
-	// Mandatory Verification Gate: verify archive exists, size > 0, and ZIP central directory is readable.
-	h.UpdateJob(ctx, jobID, JobStatusVerifying, "Verifying ZIP archive integrity")
+	// Mandatory Verification Gate: stream every entry to EOF and verify deflate + CRC32 + uncompressed size!
+	h.UpdateJobProgress(ctx, jobID, JobStatusVerifying, 85, "Verifying ZIP CRC32 & entry integrity")
 	sizeBytes, err := verifyZipArchive(archivePath)
 	if err != nil {
 		_ = os.Remove(archivePath)
@@ -776,6 +795,75 @@ func (h *HostingService) VerifyBackup(ctx context.Context, id string) (int64, er
 	return verifyZipArchive(archivePath)
 }
 
+func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID string, zw *zip.Writer, filesArchived *int) (int, error) {
+	rows, err := h.store.Reader.QueryContext(ctx, `
+		SELECT engine, db_name, db_user, password_enc, host, port FROM databases WHERE user_id = ?
+	`, userID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	dumped := 0
+	var lastErr error
+	for rows.Next() {
+		var engine, dbName, dbUser, passEnc, host string
+		var port int
+		if rows.Scan(&engine, &dbName, &dbUser, &passEnc, &host, &port) != nil {
+			continue
+		}
+		pass := passEnc
+		if h.vault != nil {
+			if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
+				pass = dec
+			}
+		}
+		var cmd *exec.Cmd
+		switch engine {
+		case "mariadb":
+			bin, ok := findExecutable("mysqldump")
+			if !ok {
+				bin, ok = findExecutable("mariadb-dump")
+			}
+			if !ok {
+				lastErr = fmt.Errorf("mysqldump/mariadb-dump CLI not installed for %s", dbName)
+				continue
+			}
+			cmd = exec.CommandContext(ctx, bin, "-h", host, fmt.Sprintf("-P%d", port), "-u", dbUser, "--single-transaction", dbName)
+			cmd.Env = append(os.Environ(), "MYSQL_PWD="+pass)
+		case "postgresql":
+			bin, ok := findExecutable("pg_dump")
+			if !ok {
+				lastErr = fmt.Errorf("pg_dump CLI not installed for %s", dbName)
+				continue
+			}
+			cmd = exec.CommandContext(ctx, bin, "-h", host, "-p", fmt.Sprintf("%d", port), "-U", dbUser, dbName)
+			cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
+		default:
+			continue
+		}
+
+		out, runErr := cmd.Output()
+		if runErr != nil {
+			lastErr = fmt.Errorf("dump %s (%s) failed: %w", dbName, engine, runErr)
+			continue
+		}
+		w, wErr := zw.Create("databases/" + sanitizeIdent(dbName) + ".sql")
+		if wErr != nil {
+			return dumped, wErr
+		}
+		if _, wErr := w.Write(out); wErr != nil {
+			return dumped, wErr
+		}
+		*filesArchived++
+		dumped++
+	}
+	if dumped == 0 && lastErr != nil {
+		return 0, lastErr
+	}
+	return dumped, nil
+}
+
 func verifyZipArchive(path string) (int64, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -791,6 +879,31 @@ func verifyZipArchive(path string) (int64, error) {
 	defer func() { _ = zr.Close() }()
 	if len(zr.File) == 0 {
 		return 0, errors.New("zip archive has zero entries")
+	}
+	// Stream every single entry to EOF and verify deflate decompression, CRC32 checksum, and uncompressed byte count!
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		rc, oErr := f.Open()
+		if oErr != nil {
+			return 0, fmt.Errorf("corrupt zip entry %s (open): %w", f.Name, oErr)
+		}
+		h := crc32.NewIEEE()
+		n, cErr := io.Copy(h, rc)
+		clErr := rc.Close()
+		if cErr != nil {
+			return 0, fmt.Errorf("corrupt zip entry %s (read): %w", f.Name, cErr)
+		}
+		if clErr != nil {
+			return 0, fmt.Errorf("corrupt zip entry %s (close): %w", f.Name, clErr)
+		}
+		if f.CRC32 != 0 && h.Sum32() != f.CRC32 {
+			return 0, fmt.Errorf("CRC32 mismatch on zip entry %s: got 0x%08x, want 0x%08x", f.Name, h.Sum32(), f.CRC32)
+		}
+		if uint64(n) != f.UncompressedSize64 {
+			return 0, fmt.Errorf("size mismatch on zip entry %s: read %d bytes, expected %d", f.Name, n, f.UncompressedSize64)
+		}
 	}
 	return st.Size(), nil
 }
