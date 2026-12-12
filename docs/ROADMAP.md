@@ -11,7 +11,8 @@ Bu liste 12 Aralık 2026 tarihli kapsamı izler. Yeni bir başlığa başlamadan
 - [ ] Harici Restic deposunda saklama doğrulaması.
 - [x] MariaDB ve PostgreSQL için ayrı site yedeği geri yükleme yolları, boş ve geçici iki veritabanı sunucusunda doğrulama.
 - [ ] Gerçek Google Drive, S3, R2 ve SFTP aktarım testleri.
-- [ ] Mail sunucusu hesap eşitleme, gerçek DKIM anahtarları ve dış DNS doğrulama.
+- [x] Domain bazlı DKIM anahtarı, DNS şablonu ve isteğe bağlı DNS karşılaştırması.
+- [ ] Mail sunucusu hesap eşitleme, imzalayıcıya anahtar bağlama, yetkili gerçek alanda DNS ve gönderilen ileti doğrulaması.
 - [ ] WordPress ayarlarının siteye uygulanması ve Git dağıtımında önceki sürüme dönüş.
 
 ## 2. Yedekleme ve kurtarma
@@ -99,3 +100,14 @@ Yeni yedekler motoru ZIP kaydında belirtir. MariaDB için SQL, PostgreSQL için
 Motoru belirsiz eski SQL, eşleşmeyen domain, sandbox modu, eksik istemci veya yetersiz oluşturma yetkisi durumunda aktarım bekler. Yönetici hesabıyla yeniden denenmez. Oluşturmadan sonra aktarım başarısız olursa kısmi veritabanının adı sonuçta gösterilir. Otomatik silme yapılmaz. Bu işlem tüm sunucuyu sıfırdan kurmaz.
 
 İzole Linux test ortamında `bash scripts/test-backup-sql.sh` çalıştırıldı. Test yerel geçici MariaDB 11.8.9 ve PostgreSQL 17.12 örnekleri açar ve kapatır. Her iki motorda yedekteki 42 yeni kopyaya aktarıldı, kaynaktaki 99 korundu. Farklı domain ve sandbox denemeleri beklemeye alındı. Prova veritabanı çalıştırmadan bir döküm saydı. Test için iki motorun araçları PATH içinde olmalıdır.
+
+### DKIM ve posta sağlığı
+
+DNS şablonu uygulanırken özel default TXT veya CNAME kaydı yoksa domain için RSA 2048 anahtarı oluşturulur. Özel anahtar panel kasası ile şifrelenir. Önceki örnek değer şablon yeniden uygulandığında değiştirilir. BIND çıktısında uzun TXT kaydı bölünür. Paneldeki durum sadece yerel anahtar biçimini bildirir.
+
+**DNS’te doğrula** sistem çözümleyicisinden seçilen TXT kaydını sorgular. Sandbox dışarıya DNS sorgusu göndermez. DNS eşleşmesi Stalwart imzalama veya teslimat kanıtı değildir. RBL sorgusu olmadan temiz sonucu gösterilmez.
+
+Go testlerinde anahtar çifti, tekrar uygulama, özel kayıt koruması, DNS eşleşmesi, uyuşmazlık, çoklu kayıt, eksik kayıt ve zaman aşımı denetlendi. Chromium sandbox ekranları aşağıdadır.
+
+![E-posta sağlığı](panel-preview/mail-desktop.webp)
+![Mobil e-posta sağlığı](panel-preview/mail-mobile.webp)

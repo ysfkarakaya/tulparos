@@ -45,13 +45,15 @@ interface Mailbox {
 }
 
 interface MailHealth {
+  domain: string;
+  dkim_selector: string;
   mx_ok: boolean;
   spf_ok: boolean;
   dkim_ok: boolean;
   dmarc_ok: boolean;
   port25_listening: boolean;
   smtp_relay_active: boolean;
-  queue_pending: number;
+  queue_pending: number | null;
   rbl_status: string;
 }
 
@@ -135,6 +137,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
   const [mailQueue, setMailQueue] = useState<Array<{ id: string; sender: string; recipient: string; subject: string; status: string; attempts: number; created_at: string }>>([]);
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
   const [editMb, setEditMb] = useState<(Mailbox & { password: string }) | null>(null);
+  const [dkim, setDkim] = useState({ id: '', state: '' });
+  async function checkDKIM() {
+    const id = domainId;
+    setDkim({ id, state: 'checking' });
+    try {
+      const res = await fetch(`/api/v1/domains/${id}/mail/check-dkim`, { method: 'POST' });
+      if (!res.ok) throw new Error();
+      setDkim({ id, state: (await res.json()).state });
+    } catch {
+      setDkim({ id, state: 'unavailable' });
+    }
+  }
   const [mailHealth, setMailHealth] = useState<MailHealth | null>(null);
   const [mbPrefix, setMbPrefix] = useState('');
   const [mbPass, setMbPass] = useState('');
@@ -601,10 +615,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <div className="tabs">
                 <button type="button" className={`tab-btn ${mailTab === 'mailboxes' ? 'active' : ''}`} onClick={() => setMailTab('mailboxes')}>
-                  Mailboxes ({mailboxes.length})
+                  {t('mailDns.boxes')} ({mailboxes.length})
                 </button>
                 <button type="button" className={`tab-btn ${mailTab === 'queue' ? 'active' : ''}`} onClick={() => setMailTab('queue')}>
-                  Mail Queue ({mailQueue.length})
+                  {t('mailDns.queue')} ({mailQueue.length})
                 </button>
               </div>
               <Select
@@ -628,15 +642,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
             </div>
           </div>
 
-          {mailHealth && (
+          {mailHealth && mailHealth.domain === activeDom?.name && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
               {[
                 { label: 'MX', ok: mailHealth.mx_ok },
                 { label: 'SPF', ok: mailHealth.spf_ok },
-                { label: 'DKIM', ok: mailHealth.dkim_ok },
+                { label: t('mailDns.local'), ok: mailHealth.dkim_ok },
                 { label: 'DMARC', ok: mailHealth.dmarc_ok },
                 { label: 'SMTP Relay', ok: mailHealth.smtp_relay_active },
-                { label: `RBL: ${mailHealth.rbl_status}`, ok: mailHealth.rbl_status === 'clean' },
+
               ].map((c) => (
                 <span key={c.label} className={`badge mono ${c.ok ? 'badge-ok' : 'badge-spark'}`}>
                   {c.ok ? <CheckCircle2 size={11} /> : <ShieldAlert size={11} />}
@@ -646,6 +660,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
             </div>
           )}
 
+          {mailHealth && mailHealth.domain === activeDom?.name && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 }}>
+              <button className="btn" type="button" onClick={checkDKIM}
+                disabled={!mailHealth.dkim_ok || dkim.state === 'checking'}>
+                {t('mailDns.check')}
+              </button>
+              <div style={{ flex: '1 1 220px', fontSize: 12, overflowWrap: 'anywhere' }}>
+                {mailHealth.dkim_selector && <div className="mono">{mailHealth.dkim_selector}.{mailHealth.domain}</div>}
+                <div role="status">{t('mailDns.' + (dkim.id === domainId ? dkim.state : mailHealth.dkim_ok ? 'hint' : 'invalid'))}</div>
+              </div>
+            </div>
+          )}
           {mailTab === 'queue' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -666,17 +692,17 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                     void loadModuleData();
                   }}
                 >
-                  <Plus size={12} /> Queue Test Mail
+                  <Plus size={12} /> {t('mailDns.test')}
                 </button>
               </div>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Sender → Recipient</th>
-                      <th>Subject</th>
-                      <th>Status</th>
-                      <th>Attempts</th>
+                      <th>{t('mailDns.from')}</th>
+                      <th>{t('mailDns.subject')}</th>
+                      <th>{t('mailDns.status')}</th>
+                      <th>{t('mailDns.attempts')}</th>
                       <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                     </tr>
                   </thead>
@@ -727,17 +753,17 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }} onSubmit={createMb}>
             <input className="input mono" style={{ width: 150 }} placeholder="info" value={mbPrefix} onChange={(e) => setMbPrefix(e.target.value)} required />
             <span className="mono" style={{ alignSelf: 'center', color: 'var(--text-muted)' }}>@{activeDom?.name}</span>
-            <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
+            <PasswordInput style={{ width: 180 }} minLength={8} placeholder={t('mailDns.pass')} value={mbPass} onChange={(e) => setMbPass(e.target.value)} required />
             <input className="input mono" style={{ width: 100 }} type="number" value={mbQuota} onChange={(e) => setMbQuota(Number(e.target.value))} title="Quota MB" />
             <input className="input mono" style={{ width: 90 }} type="number" value={mbHourly} onChange={(e) => setMbHourly(Number(e.target.value))} title="Hourly limit" />
-            <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Forward to (optional)" value={mbForward} onChange={(e) => setMbForward(e.target.value)} />
+            <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder={t('mailDns.to')} value={mbForward} onChange={(e) => setMbForward(e.target.value)} />
             <button type="submit" className="btn btn-primary"><Plus size={13} /> {t('modules.addMailbox')}</button>
           </form>
 
           <div className="table-wrap">
             <table className="table">
               <thead>
-                <tr><th>Address</th><th>Quota</th><th>Hourly Limit</th><th>Forwarder</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+                <tr><th>{t('mailDns.address')}</th><th>{t('mailDns.quota')}</th><th>{t('mailDns.hour')}</th><th>{t('mailDns.fwd')}</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
               </thead>
               <tbody>
                 {mailboxes.map((m) => (
@@ -804,11 +830,11 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
             >
               <div className="form-grid-2">
                 <label className="field">
-                  <FieldLabel label="Quota (MB)" />
+                  <FieldLabel label={t('mailDns.quotaMB')} />
                   <input className="input mono" type="number" value={editMb.quota_mb} onChange={(e) => setEditMb({ ...editMb, quota_mb: Number(e.target.value) })} />
                 </label>
                 <label className="field">
-                  <FieldLabel label="Hourly Limit" />
+                  <FieldLabel label={t('mailDns.hour')} />
                   <input className="input mono" type="number" value={editMb.hourly_limit} onChange={(e) => setEditMb({ ...editMb, hourly_limit: Number(e.target.value) })} />
                 </label>
               </div>

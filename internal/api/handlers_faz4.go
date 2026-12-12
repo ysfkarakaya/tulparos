@@ -460,3 +460,11 @@ func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
+
+func (s *Server) handleCheckDKIM(w http.ResponseWriter, r *http.Request) {
+	d, _, ok := s.loadAuthorizedDomain(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, 200, map[string]string{"state": s.hostingSvc.CheckPublishedDKIM(r.Context(), d)})
+}

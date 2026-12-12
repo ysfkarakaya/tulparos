@@ -219,12 +219,11 @@ func (h *HostingService) ApplyDefaultDNSTemplate(ctx context.Context, d *core.Do
 		{DomainID: d.ID, RecordType: "MX", Name: "@", Value: "mail." + d.Name + ".", TTL: 3600, Priority: 10},
 		{DomainID: d.ID, RecordType: "TXT", Name: "@", Value: "v=spf1 a mx ip4:" + serverIP + " ~all", TTL: 3600},
 		{DomainID: d.ID, RecordType: "TXT", Name: "_dmarc", Value: "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + d.Name, TTL: 3600},
-		{DomainID: d.ID, RecordType: "TXT", Name: "default._domainkey", Value: "v=DKIM1; k=rsa; p=TulparOSManagedKeyPlaceholder", TTL: 3600},
 		{DomainID: d.ID, RecordType: "NS", Name: "@", Value: "ns1." + d.Name + ".", TTL: 86400},
 		{DomainID: d.ID, RecordType: "NS", Name: "@", Value: "ns2." + d.Name + ".", TTL: 86400},
 	}
-	for _, rec := range template {
-		_, _ = h.AddDNSRecord(ctx, rec)
+	if err := h.applyZone(ctx, d, template); err != nil {
+		return nil, err
 	}
 	return h.ListDNSRecords(ctx, d.ID)
 }
@@ -244,6 +243,14 @@ func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (st
 	for _, r := range records {
 		val := r.Value
 		if r.RecordType == "TXT" && !strings.HasPrefix(val, `"`) {
+			if strings.HasSuffix(strings.ToLower(r.Name), "._domainkey") && len(val) > 255 {
+				var parts []string
+				for len(val) > 255 {
+					parts = append(parts, val[:255])
+					val = val[255:]
+				}
+				val = strings.Join(append(parts, val), `" "`)
+			}
 			val = `"` + val + `"`
 		}
 		if r.RecordType == "MX" || r.RecordType == "SRV" {
@@ -317,15 +324,15 @@ func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
 
 func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) map[string]any {
 	records, _ := h.ListDNSRecords(ctx, d.ID)
-	hasMX, hasSPF, hasDKIM, hasDMARC := false, false, false, false
+	selector, key := localDKIM(records, d.Name)
+	hasMX, hasSPF, hasDMARC := false, false, false
 	for _, r := range records {
 		switch {
 		case r.RecordType == "MX":
 			hasMX = true
 		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Value), "v=spf1"):
 			hasSPF = true
-		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Name), "_domainkey"):
-			hasDKIM = true
+
 		case r.RecordType == "TXT" && strings.Contains(strings.ToLower(r.Name), "_dmarc"):
 			hasDMARC = true
 		}
@@ -341,12 +348,13 @@ func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) ma
 		"domain":            d.Name,
 		"mx_ok":             hasMX,
 		"spf_ok":            hasSPF,
-		"dkim_ok":           hasDKIM,
+		"dkim_ok":           key != "",
+		"dkim_selector":     selector,
 		"dmarc_ok":          hasDMARC,
 		"port25_listening":  port25Reachable,
 		"smtp_relay_active": relay.Enabled,
-		"queue_pending":     0,
-		"rbl_status":        "clean",
+		"queue_pending":     nil,
+		"rbl_status":        "unchecked",
 	}
 }
 

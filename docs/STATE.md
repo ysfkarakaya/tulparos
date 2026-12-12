@@ -1,5 +1,5 @@
 # TulparOS — Canlı Proje Durumu (STATE)
-- Site kurtarma provası ve doğrulama API’leri eklendi. TULPAR_BACKUP_DRILL=1 ile takvim provası etkinleşir. Yerel Restic testi geçti, Drive kopya kontrolü eklendi, gerçek bulut testi açık.
+- Site kurtarma provası ve doğrulama API’leri eklendi. TULPAR_BACKUP_DRILL=1 ile takvim provası etkinleşir. Yerel Restic testi geçti, Drive kopya kontrolü eklendi, gerçek bulut testi açık. DKIM anahtarı ve DNS karşılaştırması eklendi, posta sunucusu imzası henüz doğrulanmadı.
 - MariaDB ve PostgreSQL ayrı veritabanına geri yükleme testi geçti. scripts/test-backup-sql.sh ve sınırlamalar ROADMAP.md içinde. İşaretlenmemiş eski SQL elle aktarım bekler.
 ## Proje durumu ve doğrulama
 - **Faz 0–5:** Çekirdek, OSAdapter (Win/Linux/Sandbox), Zero-Trace Kur/Kaldır, Multi-Tenant RBAC/2FA/Webhooks, WordPress tarzı 2 Katmanlı Eklenti Motoru, Domain Hub, DNS, Mail, MariaDB/PostgreSQL/Valkey, SFTP, Restic Backup, Firewall/Cron, PHP & Runtime Sürüm Yöneticisi, Tüneller, WordPress Toolkit & Staging, Git Auto-Deploy, cPanel/Plesk Göç, Security Advisor, Multi-Server RemoteAgent ve Kaynak İzolasyonu.
