@@ -61,7 +61,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
         onToast(data.error || 'Install failed');
         return;
       }
-      onToast(t('plugins.installedOk', { name: pendingInstall.manifest.name }));
+      onToast(t('plugins.installedOk', { name: pluginName(pendingInstall.manifest.id, pendingInstall.manifest.name) }));
       setPendingInstall(null);
       setTab('installed');
       await loadAll();
@@ -137,6 +137,15 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
   };
 
   const isAdmin = currentUser.role === 'admin';
+  const pluginName = (id: string, fallback?: string) => t(`plugins.catalog.${id}.name`, { defaultValue: fallback || id });
+  const pluginDesc = (id: string, fallback?: string) => t(`plugins.catalog.${id}.description`, { defaultValue: fallback || '' });
+  const pluginSettingLabel = (id: string, key: string, fallback?: string) =>
+    t(`plugins.catalog.${id}.settings.${key}`, { defaultValue: fallback || key });
+  const statusLabel = (st: string) => {
+    if (st === 'active') return t('plugins.statusActive');
+    if (st === 'error') return t('plugins.statusError');
+    return t('plugins.statusDisabled');
+  };
 
   return (
     <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -185,18 +194,18 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
                 <div key={p.id} className="card" style={{ background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                     <div>
-                      <div style={{ fontWeight: 600 }}>{p.name}</div>
+                      <div style={{ fontWeight: 600 }}>{pluginName(p.id, p.name)}</div>
                       <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                         {p.id} · v{p.version} · {p.runtime}
                       </div>
                     </div>
                     <span className={`badge ${active ? 'badge-ok' : ''}`}>
                       <span className={`dot ${active ? 'dot-ok dot-pulse' : 'dot-stopped'}`} />
-                      {p.status}
+                      {statusLabel(p.status)}
                     </span>
                   </div>
 
-                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{p.manifest.description}</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{pluginDesc(p.id, p.manifest.description)}</div>
 
                   {p.last_error && <div className="auth-error">{p.last_error}</div>}
 
@@ -240,15 +249,15 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
             <div key={item.manifest.id} className="card" style={{ background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                 <div>
-                  <div style={{ fontWeight: 600 }}>{item.manifest.name}</div>
+                  <div style={{ fontWeight: 600 }}>{pluginName(item.manifest.id, item.manifest.name)}</div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                     {item.manifest.author} · v{item.manifest.version} · {item.manifest.runtime}
                   </div>
                 </div>
-                {item.official && <span className="badge badge-accent">Official</span>}
+                {item.official && <span className="badge badge-accent">{t('plugins.official')}</span>}
               </div>
 
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{item.manifest.description}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{pluginDesc(item.manifest.id, item.manifest.description)}</div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {item.manifest.permissions.map((perm) => (
@@ -285,7 +294,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
         title={t('plugins.permTitle')}
         subtitle={
           pendingInstall
-            ? `${pendingInstall.manifest.name} (${pendingInstall.manifest.runtime}) ${t('plugins.permDesc')}`
+            ? `${pluginName(pendingInstall.manifest.id, pendingInstall.manifest.name)} (${pendingInstall.manifest.runtime}) ${t('plugins.permDesc')}`
             : undefined
         }
         icon={<ShieldAlert size={16} />}
@@ -316,7 +325,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
       <Modal
         open={Boolean(settingsPlugin)}
         onClose={() => setSettingsPlugin(null)}
-        title={settingsPlugin?.name || ''}
+        title={settingsPlugin ? pluginName(settingsPlugin.id, settingsPlugin.name) : ''}
         subtitle={settingsPlugin ? `${settingsPlugin.id} · v${settingsPlugin.version}` : undefined}
         icon={<Settings size={16} />}
         size="md"
@@ -336,7 +345,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
             <form id="plugin-settings-form" className="form-stack" onSubmit={saveConfig}>
               {(settingsPlugin.manifest.settings_schema || []).map((field) => (
                 <label key={field.key} className="field">
-                  <span>{field.label}</span>
+                  <span>{pluginSettingLabel(settingsPlugin.id, field.key, field.label)}</span>
                   {field.type === 'boolean' ? (
                     <label className="check-box">
                       <input
@@ -366,7 +375,7 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast, routeTab, on
 
             {settingsPlugin.logs && settingsPlugin.logs.length > 0 && (
               <div>
-                <div className="section-title" style={{ marginBottom: 6 }}>Plugin Sandbox Logs</div>
+                <div className="section-title" style={{ marginBottom: 6 }}>{t('plugins.sandboxLogs')}</div>
                 <div className="log-box mono">
                   {settingsPlugin.logs.map((l, i) => (
                     <div key={i}>{l}</div>

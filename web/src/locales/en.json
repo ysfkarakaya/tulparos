@@ -492,7 +492,99 @@
     "activatedOk": "Plugin activated — Hooks and UI Slots are now live!",
     "deactivatedOk": "Plugin deactivated.",
     "uninstalledOk": "Plugin uninstalled cleanly.",
-    "zipUploaded": "Plugin .zip archive uploaded."
+    "zipUploaded": "Plugin .zip archive uploaded.",
+    "official": "Official",
+    "statusActive": "Active",
+    "statusDisabled": "Disabled",
+    "statusError": "Error",
+    "sandboxLogs": "Plugin Sandbox Logs",
+    "catalog": {
+      "tulpar-waf-headers": {
+        "name": "Tulpar WAF & Security Headers",
+        "description": "Automatically injects HSTS, CSP, X-Frame-Options, and server masking into every domain Caddyfile via webserver.site_config.filter.",
+        "settings": {
+          "enable_hsts": "Enable HSTS Header",
+          "csp_policy": "Content-Security-Policy"
+        }
+      },
+      "tulpar-telegram-alerts": {
+        "name": "Telegram & Webhook Alerts",
+        "description": "Subscribes to domain creation, account suspension, and service restart events to push instant alerts.",
+        "settings": {
+          "bot_token": "Telegram Bot Token",
+          "chat_id": "Target Chat ID"
+        }
+      },
+      "tulpar-edge-cache": {
+        "name": "FastCGI & Static Edge Cache",
+        "description": "Appends gzip/zstd compression and long-lived static asset cache directives to every site configuration.",
+        "settings": {
+          "static_ttl": "Static Asset Cache-Control max-age (sec)"
+        }
+      },
+      "tulpar-docker": {
+        "name": "Docker & Compose Manager",
+        "description": "Manage Docker containers, Compose stacks, and reverse-proxy routes directly from TulparOS.",
+        "settings": {
+          "docker_host": "Docker Socket / Pipe",
+          "auto_prune": "Auto-prune unused images weekly"
+        }
+      },
+      "tulpar-ai-diagnostics": {
+        "name": "AI Log Diagnostics (BYOK)",
+        "description": "Bring Your Own Key (Gemini, OpenAI, or local Ollama) to analyze PHP/Caddy/Mail error logs and suggest fixes.",
+        "settings": {
+          "provider": "LLM Provider (gemini / openai / ollama)",
+          "api_key": "API Key (AES-256-GCM Vault)",
+          "model": "Model Name"
+        }
+      },
+      "tulpar-whmcs-bridge": {
+        "name": "WHMCS / WISECP / FOSSBilling Bridge",
+        "description": "Automates account provisioning, suspension, package upgrades, and SSO login from billing systems.",
+        "settings": {
+          "billing_url": "Billing Panel URL",
+          "callback_secret": "Callback Signing Secret"
+        }
+      }
+    },
+    "slots": {
+      "waf-status": {
+        "title": "WAF Headers Shield",
+        "description": "Injecting hardened headers on all managed Caddy vhosts",
+        "badge": "Active"
+      },
+      "waf-tab": {
+        "title": "WAF & Headers",
+        "description": "Security header injection controlled by Tulpar WAF plugin",
+        "badge": "Plugin"
+      },
+      "tg-alerts": {
+        "title": "Alert Dispatcher",
+        "description": "Listening to domain.created and service.restarted hooks",
+        "badge": "Hooks"
+      },
+      "cache-tab": {
+        "title": "Edge Cache",
+        "description": "Gzip/Zstd + Static Asset TTL rules active on this domain",
+        "badge": "Cache"
+      },
+      "docker-stacks": {
+        "title": "Docker Stacks",
+        "description": "Container & Compose runtime monitor ready",
+        "badge": "Docker"
+      },
+      "ai-diag": {
+        "title": "AI Log Diagnostics (BYOK)",
+        "description": "Zero-telemetry BYOK error log analyzer (Gemini / OpenAI / Ollama)",
+        "badge": "AI"
+      },
+      "billing-bridge": {
+        "title": "Billing Bridge",
+        "description": "WHMCS / WISECP / FOSSBilling provisioning webhook active",
+        "badge": "Billing"
+      }
+    }
   },
   "modules": {
     "needDomain": "Create at least one domain first to manage DNS or Mail.",

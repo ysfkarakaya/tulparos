@@ -492,7 +492,99 @@
     "activatedOk": "Eklenti aktifleştirildi — Hook ve UI Slotları canlı!",
     "deactivatedOk": "Eklenti pasifleştirildi.",
     "uninstalledOk": "Eklenti iz bırakmadan kaldırıldı.",
-    "zipUploaded": ".zip eklenti paketi yüklendi."
+    "zipUploaded": ".zip eklenti paketi yüklendi.",
+    "official": "Resmi",
+    "statusActive": "Aktif",
+    "statusDisabled": "Pasif",
+    "statusError": "Hata",
+    "sandboxLogs": "Eklenti Sandbox Günlükleri",
+    "catalog": {
+      "tulpar-waf-headers": {
+        "name": "Tulpar WAF & Güvenlik Başlıkları",
+        "description": "Her domainin Caddy yapılandırmasına HSTS, CSP, X-Frame-Options ve sunucu gizleme güvenlik başlıklarını otomatik olarak enjekte eder.",
+        "settings": {
+          "enable_hsts": "HSTS Güvenlik Başlığını Etkinleştir",
+          "csp_policy": "İçerik Güvenlik Politikası (CSP)"
+        }
+      },
+      "tulpar-telegram-alerts": {
+        "name": "Telegram & Webhook Bildirimleri",
+        "description": "Yeni domain oluşturma, hesap askıya alma ve servis yeniden başlatma olaylarını dinleyerek anlık bildirim gönderir.",
+        "settings": {
+          "bot_token": "Telegram Bot Token",
+          "chat_id": "Hedef Sohbet (Chat) ID"
+        }
+      },
+      "tulpar-edge-cache": {
+        "name": "FastCGI & Statik Önbellek (Edge Cache)",
+        "description": "Tüm site yapılandırmalarına otomatik Gzip/Zstd sıkıştırma ve uzun süreli statik dosya (CSS, JS, görsel) önbellekleme kuralları ekler.",
+        "settings": {
+          "static_ttl": "Statik Dosya Önbellek Süresi (saniye)"
+        }
+      },
+      "tulpar-docker": {
+        "name": "Docker & Compose Yöneticisi",
+        "description": "Docker konteynerlerini, Compose yığınlarını ve ters proxy (reverse-proxy) yönlendirmelerini doğrudan TulparOS içinden yönetir.",
+        "settings": {
+          "docker_host": "Docker Soket / Pipe Adresi",
+          "auto_prune": "Kullanılmayan imajları haftalık otomatik temizle"
+        }
+      },
+      "tulpar-ai-diagnostics": {
+        "name": "Yapay Zeka Log Analizi (BYOK)",
+        "description": "Kendi API anahtarınla (Gemini, OpenAI veya yerel Ollama) PHP, Caddy ve E-Posta hata günlüklerini analiz edip çözüm önerileri sunar.",
+        "settings": {
+          "provider": "Yapay Zeka Sağlayıcısı (gemini / openai / ollama)",
+          "api_key": "API Anahtarı (AES-256-GCM Kasasında Şifreli)",
+          "model": "Model Adı"
+        }
+      },
+      "tulpar-whmcs-bridge": {
+        "name": "WHMCS / WISECP / FOSSBilling Köprüsü",
+        "description": "Fatura ve müşteri panellerinden otomatik hesap açma, askıya alma, paket yükseltme ve tek tıkla oturum açma (SSO) süreçlerini yönetir.",
+        "settings": {
+          "billing_url": "Fatura Paneli Adresi (URL)",
+          "callback_secret": "Geri Çağrı İmza Anahtarı (Secret)"
+        }
+      }
+    },
+    "slots": {
+      "waf-status": {
+        "title": "WAF Güvenlik Kalkanı",
+        "description": "Yönetilen tüm Caddy sitelerine sertleştirilmiş güvenlik başlıkları ekleniyor",
+        "badge": "Aktif"
+      },
+      "waf-tab": {
+        "title": "WAF & Güvenlik Başlıkları",
+        "description": "Bu domainin güvenlik başlıkları Tulpar WAF eklentisi tarafından yönetiliyor",
+        "badge": "Eklenti"
+      },
+      "tg-alerts": {
+        "title": "Olay Bildirim Dağıtıcısı",
+        "description": "Domain oluşturma ve servis yeniden başlatma olayları anlık dinleniyor",
+        "badge": "Kanca"
+      },
+      "cache-tab": {
+        "title": "Önbellek (Edge Cache)",
+        "description": "Bu domainde Gzip/Zstd sıkıştırma ve statik dosya önbellek kuralları aktif",
+        "badge": "Önbellek"
+      },
+      "docker-stacks": {
+        "title": "Docker Yığınları",
+        "description": "Konteyner ve Compose çalışma zamanı izleyici hazır",
+        "badge": "Docker"
+      },
+      "ai-diag": {
+        "title": "Yapay Zeka Log Analizi (BYOK)",
+        "description": "Sıfır telemetrili BYOK hata günlüğü analiz motoru (Gemini / OpenAI / Ollama)",
+        "badge": "YZ"
+      },
+      "billing-bridge": {
+        "title": "Fatura Köprüsü",
+        "description": "WHMCS / WISECP / FOSSBilling otomatik provizyon bağlantısı aktif",
+        "badge": "Fatura"
+      }
+    }
   },
   "modules": {
     "needDomain": "Bu modülü kullanmak için önce en az bir domain oluşturmalısın.",
