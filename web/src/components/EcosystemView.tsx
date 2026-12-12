@@ -6,6 +6,8 @@ import {
   Boxes,
   CheckCircle2,
   Copy,
+  Flame,
+  KeyRound,
   Layers,
   Pencil,
   Play,
@@ -13,6 +15,7 @@ import {
   RefreshCw,
   Rocket,
   Server,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -22,6 +25,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DomainItem, User } from '../types';
+import { AccessShieldPanel, ActiveSessionsCard } from './AccessShieldPanel';
+import { HostingModulesView } from './HostingModulesView';
 import { TunnelsWorkspace } from './TunnelsWorkspace';
 import { FieldLabel, InfoTip, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
@@ -137,7 +142,10 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   const [migDomain, setMigDomain] = useState('');
   const [migFile, setMigFile] = useState<File | null>(null);
 
-  // 3. Security Advisor & Alerts
+  // 3. Unified Security Center (Advisor + Access Shield & Telegram + Firewall + Alerts & Sessions)
+  const [secTab, setSecTab] = useState<'advisor' | 'shield' | 'firewall' | 'alerts'>(() =>
+    routeTab === 'shield' || routeTab === 'firewall' || routeTab === 'alerts' ? routeTab : 'advisor',
+  );
   const [advisor, setAdvisor] = useState<AdvisorReport | null>(null);
   const [alerts, setAlerts] = useState<AlertChannel[]>([]);
   const [alertModal, setAlertModal] = useState(false);
@@ -164,7 +172,11 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
   useEffect(() => {
     if (page === 'wordpress') setWpTab(routeTab === 'migration' ? 'migration' : 'wp');
     if (page === 'nodes') setNodeTab(routeTab === 'limits' ? 'limits' : 'nodes');
-  }, [page, routeTab]);
+    if (page === 'security') {
+      const next = routeTab === 'shield' || routeTab === 'firewall' || routeTab === 'alerts' ? routeTab : 'advisor';
+      setSecTab(!isAdmin && (next === 'shield' || next === 'firewall') ? 'advisor' : next);
+    }
+  }, [page, routeTab, isAdmin]);
 
   const loadDomains = useCallback(async () => {
     const r = await fetch('/api/v1/domains');
@@ -546,149 +558,211 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
       }
     };
 
+    const setSecurityTab = (next: 'advisor' | 'shield' | 'firewall' | 'alerts') => {
+      setSecTab(next);
+      onTabChange?.(next === 'advisor' ? undefined : next);
+    };
+
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
+        {/* Unified Security Center Header & Tabs */}
+        <section className="card" style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <ShieldCheck size={18} color="var(--status-ok)" />
             <div>
-              <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <ShieldCheck size={16} color="var(--status-ok)" />
-                <span>{t('eco.secTitle')}</span>
-                <InfoTip text={t('tips.securityAdvisor')} />
-              </h2>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('eco.secSub')}</div>
+              <div style={{ fontWeight: 700, fontSize: 14.5 }}>{t('eco.secTitle')}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                {isAdmin
+                  ? 'Güvenlik Skoru, Giriş Kalkanı & Telegram Bot, Güvenlik Duvarı, Uyarılar ve Aktif Oturumlar tek merkezde.'
+                  : t('eco.secSub')}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="tabs">
+              <button type="button" className={`tab ${secTab === 'advisor' ? 'active' : ''}`} onClick={() => setSecurityTab('advisor')}>
+                <ShieldCheck size={12} /> Skor &amp; Öneriler
+              </button>
+              {isAdmin && (
+                <button type="button" className={`tab ${secTab === 'shield' ? 'active' : ''}`} onClick={() => setSecurityTab('shield')}>
+                  <KeyRound size={12} /> Giriş Kalkanı &amp; Telegram
+                </button>
+              )}
+              {isAdmin && (
+                <button type="button" className={`tab ${secTab === 'firewall' ? 'active' : ''}`} onClick={() => setSecurityTab('firewall')}>
+                  <Flame size={12} /> Güvenlik Duvarı
+                </button>
+              )}
+              <button type="button" className={`tab ${secTab === 'alerts' ? 'active' : ''}`} onClick={() => setSecurityTab('alerts')}>
+                <Bell size={12} /> Uyarılar &amp; Oturumlar
+              </button>
             </div>
             {advisor && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span className="badge badge-ok mono tabular" style={{ fontSize: 13, padding: '5px 10px' }}>
-                  {advisor.score} / 100 · {advisor.grade}
-                </span>
-              </div>
+              <span className="badge badge-ok mono tabular" style={{ fontSize: 12.5, padding: '4px 9px' }}>
+                {advisor.score} / 100 · {advisor.grade}
+              </span>
             )}
           </div>
-
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Security Check</th>
-                  <th>Severity</th>
-                  <th>Weight</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(advisor?.checks || []).map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{c.title}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{c.description}</div>
-                    </td>
-                    <td><span className={`badge mono ${c.severity === 'high' ? 'badge-spark' : ''}`}>{c.severity}</span></td>
-                    <td className="mono tabular">+{c.weight}</td>
-                    <td>
-                      {c.passed ? (
-                        <span className="badge badge-ok"><CheckCircle2 size={11} /> {t('eco.passed')}</span>
-                      ) : (
-                        <span className="badge badge-spark"><ShieldAlert size={11} /> {t('eco.actionNeeded')}</span>
-                      )}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      {!c.passed && c.fixable && isAdmin ? (
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={async () => {
-                            await api(`/api/v1/security/fix/${c.id}`, { method: 'POST' });
-                            onToast(t('eco.secFixed'));
-                            void loadData();
-                          }}
-                        >
-                          <Wand2 size={12} /> {t('eco.fixNow')}
-                        </button>
-                      ) : (
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {c.passed ? 'OK' : 'Manual'}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </section>
 
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Bell size={15} color="var(--accent-primary)" />
-              <span>Uptime & Security Alert Channels (Telegram / Discord / Webhook)</span>
-              <InfoTip text={t('tips.alertChannels')} />
-            </h3>
-            <button type="button" className="btn btn-primary" onClick={() => setAlertModal(true)}>
-              <Plus size={13} /> {t('eco.addAlert')}
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Name</th>
-                  <th>Target</th>
-                  <th>Last Sent</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {alerts.map((a) => (
-                  <tr key={a.id}>
-                    <td><span className="badge badge-accent mono">{a.provider}</span></td>
-                    <td><strong>{a.name}</strong></td>
-                    <td className="mono" style={{ fontSize: 12 }}>{a.target}</td>
-                    <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{a.last_sent || '—'}</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={async () => {
-                            await api(`/api/v1/alerts/channels/${a.id}/test`, { method: 'POST' });
-                            onToast(t('eco.alertTested'));
-                            void loadData();
-                          }}
-                        >
-                          <Play size={12} /> {t('eco.sendTest')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          title={t('common.edit')}
-                          onClick={() => setEditAlert({ ...a, secret: '' })}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          onClick={async () => {
-                            await api(`/api/v1/alerts/channels/${a.id}`, { method: 'DELETE' });
-                            onToast(t('common.deletedOk'));
-                            void loadData();
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </td>
+        {secTab === 'shield' && isAdmin && <AccessShieldPanel onToast={onToast} />}
+
+        {secTab === 'firewall' && isAdmin && (
+          <HostingModulesView page="firewall" currentUser={currentUser} onToast={onToast} />
+        )}
+
+        {secTab === 'advisor' && (
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <div>
+                <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Shield size={15} color="var(--accent-primary)" />
+                  <span>Güvenlik Denetimi &amp; Tek Tıkla Düzeltme</span>
+                  <InfoTip text={t('tips.securityAdvisor')} />
+                </h2>
+              </div>
+              {isAdmin && (
+                <button type="button" className="btn" onClick={() => setSecurityTab('shield')}>
+                  <KeyRound size={12} /> Giriş Kalkanı &amp; Telegram Ayarları →
+                </button>
+              )}
+            </div>
+
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Security Check</th>
+                    <th>Severity</th>
+                    <th>Weight</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                </thead>
+                <tbody>
+                  {(advisor?.checks || []).map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{c.title}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{c.description}</div>
+                      </td>
+                      <td><span className={`badge mono ${c.severity === 'high' ? 'badge-spark' : ''}`}>{c.severity}</span></td>
+                      <td className="mono tabular">+{c.weight}</td>
+                      <td>
+                        {c.passed ? (
+                          <span className="badge badge-ok"><CheckCircle2 size={11} /> {t('eco.passed')}</span>
+                        ) : (
+                          <span className="badge badge-spark"><ShieldAlert size={11} /> {t('eco.actionNeeded')}</span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {!c.passed && c.fixable && isAdmin ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={async () => {
+                              await api(`/api/v1/security/fix/${c.id}`, { method: 'POST' });
+                              onToast(t('eco.secFixed'));
+                              void loadData();
+                            }}
+                          >
+                            <Wand2 size={12} /> {t('eco.fixNow')}
+                          </button>
+                        ) : (
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {c.passed ? 'OK' : 'Manual'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {secTab === 'alerts' && (
+          <>
+            <ActiveSessionsCard onToast={onToast} />
+            <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="section-head" style={{ marginBottom: 0 }}>
+                <div>
+                  <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Bell size={15} color="var(--accent-primary)" />
+                    <span>Uptime &amp; Security Alert Channels (Telegram / Discord / Webhook)</span>
+                    <InfoTip text={t('tips.alertChannels')} />
+                  </h3>
+                  {isAdmin && (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                      İpucu: <strong>Giriş Kalkanı &amp; Telegram</strong> sekmesinde Telegram botunu bağladığında kritik sistem uyarıları da oraya otomatik iletilir.
+                    </div>
+                  )}
+                </div>
+                <button type="button" className="btn btn-primary" onClick={() => setAlertModal(true)}>
+                  <Plus size={13} /> {t('eco.addAlert')}
+                </button>
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Provider</th>
+                      <th>Name</th>
+                      <th>Target</th>
+                      <th>Last Sent</th>
+                      <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {alerts.map((a) => (
+                      <tr key={a.id}>
+                        <td><span className="badge badge-accent mono">{a.provider}</span></td>
+                        <td><strong>{a.name}</strong></td>
+                        <td className="mono" style={{ fontSize: 12 }}>{a.target}</td>
+                        <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{a.last_sent || '—'}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={async () => {
+                                await api(`/api/v1/alerts/channels/${a.id}/test`, { method: 'POST' });
+                                onToast(t('eco.alertTested'));
+                                void loadData();
+                              }}
+                            >
+                              <Play size={12} /> {t('eco.sendTest')}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              title={t('common.edit')}
+                              onClick={() => setEditAlert({ ...a, secret: '' })}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-danger-ghost"
+                              onClick={async () => {
+                                await api(`/api/v1/alerts/channels/${a.id}`, { method: 'DELETE' });
+                                onToast(t('common.deletedOk'));
+                                void loadData();
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
 
         <Modal
           open={alertModal}

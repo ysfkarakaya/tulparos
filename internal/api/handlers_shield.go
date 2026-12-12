@@ -60,8 +60,11 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Public machine-to-machine webhooks and agent heartbeats bypass human login gates
-		if strings.HasPrefix(r.URL.Path, "/api/v1/webhooks/git/") || r.URL.Path == "/api/v1/agent/heartbeat" || r.URL.Path == "/api/v1/health" {
+		// Public machine-to-machine webhooks, health, and single-use Magic Login bypass human stealth gates (verified strictly inside handler)
+		if strings.HasPrefix(r.URL.Path, "/api/v1/webhooks/git/") ||
+			r.URL.Path == "/api/v1/agent/heartbeat" ||
+			r.URL.Path == "/api/v1/health" ||
+			r.URL.Path == "/api/v1/auth/magic" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -254,4 +257,131 @@ func (s *Server) handleTestTelegramGuard(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
+}
+
+// handleDetectTelegramChatID auto-detects the operator's Telegram Chat ID after they send /start to their bot.
+func (s *Server) handleDetectTelegramChatID(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	var req struct {
+		BotToken         string `json:"bot_token"`
+		TelegramBotToken string `json:"telegram_bot_token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	tok := strings.TrimSpace(req.BotToken)
+	if tok == "" {
+		tok = strings.TrimSpace(req.TelegramBotToken)
+	}
+	chatID, sender, err := s.hostingSvc.DetectTelegramChatID(r.Context(), tok)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context())
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.telegram_chat_detected", chatID, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"chat_id": chatID,
+		"sender":  sender,
+		"shield":  cfg,
+	})
+}
+
+// handleCreateMagicLink generates a single-use 2-minute passwordless Admin login URL (optionally bound to active ephemeral tunnel).
+func (s *Server) handleCreateMagicLink(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	tok := modules.CreateMagicLoginToken()
+	eph := modules.GetEphemeralTunnelState()
+	base := ""
+	gateQuery := ""
+	if eph.Active && eph.PublicURL != "" {
+		base = strings.TrimRight(eph.PublicURL, "/")
+		if eph.GateToken != "" {
+			gateQuery = "&gate=" + eph.GateToken
+		}
+	}
+	magicURL := fmt.Sprintf("%s/api/v1/auth/magic?token=%s%s", base, tok, gateQuery)
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.magic_link_created", "2m-single-use", r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"magic_url":   magicURL,
+		"expires_sec": 120,
+	})
+}
+
+// handleMagicLogin consumes a single-use 2-minute Magic Login token, issues gate + Admin session cookies, and redirects to "/".
+func (s *Server) handleMagicLogin(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if !modules.ConsumeMagicLoginToken(tok) {
+		dropOrHideRequest(w, "404")
+		return
+	}
+	clientIP := extractClientIP(r)
+	plainSession, user, err := s.coreSvc.CreatePrimaryAdminSession(r.Context(), clientIP, r.UserAgent())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	// Also grant stealth/ephemeral gate cookie so redirected "/" loads immediately even under Stealth Path / IP Whitelist!
+	if qGate := strings.TrimSpace(r.URL.Query().Get("gate")); qGate != "" && modules.VerifyEphemeralGateToken(qGate) {
+		http.SetCookie(w, &http.Cookie{
+			Name: stealthGateCookieName, Value: "ephemeral:" + qGate, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: !s.cfg.Dev, MaxAge: 3600 * 4,
+		})
+	} else if cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context()); cfg != nil && cfg.StealthEnabled && cfg.StealthPath != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name: stealthGateCookieName, Value: s.hostingSvc.ComputeGateSignature(cfg.StealthPath), Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: !s.cfg.Dev, MaxAge: 3600 * 12,
+		})
+	}
+	setSessionCookie(w, plainSession, s.cfg.Dev)
+	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username+" (Magic Login)", clientIP, "")
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// --- Active Sessions Management ---
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	list, err := s.coreSvc.ListActiveSessions(r.Context(), ac)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/auth/sessions/"))
+	if err := s.coreSvc.RevokeSessionByID(r.Context(), ac, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "auth.session_revoked", id, r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		IncludeCurrent bool `json:"include_current"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	keep := ac.SessionHash
+	if req.IncludeCurrent {
+		keep = ""
+	}
+	n, err := s.coreSvc.RevokeAllSessions(r.Context(), &ac.User, keep)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "auth.sessions_revoked_all", fmt.Sprintf("%d", n), r.RemoteAddr, "")
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": n})
 }

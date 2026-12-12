@@ -104,12 +104,13 @@ interface Props {
   page: HostingModulePage;
   currentUser: User;
   onToast: (msg: string) => void;
-  onGoDomains: () => void;
+  onGoDomains?: () => void;
+  onOpenDomainHub?: (domainName: string, tab?: string) => void;
   routeTab?: string;
   onTabChange?: (tab?: string) => void;
 }
 
-export function HostingModulesView({ page, currentUser, onToast, onGoDomains, routeTab, onTabChange }: Props) {
+export function HostingModulesView({ page, currentUser, onToast, onGoDomains, onOpenDomainHub, routeTab, onTabChange }: Props) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [domainId, setDomainId] = useState('');
@@ -341,6 +342,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
             <button type="button" className="btn" onClick={() => void openBind()}>
               <Code2 size={13} /> BIND Export
             </button>
+            {onOpenDomainHub && domains.find((d) => d.id === domainId) && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const sel = domains.find((d) => d.id === domainId);
+                  if (sel) onOpenDomainHub(sel.name, 'dns');
+                }}
+              >
+                Domain Hub →
+              </button>
+            )}
           </div>
         </div>
 
@@ -590,6 +603,11 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
               {currentUser.role === 'admin' && (
                 <button type="button" className="btn" onClick={() => setRelayOpen(true)}>
                   <Mail size={13} /> SMTP Relay
+                </button>
+              )}
+              {onOpenDomainHub && activeDom && (
+                <button type="button" className="btn" onClick={() => onOpenDomainHub(activeDom.name, 'mail')}>
+                  Domain Hub →
                 </button>
               )}
             </div>
@@ -1123,7 +1141,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, ro
                   {backups.map((b) => (
                     <tr key={b.id}>
                       <td className="mono"><strong>#{b.snapshot_id}</strong></td>
-                      <td className="mono">{b.domain_name}</td>
+                      <td className="mono">
+                        {onOpenDomainHub && b.domain_name && b.domain_name !== 'panel-all' ? (
+                          <button type="button" className="link-btn mono" onClick={() => onOpenDomainHub(b.domain_name)}>
+                            {b.domain_name} →
+                          </button>
+                        ) : (
+                          b.domain_name
+                        )}
+                      </td>
                       <td><span className="badge badge-accent mono">{b.scope} → {b.target}</span></td>
                       <td className="mono tabular">{b.size_mb.toFixed(2)} MB</td>
                       <td className="mono tabular">{b.created_at.replace('T', ' ').slice(0, 19)}</td>

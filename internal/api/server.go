@@ -156,6 +156,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/docs", s.handleDocsHTML)
 		r.Post("/auth/setup", s.handleSetup)
 		r.Post("/auth/login", s.handleLogin)
+		r.Get("/auth/magic", s.handleMagicLogin)
 		r.Post("/webhooks/git/{token}", s.handlePublicGitWebhook)
 		r.Post("/agent/heartbeat", s.handleAgentHeartbeat)
 
@@ -170,6 +171,9 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/auth/2fa/setup", s.handle2FASetup)
 			r.Post("/auth/2fa/confirm", s.handle2FAConfirm)
 			r.Post("/auth/2fa/disable", s.handle2FADisable)
+			r.Get("/auth/sessions", s.handleListSessions)
+			r.Delete("/auth/sessions/{id}", s.handleRevokeSession)
+			r.Post("/auth/sessions/revoke-all", s.handleRevokeAllSessions)
 
 			r.Get("/users", s.handleListUsers)
 			r.Post("/users", s.handleCreateUser)
@@ -313,6 +317,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/security/ephemeral-tunnel/open", s.handleOpenEphemeralTunnel)
 			r.Post("/security/ephemeral-tunnel/close", s.handleCloseEphemeralTunnel)
 			r.Post("/security/telegram/test", s.handleTestTelegramGuard)
+			r.Post("/security/telegram/detect-chat-id", s.handleDetectTelegramChatID)
+			r.Post("/security/magic-link", s.handleCreateMagicLink)
 			r.Post("/alerts/channels", s.handleCreateAlertChannel)
 			r.Patch("/alerts/channels/{id}", s.handleUpdateAlertChannel)
 			r.Post("/alerts/channels/{id}/test", s.handleTestAlertChannel)

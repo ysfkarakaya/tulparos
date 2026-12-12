@@ -5,19 +5,167 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  KeyRound,
   Loader2,
   Lock,
+  LogOut,
+  Monitor,
   Power,
+  Radar,
   RefreshCw,
   Save,
   Send,
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import { FieldLabel, PasswordInput, Select, ToggleSwitch } from './UI';
+
+export interface ActiveSessionItem {
+  id: string;
+  user_id: string;
+  username: string;
+  role: string;
+  ip_address: string;
+  user_agent: string;
+  current: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+export function ActiveSessionsCard({ onToast }: { onToast: (msg: string) => void }) {
+  const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ sessions: ActiveSessionItem[] }>('/api/v1/auth/sessions');
+      setSessions(res.sessions || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const revokeOne = async (id: string) => {
+    setBusy(id);
+    try {
+      await api(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onToast('Oturum sonlandırıldı.');
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Hata');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const revokeOthers = async () => {
+    setBusy('all');
+    try {
+      const res = await api<{ revoked: number }>('/api/v1/auth/sessions/revoke-all', {
+        method: 'POST',
+        body: JSON.stringify({ include_current: false }),
+      });
+      onToast(`${res.revoked} diğer oturum kapatıldı.`);
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Hata');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const otherCount = sessions.filter((s) => !s.current).length;
+
+  return (
+    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="section-head" style={{ marginBottom: 0 }}>
+        <div>
+          <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <Monitor size={15} color="var(--accent-primary)" />
+            <span>Aktif Oturumlar ({sessions.length})</span>
+          </h3>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+            Panele açık olan tüm cihaz ve IP oturumlarını tek tıkla görün veya sonlandırın.
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="btn" onClick={() => void load()} disabled={busy !== null}>
+            <RefreshCw size={12} />
+          </button>
+          {otherCount > 0 && (
+            <button type="button" className="btn btn-danger-ghost" onClick={() => void revokeOthers()} disabled={busy !== null}>
+              {busy === 'all' ? <Loader2 size={12} className="t-spin" /> : <LogOut size={12} />}
+              <span>Diğer Tüm Oturumları Kapat ({otherCount})</span>
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Kullanıcı</th>
+              <th>IP Adresi</th>
+              <th>Tarayıcı / Cihaz</th>
+              <th>Bitiş</th>
+              <th style={{ textAlign: 'right' }}>İşlem</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sessions.map((s) => (
+              <tr key={s.id}>
+                <td>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <strong>{s.username}</strong>
+                    <span className="badge mono" style={{ fontSize: 10 }}>{s.role}</span>
+                    {s.current && <span className="badge badge-ok" style={{ fontSize: 10 }}>Bu Cihaz</span>}
+                  </div>
+                </td>
+                <td className="mono">{s.ip_address || '—'}</td>
+                <td style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: 'var(--text-secondary)' }} title={s.user_agent}>
+                  {s.user_agent || 'API / CLI'}
+                </td>
+                <td className="mono tabular" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {s.expires_at ? new Date(s.expires_at).toLocaleString() : '—'}
+                </td>
+                <td style={{ textAlign: 'right' }}>
+                  {!s.current ? (
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-danger-ghost"
+                      disabled={busy !== null}
+                      onClick={() => void revokeOne(s.id)}
+                      title="Oturumu Kapat"
+                    >
+                      {busy === s.id ? <Loader2 size={12} className="t-spin" /> : <Trash2 size={12} />}
+                    </button>
+                  ) : (
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>aktif</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {sessions.length === 0 && (
+              <tr>
+                <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
+                  Aktif oturum bulunamadı.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
 
 interface ShieldConfig {
   stealth_enabled: boolean;
@@ -63,6 +211,7 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
   });
   const [tgToken, setTgToken] = useState('');
   const [ephemeral, setEphemeral] = useState<EphemeralState>({ active: false });
+  const [magicLink, setMagicLink] = useState<string>('');
   const [yourIP, setYourIP] = useState('127.0.0.1');
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -139,6 +288,23 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy !== null}
+              onClick={() =>
+                void run('magic-link', async () => {
+                  const res = await api<{ magic_url: string; expires_sec: number }>('/api/v1/security/magic-link', { method: 'POST' });
+                  const full = res.magic_url.startsWith('http') ? res.magic_url : `${window.location.origin}${res.magic_url}`;
+                  setMagicLink(full);
+                  void navigator.clipboard?.writeText(full);
+                  onToast('Tek kullanımlık 2 dakikalık Magic Login linki üretildi ve kopyalandı!');
+                })
+              }
+            >
+              {busy === 'magic-link' ? <Loader2 size={12} className="t-spin" /> : <KeyRound size={12} />}
+              <span>Tek Kullanımlık Giriş Linki (2 dk)</span>
+            </button>
             {ephemeral.active ? (
               <button
                 type="button"
@@ -216,6 +382,37 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                 <span>Aç</span>
                 <ExternalLink size={11} />
               </a>
+            </div>
+          </div>
+        )}
+        {magicLink && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '9px 13px',
+              borderRadius: 9,
+              border: '1px solid var(--border-accent)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+              <KeyRound size={14} color="var(--accent-primary)" />
+              <span className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {magicLink}
+              </span>
+              <span className="badge mono">1x · 2 dk</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn" onClick={() => copy(magicLink)}>
+                <Copy size={11} /> Kopyala
+              </button>
+              <button type="button" className="btn" onClick={() => setMagicLink('')}>
+                Kapat
+              </button>
             </div>
           </div>
         )}
@@ -361,7 +558,7 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-            Telegram botundan <strong>/ac</strong> veya <strong>🔓 Panel Tüneli Aç</strong> butonuna bastığında rastgele bir Cloudflare Tüneli + gizli giriş linki üretilir; <strong>🔒 Kapat</strong> dediğinde (veya süre bitince) anında kapanır.
+            Telegram botundan <strong>⚡ Tünel Aç &amp; Otomatik Gir</strong> (<code>/giris</code>) dediğinde rastgele Cloudflare Tüneli + <strong>tek kullanımlık şifresiz giriş linki</strong> üretilir. Sistem/Watchdog uyarıları da bu Telegram'a otomatik düşer.
           </div>
 
           <label className="field">
@@ -375,10 +572,36 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
 
           <div className="form-grid-2">
             <label className="field">
-              <FieldLabel label="Yetkili Telegram Chat ID" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <FieldLabel label="Yetkili Telegram Chat ID" />
+                <button
+                  type="button"
+                  className="link-btn mono"
+                  disabled={busy !== null || (!cfg.has_telegram_token && !tgToken)}
+                  onClick={() =>
+                    void run('detect-chat', async () => {
+                      const res = await api<{ chat_id: string; sender: string; shield?: ShieldConfig }>('/api/v1/security/telegram/detect-chat-id', {
+                        method: 'POST',
+                        body: JSON.stringify({ bot_token: tgToken }),
+                      });
+                      if (res.shield) {
+                        setCfg(res.shield);
+                      } else {
+                        setCfg((p) => ({ ...p, telegram_chat_id: res.chat_id, telegram_enabled: true }));
+                      }
+                      setTgToken('');
+                      onToast(`Chat ID otomatik yakalandı: ${res.chat_id} (${res.sender})`);
+                    })
+                  }
+                  title="Önce Telegram'da botuna /start yaz, sonra bu butona bas"
+                >
+                  {busy === 'detect-chat' ? <Loader2 size={11} className="t-spin" /> : <Radar size={11} />}
+                  <span>Chat ID'mi Yakala</span>
+                </button>
+              </div>
               <input
                 className="input mono"
-                placeholder="örn. 641234567"
+                placeholder="Önce bota /start yaz → Yakala"
                 value={cfg.telegram_chat_id}
                 onChange={(e) => setCfg((p) => ({ ...p, telegram_chat_id: e.target.value }))}
               />
@@ -426,6 +649,9 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
           </div>
         </section>
       </div>
+
+      {/* Active Sessions */}
+      <ActiveSessionsCard onToast={onToast} />
 
       {/* Unused icon references kept clean */}
       <span style={{ display: 'none' }}>

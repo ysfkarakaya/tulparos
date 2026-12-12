@@ -25,6 +25,7 @@ import {
   Package as PackageIcon,
   Play,
   Plus,
+  Power,
   Puzzle,
   RefreshCw,
   RotateCw,
@@ -36,6 +37,7 @@ import {
   Square,
   Sun,
   Terminal,
+  UserCheck,
   Users,
   X,
   Zap,
@@ -59,6 +61,7 @@ import { parseRoute, pushRoute, type AppPageId, type ParsedRoute } from './route
 import type {
   ActiveSlotItem,
   AuditItem,
+  DomainItem,
   HealthInfo,
   HostingPackage,
   LogLine,
@@ -118,8 +121,11 @@ export function App() {
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [audit, setAudit] = useState<AuditItem[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [domains, setDomains] = useState<DomainItem[]>([]);
   const [packages, setPackages] = useState<HostingPackage[]>([]);
   const [uiSlots, setUISlots] = useState<ActiveSlotItem[]>([]);
+  const [routerInfo, setRouterInfo] = useState<{ running: boolean; port: number } | null>(null);
+  const [ephemeralInfo, setEphemeralInfo] = useState<{ active: boolean; public_url?: string; access_url?: string } | null>(null);
 
   const [chartTab, setChartTab] = useState<'compute' | 'network' | 'disk'>('compute');
   const [svcFilter, setSvcFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -194,7 +200,7 @@ export function App() {
   const fetchDashboard = useCallback(async () => {
     if (!currentUser) return;
     try {
-      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes, slotRes] = await Promise.all([
+      const reqs: Promise<Response>[] = [
         fetch('/api/v1/health'),
         fetch('/api/v1/system/timeseries'),
         fetch('/api/v1/services'),
@@ -203,7 +209,14 @@ export function App() {
         fetch('/api/v1/users'),
         fetch('/api/v1/packages'),
         fetch('/api/v1/plugins/ui-slots'),
-      ]);
+        fetch('/api/v1/domains'),
+      ];
+      const isAdm = currentUser.role === 'admin';
+      if (isAdm) {
+        reqs.push(fetch('/api/v1/webstack/router/status'), fetch('/api/v1/security/shield'));
+      }
+      const resArr = await Promise.all(reqs);
+      const [hRes, tsRes, sRes, oRes, aRes, uRes, pRes, slotRes, dRes] = resArr;
       if (hRes.ok) setHealth((await hRes.json()) as HealthInfo);
       if (tsRes.ok) {
         const tsData = (await tsRes.json()) as { samples: TelemetrySample[]; latest: SystemMetrics };
@@ -216,6 +229,21 @@ export function App() {
       if (uRes.ok) setUsers(((await uRes.json()) as { users: User[] }).users || []);
       if (pRes.ok) setPackages(((await pRes.json()) as { packages: HostingPackage[] }).packages || []);
       if (slotRes.ok) setUISlots(((await slotRes.json()) as { slots: ActiveSlotItem[] }).slots || []);
+      if (dRes.ok) setDomains(((await dRes.json()) as { domains: DomainItem[] }).domains || []);
+      if (isAdm && resArr[9]?.ok) {
+        const rData = (await resArr[9].json()) as {
+          router?: { running: boolean; listen_port?: number; port?: number };
+          running?: boolean;
+          listen_port?: number;
+          port?: number;
+        };
+        const rt = rData.router || rData;
+        setRouterInfo({ running: Boolean(rt.running), port: Number(rt.listen_port || rt.port || 8088) });
+      }
+      if (isAdm && resArr[10]?.ok) {
+        const shData = (await resArr[10].json()) as { ephemeral?: { active: boolean; public_url?: string; access_url?: string } };
+        setEphemeralInfo(shData.ephemeral || { active: false });
+      }
     } catch {
       // Transient restart resilience
     }
@@ -437,32 +465,201 @@ export function App() {
     document.title = `${activeTitle} — TulparOS`;
   }
 
-  const cmdItems = [
-    { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
-    { id: 'pg-domains', label: t('nav.domains'), run: () => goPage('domains') },
-    { id: 'pg-runtimes', label: t('nav.runtimes'), run: () => goPage('runtimes') },
-    { id: 'pg-dns', label: t('nav.dns'), run: () => goPage('dns') },
-    { id: 'pg-mail', label: t('nav.mail'), run: () => goPage('mail') },
-    { id: 'pg-db', label: t('nav.databases'), run: () => goPage('databases') },
-    { id: 'pg-backups', label: t('nav.backups'), run: () => goPage('backups') },
-    { id: 'pg-fw', label: t('nav.firewall'), run: () => goPage('firewall') },
-    { id: 'pg-tunnels', label: t('nav.tunnels'), run: () => goPage('tunnels') },
-    { id: 'pg-wp', label: t('nav.wordpress'), run: () => goPage('wordpress') },
-    { id: 'pg-sec', label: t('nav.security'), run: () => goPage('security') },
-    { id: 'pg-nodes', label: t('nav.nodes'), run: () => goPage('nodes') },
-    { id: 'pg-plugins', label: t('nav.plugins'), run: () => goPage('plugins') },
-    { id: 'pg-accounts', label: t('nav.customers'), run: () => goPage('accounts') },
-    { id: 'pg-packages', label: t('nav.packages'), run: () => goPage('packages') },
-    { id: 'pg-automation', label: t('nav.automation'), run: () => goPage('automation') },
-    { id: 'theme', label: t('cmd.toggleTheme'), run: toggleTheme },
-    { id: 'lang', label: t('cmd.toggleLang'), run: toggleLang },
-    { id: 'console', label: t('cmd.toggleConsole'), run: () => setConsoleOpen((v) => !v) },
-    ...services.map((s) => ({
+  const isAdmin = currentUser.role === 'admin';
+  const isResellerOrAdmin = currentUser.role !== 'customer';
+  const qLower = cmdQuery.trim().toLowerCase();
+
+  type CmdEntry = {
+    id: string;
+    group: 'domains' | 'users' | 'actions' | 'pages' | 'services';
+    label: string;
+    meta?: string;
+    keywords?: string;
+    run: () => void;
+    secondary?: { label: string; run: () => void }[];
+  };
+
+  const quickOpenEphemeral = async () => {
+    const res = await fetch('/api/v1/security/ephemeral-tunnel/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_minutes: 30 }),
+    });
+    if (res.ok) {
+      const d = (await res.json()) as { ephemeral?: { active: boolean; public_url?: string; access_url?: string } };
+      if (d.ephemeral) {
+        setEphemeralInfo(d.ephemeral);
+        if (d.ephemeral.access_url) void navigator.clipboard?.writeText(d.ephemeral.access_url);
+      }
+      showToast('Geçici Panel Tüneli açıldı ve link kopyalandı!');
+    } else {
+      showToast('Geçici tünel açılamadı.');
+    }
+  };
+
+  const quickCloseEphemeral = async () => {
+    const res = await fetch('/api/v1/security/ephemeral-tunnel/close', { method: 'POST' });
+    if (res.ok) {
+      setEphemeralInfo({ active: false });
+      showToast('Geçici Panel Tüneli kapatıldı.');
+    }
+  };
+
+  const quickCreateMagicLink = async () => {
+    const res = await fetch('/api/v1/security/magic-link', { method: 'POST' });
+    if (res.ok) {
+      const d = (await res.json()) as { magic_url?: string };
+      if (d.magic_url) {
+        const full = d.magic_url.startsWith('http') ? d.magic_url : `${window.location.origin}${d.magic_url}`;
+        void navigator.clipboard?.writeText(full);
+        showToast('Tek kullanımlık Magic Login linki (2 dk) kopyalandı!');
+      }
+    }
+  };
+
+  const allCmdEntries: CmdEntry[] = [
+    // 1. Domains (always searchable directly!)
+    ...domains.map((d): CmdEntry => ({
+      id: `dom-${d.id}`,
+      group: 'domains',
+      label: d.name,
+      meta: `${d.runtime_type.toUpperCase()} ${d.runtime_version || ''} · ${d.status}`.trim(),
+      keywords: `${d.name} ${d.runtime_type} ${d.document_root || ''} domain site`,
+      run: () => goPage('domains', d.name),
+      secondary: [
+        { label: 'Dosyalar', run: () => goPage('domains', d.name, 'files') },
+        { label: 'DNS', run: () => goPage('domains', d.name, 'dns') },
+      ],
+    })),
+
+    // 2. Users & Resellers (Admin / Reseller)
+    ...(isResellerOrAdmin
+      ? users.map((u): CmdEntry => ({
+          id: `usr-${u.id}`,
+          group: 'users',
+          label: u.username,
+          meta: `${u.email} · ${u.role}`,
+          keywords: `${u.username} ${u.email} ${u.role} kullanıcı müşteri bayi user`,
+          run: () => {
+            goPage('accounts');
+            showToast(`Kullanıcı: ${u.username} (${u.email})`);
+          },
+          secondary:
+            u.id !== currentUser.id
+              ? [{ label: 'Giriş Yap', run: () => void handleImpersonate(u.id) }]
+              : undefined,
+        }))
+      : []),
+
+    // 3. Quick Actions
+    ...(isAdmin
+      ? [
+          ephemeralInfo?.active
+            ? {
+                id: 'act-eph-close',
+                group: 'actions' as const,
+                label: 'Geçici Panel Tünelini Kapat',
+                meta: ephemeralInfo.public_url || 'Aktif tünel',
+                keywords: 'tunnel tünel kapat ephemeral cloudflared',
+                run: () => void quickCloseEphemeral(),
+              }
+            : {
+                id: 'act-eph-open',
+                group: 'actions' as const,
+                label: 'Geçici Panel Tüneli Aç (30 dk)',
+                meta: 'Knock-to-Open Cloudflare Quick Tunnel',
+                keywords: 'tunnel tünel aç ephemeral cloudflared telegram',
+                run: () => void quickOpenEphemeral(),
+              },
+          {
+            id: 'act-magic',
+            group: 'actions' as const,
+            label: 'Tek Kullanımlık Magic Login Linki Üret (2 dk)',
+            meta: 'Şifresiz 1x giriş linkini panoya kopyala',
+            keywords: 'magic login otomatik giriş şifresiz link telegram',
+            run: () => void quickCreateMagicLink(),
+          },
+          {
+            id: 'act-shield',
+            group: 'actions' as const,
+            label: 'Giriş Kalkanı & Telegram Bot Ayarları',
+            meta: 'Gizli Yol · IP Whitelist · Telegram Guard',
+            keywords: 'stealth gizli kapı whitelist telegram güvenlik kalkan shield',
+            run: () => goPage('security', undefined, 'shield'),
+          },
+          {
+            id: 'act-fw',
+            group: 'actions' as const,
+            label: 'Güvenlik Duvarı (Firewall Kuralları)',
+            meta: 'Güvenlik Merkezi → Firewall',
+            keywords: 'firewall güvenlik duvarı port kural',
+            run: () => goPage('security', undefined, 'firewall'),
+          },
+        ]
+      : []),
+    {
+      id: 'act-sessions',
+      group: 'actions',
+      label: 'Aktif Oturumlar & Uyarı Kanalları',
+      meta: 'Açık cihazları gör / sonlandır',
+      keywords: 'oturum session çıkış revoke cihaz',
+      run: () => goPage('security', undefined, 'alerts'),
+    },
+    { id: 'theme', group: 'actions', label: t('cmd.toggleTheme'), keywords: 'tema dark light gece gündüz', run: toggleTheme },
+    { id: 'lang', group: 'actions', label: t('cmd.toggleLang'), keywords: 'dil tr en language', run: toggleLang },
+    { id: 'console', group: 'actions', label: t('cmd.toggleConsole'), keywords: 'terminal konsol shell', run: () => setConsoleOpen((v) => !v) },
+
+    // 4. Pages (role-filtered)
+    { id: 'pg-overview', group: 'pages', label: t('nav.overview'), run: () => goPage('overview') },
+    { id: 'pg-domains', group: 'pages', label: t('nav.domains'), run: () => goPage('domains') },
+    ...(isAdmin ? [{ id: 'pg-runtimes', group: 'pages' as const, label: t('nav.runtimes'), run: () => goPage('runtimes') }] : []),
+    { id: 'pg-dns', group: 'pages', label: t('nav.dns'), run: () => goPage('dns') },
+    { id: 'pg-mail', group: 'pages', label: t('nav.mail'), run: () => goPage('mail') },
+    { id: 'pg-db', group: 'pages', label: t('nav.databases'), run: () => goPage('databases') },
+    { id: 'pg-backups', group: 'pages', label: t('nav.backups'), run: () => goPage('backups') },
+    { id: 'pg-tunnels', group: 'pages', label: t('nav.tunnels'), run: () => goPage('tunnels') },
+    { id: 'pg-wp', group: 'pages', label: t('nav.wordpress'), run: () => goPage('wordpress') },
+    ...(isResellerOrAdmin ? [{ id: 'pg-sec', group: 'pages' as const, label: t('nav.security'), run: () => goPage('security') }] : []),
+    ...(isAdmin ? [{ id: 'pg-nodes', group: 'pages' as const, label: t('nav.nodes'), run: () => goPage('nodes') }] : []),
+    ...(isAdmin ? [{ id: 'pg-plugins', group: 'pages' as const, label: t('nav.plugins'), run: () => goPage('plugins') }] : []),
+    ...(isResellerOrAdmin
+      ? [
+          { id: 'pg-accounts', group: 'pages' as const, label: t('nav.customers'), run: () => goPage('accounts') },
+          { id: 'pg-packages', group: 'pages' as const, label: t('nav.packages'), run: () => goPage('packages') },
+        ]
+      : []),
+    { id: 'pg-automation', group: 'pages', label: t('nav.automation'), run: () => goPage('automation') },
+    { id: 'pg-about', group: 'pages', label: 'TulparOS Hakkında & Güncellemeler', run: () => goPage('tulparos') },
+
+    // 5. Services
+    ...services.map((s): CmdEntry => ({
       id: `svc-${s.name}`,
-      label: `${s.display_name} (${s.name}) — ${t('services.inspect')}`,
+      group: 'services',
+      label: `${s.display_name} (${s.name})`,
+      meta: `${s.status}${s.port ? ` · :${s.port}` : ''}`,
+      keywords: `${s.display_name} ${s.name} servis service`,
       run: () => setSelectedSvc(s),
     })),
-  ].filter((item) => item.label.toLowerCase().includes(cmdQuery.toLowerCase()));
+  ];
+
+  const cmdItems = allCmdEntries.filter((item) => {
+    if (!qLower) return true;
+    return (
+      item.label.toLowerCase().includes(qLower) ||
+      (item.meta || '').toLowerCase().includes(qLower) ||
+      (item.keywords || '').toLowerCase().includes(qLower)
+    );
+  });
+
+  const cmdGroups: { key: CmdEntry['group']; title: string; items: CmdEntry[] }[] = (
+    [
+      { key: 'domains' as const, title: 'Domainler', items: cmdItems.filter((i) => i.group === 'domains').slice(0, qLower ? 12 : 4) },
+      { key: 'users' as const, title: 'Kullanıcılar & Bayiler', items: cmdItems.filter((i) => i.group === 'users').slice(0, qLower ? 10 : 4) },
+      { key: 'actions' as const, title: 'Hızlı Aksiyonlar', items: cmdItems.filter((i) => i.group === 'actions').slice(0, qLower ? 10 : 5) },
+      { key: 'pages' as const, title: 'Sayfalar', items: cmdItems.filter((i) => i.group === 'pages').slice(0, qLower ? 10 : 6) },
+      { key: 'services' as const, title: 'Servisler', items: cmdItems.filter((i) => i.group === 'services').slice(0, qLower ? 8 : 3) },
+    ]
+  ).filter((g) => g.items.length > 0);
 
   return (
     <div className="app-shell">
@@ -569,7 +766,6 @@ export function App() {
             { icon: Mail, label: t('nav.mail'), page: 'mail' as PageId, highlight: true, adminOnly: false },
             { icon: Network, label: t('nav.dns'), page: 'dns' as PageId, highlight: true, adminOnly: false },
             { icon: Archive, label: t('nav.backups'), page: 'backups' as PageId, highlight: true, adminOnly: false },
-            { icon: Shield, label: t('nav.firewall'), page: 'firewall' as PageId, highlight: true, adminOnly: true },
           ]
             .filter((item) => !item.adminOnly || currentUser.role === 'admin')
             .map((item) => (
@@ -694,6 +890,68 @@ export function App() {
           </div>
 
           <div className="topbar-actions">
+            {isAdmin && routerInfo && (
+              <button
+                type="button"
+                className="btn hide-mobile mono"
+                style={{
+                  height: 30,
+                  padding: '0 9px',
+                  fontSize: 11,
+                  borderColor: routerInfo.running ? 'rgba(16,185,129,0.35)' : undefined,
+                  color: routerInfo.running ? 'var(--status-ok)' : 'var(--text-muted)',
+                }}
+                onClick={() => goPage('tunnels')}
+                title="Dahili Site Router durumu — Tüneller sayfasına git"
+              >
+                <span className={`dot ${routerInfo.running ? 'dot-ok' : 'dot-warn'}`} />
+                <span>Router :{routerInfo.port}</span>
+              </button>
+            )}
+
+            {isAdmin && ephemeralInfo?.active && (
+              <div
+                className="hide-mobile"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  height: 30,
+                  padding: '0 8px',
+                  borderRadius: 7,
+                  border: '1px solid rgba(16,185,129,0.45)',
+                  background: 'var(--status-ok-soft)',
+                  fontSize: 11,
+                }}
+              >
+                <Zap size={11} color="var(--status-ok)" />
+                <span className="mono" style={{ fontWeight: 600, color: 'var(--status-ok)' }}>Geçici Tünel</span>
+                {ephemeralInfo.access_url && (
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    style={{ height: 22, width: 22, padding: 0 }}
+                    title="Geçici Tünel Linkini Kopyala"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(ephemeralInfo.access_url || '');
+                      showToast(t('topbar.copied'));
+                    }}
+                  >
+                    <Copy size={11} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-icon btn-danger-ghost"
+                  style={{ height: 22, width: 22, padding: 0 }}
+                  title="Geçici Tüneli Kapat"
+                  onClick={() => void quickCloseEphemeral()}
+                >
+                  <Power size={11} />
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               className="btn btn-primary"
@@ -796,6 +1054,11 @@ export function App() {
                 <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); goPage('automation'); }}>
                   <span className="nav-item-left"><KeyRound size={14} />{t('nav.automation')}</span>
                 </button>
+                {isResellerOrAdmin && (
+                  <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); goPage('security', undefined, isAdmin ? 'shield' : 'alerts'); }}>
+                    <span className="nav-item-left"><Shield size={14} />Güvenlik &amp; Oturumlar</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="nav-item"
@@ -859,6 +1122,7 @@ export function App() {
               currentUser={currentUser}
               onToast={showToast}
               onGoDomains={() => goPage('domains')}
+              onOpenDomainHub={(domName, tab) => goPage('domains', domName, tab)}
               routeTab={route.tab}
               onTabChange={(tab) => goPage(activePage, undefined, tab)}
             />
@@ -1303,20 +1567,94 @@ export function App() {
 
       {cmdOpen && (
         <div className="modal-backdrop" onClick={() => setCmdOpen(false)}>
-          <div className="cmd-modal" onClick={(e) => e.stopPropagation()}>
-            <input
-              autoFocus
-              className="cmd-input"
-              placeholder={t('cmd.placeholder')}
-              value={cmdQuery}
-              onChange={(e) => setCmdQuery(e.target.value)}
-            />
-            <div className="cmd-list">
-              {cmdItems.map((item) => (
-                <button key={item.id} type="button" className="nav-item" onClick={() => { item.run(); setCmdOpen(false); }}>
-                  <span>{item.label}</span>
-                </button>
+          <div className="cmd-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 14px', borderBottom: '1px solid var(--border-subtle)' }}>
+              <Search size={15} color="var(--text-muted)" />
+              <input
+                autoFocus
+                className="cmd-input"
+                style={{ borderBottom: 'none', paddingLeft: 0 }}
+                placeholder="Domain, kullanıcı, hızlı aksiyon veya servis ara... (örn. servisdefterim.com, admin)"
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && cmdGroups[0]?.items[0]) {
+                    e.preventDefault();
+                    cmdGroups[0].items[0].run();
+                    setCmdOpen(false);
+                  }
+                }}
+              />
+              <span className="kbd">ESC</span>
+            </div>
+            <div className="cmd-list" style={{ maxHeight: 420 }}>
+              {cmdGroups.map((grp) => (
+                <div key={grp.key} style={{ marginBottom: 8 }}>
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.06em',
+                      color: 'var(--text-muted)',
+                      padding: '6px 10px 4px',
+                    }}
+                  >
+                    {grp.title} ({grp.items.length})
+                  </div>
+                  {grp.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="nav-item"
+                      style={{ cursor: 'pointer', justifyContent: 'space-between', gap: 8 }}
+                      onClick={() => {
+                        item.run();
+                        setCmdOpen(false);
+                      }}
+                    >
+                      <span className="nav-item-left" style={{ minWidth: 0, flex: 1 }}>
+                        {item.group === 'domains' && <Globe size={14} color="var(--accent-primary)" />}
+                        {item.group === 'users' && <UserCheck size={14} color="var(--status-ok)" />}
+                        {item.group === 'actions' && <Zap size={14} color="var(--accent-spark)" />}
+                        {item.group === 'pages' && <Layers size={14} color="var(--text-muted)" />}
+                        {item.group === 'services' && <Server size={14} color="var(--text-muted)" />}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
+                          {item.label}
+                        </span>
+                        {item.meta && (
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.meta}
+                          </span>
+                        )}
+                      </span>
+                      {item.secondary && item.secondary.length > 0 && (
+                        <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                          {item.secondary.map((sec) => (
+                            <button
+                              key={sec.label}
+                              type="button"
+                              className="btn"
+                              style={{ padding: '2px 7px', height: 22, fontSize: 10.5 }}
+                              onClick={() => {
+                                sec.run();
+                                setCmdOpen(false);
+                              }}
+                            >
+                              {sec.label}
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ))}
+              {cmdGroups.length === 0 && (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  “{cmdQuery}” için eşleşen domain, kullanıcı veya komut bulunamadı.
+                </div>
+              )}
             </div>
           </div>
         </div>

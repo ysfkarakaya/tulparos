@@ -389,6 +389,126 @@ func (s *Service) Logout(ctx context.Context, sessionHash string) error {
 	return err
 }
 
+// SessionInfo describes an active login session (never exposes raw token or full hash).
+type SessionInfo struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	Role      string `json:"role"`
+	IPAddress string `json:"ip_address"`
+	UserAgent string `json:"user_agent"`
+	Current   bool   `json:"current"`
+	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// CreatePrimaryAdminSession creates a 24h interactive session for the primary active admin (used by single-use Magic Login).
+func (s *Service) CreatePrimaryAdminSession(ctx context.Context, ip, ua string) (string, *User, error) {
+	var id string
+	err := s.store.Reader.QueryRowContext(ctx, `
+		SELECT id FROM users WHERE role = 'admin' AND status = 'active' ORDER BY created_at ASC LIMIT 1
+	`).Scan(&id)
+	if err != nil {
+		return "", nil, errors.New("no active admin account found")
+	}
+	plain, hash, err := auth.GenerateToken(32)
+	if err != nil {
+		return "", nil, err
+	}
+	expiresAt := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	if _, err := s.store.Writer.ExecContext(ctx, `
+		INSERT INTO sessions (token_hash, user_id, ip_address, user_agent, expires_at) VALUES (?, ?, ?, ?, ?)
+	`, hash, id, ip, ua, expiresAt); err != nil {
+		return "", nil, err
+	}
+	u, err := s.GetUserByID(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	s.RecordAudit(ctx, u.Username, "", "auth.magic_login", u.Username, ip, "")
+	return plain, u, nil
+}
+
+// ListActiveSessions lists active sessions (Admin sees all; Reseller/Customer see their own).
+func (s *Service) ListActiveSessions(ctx context.Context, ac *AuthContext) ([]SessionInfo, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, now)
+
+	var rows *sql.Rows
+	var err error
+	if ac.User.Role == RoleAdmin {
+		rows, err = s.store.Reader.QueryContext(ctx, `
+			SELECT s.token_hash, s.user_id, u.username, u.role, COALESCE(s.ip_address,''), COALESCE(s.user_agent,''), s.created_at, s.expires_at
+			FROM sessions s JOIN users u ON u.id = s.user_id
+			ORDER BY s.created_at DESC LIMIT 100
+		`)
+	} else {
+		rows, err = s.store.Reader.QueryContext(ctx, `
+			SELECT s.token_hash, s.user_id, u.username, u.role, COALESCE(s.ip_address,''), COALESCE(s.user_agent,''), s.created_at, s.expires_at
+			FROM sessions s JOIN users u ON u.id = s.user_id
+			WHERE s.user_id = ?
+			ORDER BY s.created_at DESC LIMIT 50
+		`, ac.User.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []SessionInfo{}
+	for rows.Next() {
+		var th string
+		var si SessionInfo
+		if rows.Scan(&th, &si.UserID, &si.Username, &si.Role, &si.IPAddress, &si.UserAgent, &si.CreatedAt, &si.ExpiresAt) == nil {
+			if len(th) > 16 {
+				si.ID = th[:16]
+			} else {
+				si.ID = th
+			}
+			si.Current = ac.SessionHash != "" && th == ac.SessionHash
+			out = append(out, si)
+		}
+	}
+	return out, nil
+}
+
+// RevokeSessionByID deletes a session by its ID prefix (enforcing tenant ownership unless Admin).
+func (s *Service) RevokeSessionByID(ctx context.Context, ac *AuthContext, idPrefix string) error {
+	if len(idPrefix) < 8 {
+		return errors.New("invalid session id")
+	}
+	if ac.User.Role == RoleAdmin {
+		_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash LIKE ?`, idPrefix+"%")
+		return err
+	}
+	_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash LIKE ? AND user_id = ?`, idPrefix+"%", ac.User.ID)
+	return err
+}
+
+// RevokeAllSessions revokes all active sessions (for Admin: system-wide; for others: own sessions), optionally keeping current.
+func (s *Service) RevokeAllSessions(ctx context.Context, actor *User, keepSessionHash string) (int64, error) {
+	var res sql.Result
+	var err error
+	if actor == nil || actor.Role == RoleAdmin {
+		if keepSessionHash != "" {
+			res, err = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash != ?`, keepSessionHash)
+		} else {
+			res, err = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions`)
+		}
+	} else {
+		if keepSessionHash != "" {
+			res, err = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, actor.ID, keepSessionHash)
+		} else {
+			res, err = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, actor.ID)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // Impersonate switches the active session to a managed target user (Admin->any, Reseller->own customer).
 func (s *Service) Impersonate(ctx context.Context, ac *AuthContext, targetUserID, ip string) (*User, error) {
 	if ac.SessionHash == "" {

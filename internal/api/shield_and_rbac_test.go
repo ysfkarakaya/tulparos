@@ -362,3 +362,135 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 		t.Fatalf("SECURITY BREACH: customerA was allowed to create a panel-wide backup!")
 	}
 }
+
+func TestTelegramAutoChatIDMagicLoginAndSessions(t *testing.T) {
+	srv, cleanup := newTestAPIServer(t)
+	defer cleanup()
+
+	// Setup admin
+	rec := doReq(srv, "POST", "/api/v1/auth/setup", "", map[string]any{
+		"username": "rootadmin", "email": "root@magic.test", "password": "StrongPass#2026", "locale": "tr", "seed_demo": false,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var setupRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupRes)
+	adminTok := setupRes.Token
+
+	// 1. Mock Telegram getUpdates -> Auto Chat ID Detection
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "getUpdates") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":101,"message":{"chat":{"id":77441122,"username":"yusuf_op","first_name":"Yusuf"},"text":"/start"}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+	origTG := modules.TelegramAPIBaseURL
+	modules.TelegramAPIBaseURL = tgSrv.URL
+	defer func() { modules.TelegramAPIBaseURL = origTG }()
+
+	recDet := doReq(srv, "POST", "/api/v1/security/telegram/detect-chat-id", adminTok, map[string]any{
+		"bot_token": "99999:MOCKBOTTOKEN",
+	}, nil)
+	if recDet.Code != http.StatusOK {
+		t.Fatalf("detect chat id failed: %d %s", recDet.Code, recDet.Body.String())
+	}
+	var detRes struct {
+		ChatID string `json:"chat_id"`
+		Sender string `json:"sender"`
+	}
+	_ = json.Unmarshal(recDet.Body.Bytes(), &detRes)
+	if detRes.ChatID != "77441122" || detRes.Sender == "" {
+		t.Fatalf("unexpected detected chat: %+v", detRes)
+	}
+
+	// 2. Generate single-use Magic Login link (even with stealth enabled!)
+	recSave := doReq(srv, "PUT", "/api/v1/security/shield", adminTok, map[string]any{
+		"stealth_enabled":   true,
+		"stealth_path":      "/gizli-magic-kapi",
+		"stealth_drop_mode": "404",
+	}, nil)
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("enable stealth failed: %d %s", recSave.Code, recSave.Body.String())
+	}
+	recKnock := doReq(srv, "GET", "/gizli-magic-kapi", "", nil, nil)
+	gateCookie := recKnock.Result().Cookies()[0]
+
+	recMagic := doReq(srv, "POST", "/api/v1/security/magic-link", adminTok, nil, nil, gateCookie)
+	if recMagic.Code != http.StatusOK {
+		t.Fatalf("create magic link failed: %d %s", recMagic.Code, recMagic.Body.String())
+	}
+	var magicRes struct {
+		MagicURL string `json:"magic_url"`
+	}
+	_ = json.Unmarshal(recMagic.Body.Bytes(), &magicRes)
+	if !strings.Contains(magicRes.MagicURL, "/api/v1/auth/magic?token=") {
+		t.Fatalf("unexpected magic URL: %s", magicRes.MagicURL)
+	}
+	magicPath := magicRes.MagicURL[strings.Index(magicRes.MagicURL, "/api/v1/auth/magic"):]
+
+	// First use succeeds (302 + sets tulpar_session & tulpar_gate cookies!)
+	recUse1 := doReq(srv, "GET", magicPath, "", nil, nil)
+	if recUse1.Code != http.StatusFound {
+		t.Fatalf("expected 302 on first magic login, got %d (%s)", recUse1.Code, recUse1.Body.String())
+	}
+	var magicSessionCookie, magicGateCookie *http.Cookie
+	for _, c := range recUse1.Result().Cookies() {
+		if c.Name == "tulpar_session" {
+			magicSessionCookie = c
+		}
+		if c.Name == "tulpar_gate" {
+			magicGateCookie = c
+		}
+	}
+	if magicSessionCookie == nil || magicGateCookie == nil {
+		t.Fatalf("expected both tulpar_session and tulpar_gate cookies, got %+v", recUse1.Result().Cookies())
+	}
+	// Verify magic session works on /api/v1/auth/me!
+	recMe := doReq(srv, "GET", "/api/v1/auth/me", "", nil, nil, magicSessionCookie, magicGateCookie)
+	if recMe.Code != http.StatusOK {
+		t.Fatalf("magic session auth/me failed: %d %s", recMe.Code, recMe.Body.String())
+	}
+
+	// Second use (replay attack) MUST fail with 404!
+	recUse2 := doReq(srv, "GET", magicPath, "", nil, nil)
+	if recUse2.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on magic token replay, got %d", recUse2.Code)
+	}
+
+	// 3. Active Sessions: list (should have >= 2 sessions: adminTok + magicSession), revoke single, revoke all others!
+	recSess := doReq(srv, "GET", "/api/v1/auth/sessions", adminTok, nil, nil, gateCookie)
+	if recSess.Code != http.StatusOK {
+		t.Fatalf("list sessions failed: %d %s", recSess.Code, recSess.Body.String())
+	}
+	var sessRes struct {
+		Sessions []struct {
+			ID      string `json:"id"`
+			Current bool   `json:"current"`
+		} `json:"sessions"`
+	}
+	_ = json.Unmarshal(recSess.Body.Bytes(), &sessRes)
+	if len(sessRes.Sessions) < 2 {
+		t.Fatalf("expected at least 2 active sessions, got %d", len(sessRes.Sessions))
+	}
+
+	// Revoke all other sessions -> magicSession MUST immediately become invalid (401), adminTok stays valid (200)!
+	recRevAll := doReq(srv, "POST", "/api/v1/auth/sessions/revoke-all", adminTok, map[string]any{"keep_current": true}, nil, gateCookie)
+	if recRevAll.Code != http.StatusOK {
+		t.Fatalf("revoke-all failed: %d %s", recRevAll.Code, recRevAll.Body.String())
+	}
+	recMagicDead := doReq(srv, "GET", "/api/v1/auth/me", "", nil, nil, magicSessionCookie, magicGateCookie)
+	if recMagicDead.Code != http.StatusUnauthorized {
+		t.Fatalf("expected revoked magic session to return 401, got %d", recMagicDead.Code)
+	}
+	recAdminAlive := doReq(srv, "GET", "/api/v1/auth/me", adminTok, nil, nil, gateCookie)
+	if recAdminAlive.Code != http.StatusOK {
+		t.Fatalf("expected current admin session to stay alive, got %d", recAdminAlive.Code)
+	}
+}

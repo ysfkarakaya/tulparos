@@ -27,7 +27,7 @@
     "ecosystem": "ECOSYSTEM",
     "tunnels": "Tunnels & Git",
     "wordpress": "WordPress & Migrate",
-    "security": "Security & Uptime",
+    "security": "Security Center",
     "nodes": "Cluster & Limits",
     "tulparos": "TulparOS & Updates",
     "soon": "Phase 3–4",
@@ -517,7 +517,7 @@
     "cronRan": "Cron job executed and history recorded."
   },
   "topbar": {
-    "searchPlaceholder": "Search domains, services, or run command...",
+    "searchPlaceholder": "Search domains, users, actions or services...",
     "refresh": "Refresh",
     "quickCreate": "Quick Create",
     "terminal": "Console",

@@ -27,7 +27,7 @@
     "ecosystem": "EKOSİSTEM",
     "tunnels": "Tüneller & Git",
     "wordpress": "WordPress & Göç",
-    "security": "Güvenlik & Uptime",
+    "security": "Güvenlik Merkezi",
     "nodes": "Sunucu Kümesi",
     "tulparos": "TulparOS & Güncellemeler",
     "soon": "Faz 3–4",
@@ -517,7 +517,7 @@
     "cronRan": "Cron görevi çalıştırıldı ve geçmiş kaydedildi."
   },
   "topbar": {
-    "searchPlaceholder": "Domain, servis ara veya komut çalıştır...",
+    "searchPlaceholder": "Domain, kullanıcı, aksiyon veya servis ara...",
     "refresh": "Yenile",
     "quickCreate": "Hızlı Oluştur",
     "terminal": "Konsol",
