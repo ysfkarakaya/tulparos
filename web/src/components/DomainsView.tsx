@@ -17,21 +17,23 @@ import {
   Save,
   Trash2,
   Wrench,
-  X,
 } from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, SSHKeyItem } from '../types';
+import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
   onToast: (msg: string) => void;
+  onOpenRuntimes?: () => void;
 }
 
 const ALL_PHP_EXTS = ['opcache', 'mbstring', 'zip', 'gd', 'imagick', 'intl', 'pdo_mysql', 'pdo_pgsql', 'redis', 'curl'];
 
-export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
+export function DomainsView({ uiSlots, onToast, onOpenRuntimes }: DomainsViewProps) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [runtimes, setRuntimes] = useState<RuntimeVersion[]>([]);
   const [selected, setSelected] = useState<DomainItem | null>(null);
   const [hubTab, setHubTab] = useState<'web' | 'files' | 'ssh' | 'plugins'>('web');
   const [createOpen, setCreateOpen] = useState(false);
@@ -40,7 +42,9 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
   const [newName, setNewName] = useState('');
   const [newRuntime, setNewRuntime] = useState<'static' | 'php' | 'node' | 'python' | 'proxy'>('php');
   const [newVersion, setNewVersion] = useState('8.3');
-  const [newProxy, setNewProxy] = useState('127.0.0.1:3000');
+  const [newProxy, setNewProxy] = useState('http://127.0.0.1:3000');
+  const [newAutoSSL, setNewAutoSSL] = useState(true);
+  const [newForceHTTPS, setNewForceHTTPS] = useState(true);
 
   // Hub state
   const [caddyfile, setCaddyfile] = useState('');
@@ -63,8 +67,32 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
     }
   }, [selected]);
 
+  const loadRuntimes = useCallback(async () => {
+    const res = await fetch('/api/v1/runtimes');
+    if (res.ok) {
+      const list = ((await res.json()) as { runtimes: RuntimeVersion[] }).runtimes || [];
+      setRuntimes(list);
+      const defPhp = list.find((r) => r.engine === 'php' && r.status !== 'available' && r.is_default)
+        || list.find((r) => r.engine === 'php' && r.status !== 'available');
+      if (defPhp) {
+        setNewVersion((prev) => prev || defPhp.channel);
+      }
+    }
+  }, []);
+
+  const installedForEngine = (engine: string) =>
+    runtimes.filter((r) => r.engine === engine && r.status !== 'available');
+
+  const handleEngineChange = (eng: DomainItem['runtime_type']) => {
+    setNewRuntime(eng);
+    const list = installedForEngine(eng);
+    const def = list.find((r) => r.is_default) || list[0];
+    setNewVersion(def ? def.channel : '');
+  };
+
   useEffect(() => {
     void loadDomains();
+    void loadRuntimes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -94,18 +122,19 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
     void loadSSHKeys();
   }, [selected, loadCaddyfile, loadFiles, loadSSHKeys]);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreate = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!newName.trim()) return;
     const res = await fetch('/api/v1/domains', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: newName,
+        name: newName.trim(),
         runtime_type: newRuntime,
-        runtime_version: newVersion,
+        runtime_version: newRuntime === 'static' || newRuntime === 'proxy' ? '' : newVersion,
         proxy_target: newProxy,
-        ssl_enabled: true,
-        force_https: true,
+        ssl_enabled: newAutoSSL,
+        force_https: newForceHTTPS,
       }),
     });
     const data = (await res.json()) as { domain?: DomainItem; error?: string };
@@ -275,6 +304,7 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
                 <Wrench size={12} />
                 {t('domains.maintenance')}
               </button>
+              <InfoTip text={t('tips.maintenanceMode')} />
               <button type="button" className="btn" onClick={() => void deleteDomain(selected)}>
                 <Trash2 size={12} />
               </button>
@@ -303,13 +333,21 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
           <section className="grid-hero">
             <div className="card form-stack">
               <h3 className="section-title">{t('domains.runtimeConfig')}</h3>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <label className="field">
-                  <span>Runtime</span>
+                  <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
                   <select
                     className="input"
                     value={selected.runtime_type}
-                    onChange={(e) => void patchDomain({ runtime_type: e.target.value as DomainItem['runtime_type'] })}
+                    onChange={(e) => {
+                      const nextEng = e.target.value as DomainItem['runtime_type'];
+                      const inst = installedForEngine(nextEng);
+                      const def = inst.find((r) => r.is_default) || inst[0];
+                      void patchDomain({
+                        runtime_type: nextEng,
+                        runtime_version: def ? def.channel : selected.runtime_version,
+                      });
+                    }}
                   >
                     <option value="php">PHP</option>
                     <option value="static">Static HTML / SPA</option>
@@ -319,30 +357,40 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Version</span>
+                  <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
                   <select
                     className="input mono"
                     value={selected.runtime_version}
+                    disabled={selected.runtime_type === 'static' || selected.runtime_type === 'proxy'}
                     onChange={(e) => void patchDomain({ runtime_version: e.target.value })}
                   >
-                    <option value="8.4">PHP 8.4</option>
-                    <option value="8.3">PHP 8.3</option>
-                    <option value="8.2">PHP 8.2</option>
-                    <option value="8.1">PHP 8.1</option>
-                    <option value="22">Node 22 LTS</option>
-                    <option value="3.12">Python 3.12</option>
+                    {installedForEngine(selected.runtime_type).map((r) => (
+                      <option key={r.id} value={r.channel}>
+                        {r.engine.toUpperCase()} {r.channel} ({r.installed_version}){r.is_default ? ` • ${t('common.default')}` : ''}
+                      </option>
+                    ))}
+                    {selected.runtime_version &&
+                      !installedForEngine(selected.runtime_type).some((r) => r.channel === selected.runtime_version) && (
+                        <option value={selected.runtime_version}>{selected.runtime_version}</option>
+                      )}
                   </select>
+                  {onOpenRuntimes && (
+                    <button type="button" className="link-btn" onClick={onOpenRuntimes}>
+                      {t('domains.manageVersionsLink')}
+                    </button>
+                  )}
                 </label>
               </div>
 
-              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                 <label className="check-box">
                   <input
                     type="checkbox"
                     checked={selected.ssl_enabled}
                     onChange={(e) => void patchDomain({ ssl_enabled: e.target.checked })}
                   />
-                  <span>Auto SSL (Let's Encrypt / Caddy)</span>
+                  <span>{t('domains.autoSSL')}</span>
+                  <InfoTip text={t('tips.autoSSL')} />
                 </label>
                 <label className="check-box">
                   <input
@@ -350,7 +398,8 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
                     checked={selected.force_https}
                     onChange={(e) => void patchDomain({ force_https: e.target.checked })}
                   />
-                  <span>Force HTTPS</span>
+                  <span>{t('domains.forceHTTPS')}</span>
+                  <InfoTip text={t('tips.forceHTTPS')} />
                 </label>
               </div>
 
@@ -476,7 +525,10 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
         {hubTab === 'ssh' && (
           <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 className="section-title">SSH & Git Deploy Keys (ed25519)</h3>
+              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>SSH & Git Deploy Keys (ed25519)</span>
+                <InfoTip text={t('tips.deployKey')} />
+              </h3>
               <button type="button" className="btn btn-primary" onClick={() => void generateDeployKey()}>
                 <KeyRound size={13} />
                 {t('domains.genDeployKey')}
@@ -521,35 +573,39 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
         {hubTab === 'plugins' && <PluginSlotList slots={uiSlots} slotName="domain.tabs" />}
 
         {/* Code Editor Modal */}
-        {editingFile && (
-          <div className="modal-backdrop" onClick={() => setEditingFile(null)}>
-            <div className="cmd-modal" style={{ width: 760, padding: 16 }} onClick={(e) => e.stopPropagation()}>
-              <div className="section-head">
-                <span className="mono" style={{ fontWeight: 600 }}>{editingFile.path}</span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className="btn btn-primary" onClick={() => void saveEditor()}>
-                    <Save size={13} /> {t('packages.save')}
-                  </button>
-                  <button type="button" className="btn btn-icon" onClick={() => setEditingFile(null)}>
-                    <X size={14} />
-                  </button>
-                </div>
-              </div>
-              <textarea
-                className="input mono"
-                rows={18}
-                value={editingFile.content}
-                onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    void saveEditor();
-                  }
-                }}
-              />
-            </div>
-          </div>
-        )}
+        <Modal
+          open={Boolean(editingFile)}
+          onClose={() => setEditingFile(null)}
+          title={<span className="mono">{editingFile?.path}</span>}
+          subtitle={t('domains.editFileSub')}
+          icon={<Code2 size={16} />}
+          size="lg"
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditingFile(null)}>
+                {t('common.cancel')}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => void saveEditor()}>
+                <Save size={13} /> {t('packages.save')}
+              </button>
+            </>
+          }
+        >
+          {editingFile && (
+            <textarea
+              className="input mono"
+              rows={18}
+              value={editingFile.content}
+              onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                  e.preventDefault();
+                  void saveEditor();
+                }
+              }}
+            />
+          )}
+        </Modal>
       </div>
     );
   }
@@ -611,45 +667,130 @@ export function DomainsView({ uiSlots, onToast }: DomainsViewProps) {
         </div>
       )}
 
-      {createOpen && (
-        <div className="backdrop" onClick={() => setCreateOpen(false)}>
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h3 style={{ margin: 0 }}>{t('domains.newDomain')}</h3>
-              <button type="button" className="btn btn-icon" onClick={() => setCreateOpen(false)}>
-                <X size={14} />
-              </button>
-            </div>
-            <form className="form-stack" onSubmit={handleCreate}>
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={t('domains.newDomain')}
+        subtitle={t('domains.modalSubtitle')}
+        icon={<Globe size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!newName.trim()}
+              onClick={() => void handleCreate()}
+            >
+              <Plus size={13} />
+              {t('domains.newDomain')}
+            </button>
+          </>
+        }
+      >
+        <form id="create-domain-form" className="form-stack" onSubmit={handleCreate}>
+          <label className="field">
+            <FieldLabel label={t('domains.domainName')} tip={t('tips.domainName')} />
+            <input
+              className="input mono"
+              placeholder="example.com"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              autoFocus
+              required
+            />
+          </label>
+
+          <div className="form-grid-2">
+            <label className="field">
+              <FieldLabel label={t('domains.engineLabel')} tip={t('tips.runtimeEngine')} />
+              <select
+                className="input"
+                value={newRuntime}
+                onChange={(e) => handleEngineChange(e.target.value as DomainItem['runtime_type'])}
+              >
+                <option value="php">PHP</option>
+                <option value="static">Static HTML / SPA</option>
+                <option value="node">Node.js (Reverse Proxy)</option>
+                <option value="python">Python (Reverse Proxy)</option>
+                <option value="proxy">Custom Reverse Proxy</option>
+              </select>
+            </label>
+
+            {(newRuntime === 'php' || newRuntime === 'node' || newRuntime === 'python') && (
               <label className="field">
-                <span>Domain Name</span>
-                <input className="input mono" placeholder="example.com" value={newName} onChange={(e) => setNewName(e.target.value)} required />
-              </label>
-              <label className="field">
-                <span>Runtime</span>
-                <select className="input" value={newRuntime} onChange={(e) => setNewRuntime(e.target.value as DomainItem['runtime_type'])}>
-                  <option value="php">PHP</option>
-                  <option value="static">Static HTML / SPA</option>
-                  <option value="node">Node.js (Reverse Proxy)</option>
-                  <option value="python">Python (Reverse Proxy)</option>
-                  <option value="proxy">Custom Reverse Proxy</option>
+                <FieldLabel label={t('domains.versionLabel')} tip={t('tips.runtimeVersion')} />
+                <select
+                  className="input mono"
+                  value={newVersion}
+                  onChange={(e) => setNewVersion(e.target.value)}
+                >
+                  {installedForEngine(newRuntime).length === 0 ? (
+                    <option value="">{t('domains.noInstalledVersions')}</option>
+                  ) : (
+                    installedForEngine(newRuntime).map((r) => (
+                      <option key={r.id} value={r.channel}>
+                        {r.engine.toUpperCase()} {r.channel} ({r.installed_version})
+                        {r.is_default ? ` • ${t('common.default')}` : ''}
+                      </option>
+                    ))
+                  )}
                 </select>
+                {onOpenRuntimes && (
+                  <div className="field-hint">
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        setCreateOpen(false);
+                        onOpenRuntimes();
+                      }}
+                    >
+                      {t('domains.manageVersionsLink')}
+                    </button>
+                  </div>
+                )}
               </label>
-              <label className="field">
-                <span>Version</span>
-                <input className="input mono" value={newVersion} onChange={(e) => setNewVersion(e.target.value)} />
-              </label>
-              {(newRuntime === 'node' || newRuntime === 'python' || newRuntime === 'proxy') && (
-                <label className="field">
-                  <span>Proxy Target</span>
-                  <input className="input mono" value={newProxy} onChange={(e) => setNewProxy(e.target.value)} />
-                </label>
-              )}
-              <button type="submit" className="btn btn-primary">{t('domains.newDomain')}</button>
-            </form>
+            )}
           </div>
-        </div>
-      )}
+
+          {(newRuntime === 'node' || newRuntime === 'python' || newRuntime === 'proxy') && (
+            <label className="field">
+              <FieldLabel label={t('domains.proxyTargetLabel')} tip={t('tips.proxyTarget')} />
+              <input
+                className="input mono"
+                placeholder="http://127.0.0.1:3000"
+                value={newProxy}
+                onChange={(e) => setNewProxy(e.target.value)}
+              />
+            </label>
+          )}
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <FieldLabel label={t('domains.autoSSL')} tip={t('tips.autoSSL')} />
+              <ToggleSwitch checked={newAutoSSL} onChange={setNewAutoSSL} ariaLabel="Auto SSL" />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <FieldLabel label={t('domains.forceHTTPS')} tip={t('tips.forceHTTPS')} />
+              <ToggleSwitch checked={newForceHTTPS} onChange={setNewForceHTTPS} ariaLabel="Force HTTPS" />
+            </div>
+          </div>
+        </form>
+      </Modal>
     </section>
   );
 }

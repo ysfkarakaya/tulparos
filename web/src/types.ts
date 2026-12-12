@@ -270,3 +270,20 @@ export interface ActiveSlotItem {
   badge?: string;
   config: Record<string, unknown>;
 }
+
+export interface RuntimeVersion {
+  id: string;
+  engine: 'php' | 'node' | 'python';
+  channel: string;
+  installed_version: string;
+  latest_version: string;
+  status: 'installed' | 'available' | 'update_available';
+  is_default: boolean;
+  auto_update: boolean;
+  eol_date: string;
+  install_path: string;
+  memory_limit: string;
+  upload_max_filesize: string;
+  max_execution_time: number;
+  domains_using: number;
+}

@@ -45,6 +45,7 @@ import { HostingModulesView, type HostingModulePage } from './components/Hosting
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
 import { PluginsView } from './components/PluginsView';
+import { RuntimesView } from './components/RuntimesView';
 import type {
   ActiveSlotItem,
   AuditItem,
@@ -58,7 +59,7 @@ import type {
   User,
 } from './types';
 
-type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
+type PageId = 'overview' | 'domains' | 'runtimes' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
 
 function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
@@ -407,6 +408,7 @@ export function App() {
   const pageTitleMap: Record<PageId, string> = {
     overview: t('nav.overview'),
     domains: t('nav.domains'),
+    runtimes: t('nav.runtimes'),
     accounts: t('nav.customers'),
     packages: t('nav.packages'),
     automation: t('nav.automation'),
@@ -421,6 +423,7 @@ export function App() {
   const cmdItems = [
     { id: 'pg-overview', label: t('nav.overview'), run: () => goPage('overview') },
     { id: 'pg-domains', label: t('nav.domains'), run: () => goPage('domains') },
+    { id: 'pg-runtimes', label: t('nav.runtimes'), run: () => goPage('runtimes') },
     { id: 'pg-dns', label: t('nav.dns'), run: () => goPage('dns') },
     { id: 'pg-mail', label: t('nav.mail'), run: () => goPage('mail') },
     { id: 'pg-db', label: t('nav.databases'), run: () => goPage('databases') },
@@ -493,6 +496,12 @@ export function App() {
               {t('nav.domains')}
             </span>
             <span className="kbd tabular">{overview?.hosting_summary.domains ?? 0}</span>
+          </button>
+          <button type="button" className={`nav-item ${activePage === 'runtimes' ? 'active' : ''}`} onClick={() => goPage('runtimes')}>
+            <span className="nav-item-left">
+              <Cpu size={15} strokeWidth={1.6} />
+              {t('nav.runtimes')}
+            </span>
           </button>
 
           <div className="nav-label">{t('nav.admin')}</div>
@@ -738,7 +747,11 @@ export function App() {
         </header>
 
         <main className="content-scroll">
-          {activePage === 'domains' && <DomainsView uiSlots={uiSlots} onToast={showToast} />}
+          {activePage === 'domains' && (
+            <DomainsView uiSlots={uiSlots} onToast={showToast} onOpenRuntimes={() => goPage('runtimes')} />
+          )}
+
+          {activePage === 'runtimes' && <RuntimesView me={currentUser} onToast={showToast} />}
 
           {(activePage === 'dns' ||
             activePage === 'mail' ||

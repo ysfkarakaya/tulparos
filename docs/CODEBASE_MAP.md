@@ -57,6 +57,7 @@ internal/
     handlers_faz2.go
     handlers_faz3.go
     handlers_faz4.go
+    handlers_runtimes.go
     openapi.go
     server_test.go
     server.go
@@ -76,6 +77,7 @@ internal/
       002_auth_rbac.sql
       003_plugins_domains.sql
       004_hosting_modules.sql
+      005_runtimes.sql
     db_test.go
     db.go
   filemgr/
@@ -97,6 +99,8 @@ internal/
   modules/
     hosting_test.go
     hosting.go
+    runtimes_test.go
+    runtimes.go
   osadapter/
     adapter_test.go
     adapter.go
@@ -137,11 +141,14 @@ web/
       PackagesView.tsx
       PluginSlot.tsx
       PluginsView.tsx
+      RuntimesView.tsx
+      UI.tsx
     locales/
       en.json
       tr.json
     styles/
       tokens.css
+    api.ts
     App.tsx
     i18n.ts
     main.tsx
@@ -151,629 +158,251 @@ web/
 
 # Files
 
-## File: internal/api/handlers_faz4.go
+## File: internal/api/handlers_runtimes.go
 ```go
 package api
 ⋮----
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"github.com/go-chi/chi/v5"
 	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
 )
 ⋮----
-// --- DNS ---
+func (s *Server) runtimesBaseDir() string
 ⋮----
-func (s *Server) handleListDNS(w http.ResponseWriter, r *http.Request)
+func (s *Server) handleListRuntimes(w http.ResponseWriter, r *http.Request)
 ⋮----
-func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request)
+func (s *Server) handleCheckRuntimeUpdates(w http.ResponseWriter, r *http.Request)
 ⋮----
-var req modules.DNSRecord
+func (s *Server) handleInstallRuntime(w http.ResponseWriter, r *http.Request)
 ⋮----
-func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request)
+func (s *Server) handleSetDefaultRuntime(w http.ResponseWriter, r *http.Request)
 ⋮----
-func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleExportBIND(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- Mail (Stalwart + DKIM/SPF/DMARC + SMTP Relay) ---
-⋮----
-func (s *Server) handleListMailboxes(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request)
+func (s *Server) handlePatchRuntime(w http.ResponseWriter, r *http.Request)
 ⋮----
 var req struct {
-		LocalPart   string `json:"local_part"`
-		Password    string `json:"password"`
-		QuotaMB     int    `json:"quota_mb"`
-		HourlyLimit int    `json:"hourly_limit"`
-		ForwardTo   string `json:"forward_to"`
+		AutoUpdate        bool   `json:"auto_update"`
+		MemoryLimit       string `json:"memory_limit"`
+		UploadMaxFilesize string `json:"upload_max_filesize"`
+		MaxExecutionTime  int    `json:"max_execution_time"`
 	}
 ⋮----
-func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMailHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleGetSMTPRelay(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleSaveSMTPRelay(w http.ResponseWriter, r *http.Request)
-⋮----
-var cfg modules.SMTPRelayConfig
-⋮----
-// --- Databases (MariaDB / PostgreSQL / Valkey) ---
-⋮----
-func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Engine       string `json:"engine"`
-		DBName       string `json:"db_name"`
-		DBUser       string `json:"db_user"`
-		Password     string `json:"password"`
-		RemoteAccess bool   `json:"remote_access"`
-	}
-⋮----
-func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		RemoteAccess bool `json:"remote_access"`
-	}
-⋮----
-func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- SFTPGo Chroot ---
-⋮----
-func (s *Server) handleListSFTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID string `json:"domain_id"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		QuotaMB  int    `json:"quota_mb"`
-		ReadOnly bool   `json:"read_only"`
-	}
-⋮----
-var dom *core.Domain
-⋮----
-func (s *Server) handleDeleteSFTP(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- Backups & Snapshots (Restic) ---
-⋮----
-func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		DomainID string `json:"domain_id"`
-		Target   string `json:"target"`
-		Scope    string `json:"scope"`
-	}
-⋮----
-func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- Unified Firewall (Windows Defender / Linux UFW / Sandbox) ---
-⋮----
-func (s *Server) handleListFirewall(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleAddFirewall(w http.ResponseWriter, r *http.Request)
-⋮----
-var rule osadapter.FirewallRule
-⋮----
-func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request)
-⋮----
-// --- Cron / Task Scheduler with Run Now & Execution History ---
-⋮----
-func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request)
-⋮----
-var req struct {
-		Name     string `json:"name"`
-		Schedule string `json:"schedule"`
-		Command  string `json:"command"`
-	}
-⋮----
-func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request)
+func (s *Server) handleUninstallRuntime(w http.ResponseWriter, r *http.Request)
 ```
 
-## File: internal/db/migrations/004_hosting_modules.sql
+## File: internal/db/migrations/005_runtimes.sql
 ```sql
--- 004_hosting_modules.sql: First-Party Hosting Modules (DNS, Mail/Stalwart, MariaDB/PostgreSQL/Valkey, SFTPGo, Restic Backups, Cron Jobs)
-CREATE TABLE IF NOT EXISTS dns_records (
-    id          TEXT PRIMARY KEY,
-    domain_id   TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
-    record_type TEXT NOT NULL CHECK (record_type IN ('A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS')),
-    name        TEXT NOT NULL,
-    value       TEXT NOT NULL,
-    ttl         INTEGER NOT NULL DEFAULT 3600,
-    priority    INTEGER NOT NULL DEFAULT 0,
-    proxied     INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+-- 005_runtimes.sql: Advanced PHP / Node.js / Python Runtime Version Manager with Auto-Update & php.ini settings
+CREATE TABLE IF NOT EXISTS runtimes (
+    id                  TEXT PRIMARY KEY,
+    engine              TEXT NOT NULL CHECK (engine IN ('php', 'node', 'python')),
+    channel             TEXT NOT NULL,
+    installed_version   TEXT NOT NULL DEFAULT '',
+    latest_version      TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('installed', 'available', 'update_available')),
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    auto_update         INTEGER NOT NULL DEFAULT 0,
+    eol_date            TEXT NOT NULL DEFAULT '',
+    install_path        TEXT NOT NULL DEFAULT '',
+    memory_limit        TEXT NOT NULL DEFAULT '256M',
+    upload_max_filesize TEXT NOT NULL DEFAULT '64M',
+    max_execution_time  INTEGER NOT NULL DEFAULT 60,
+    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_dns_domain ON dns_records(domain_id);
-CREATE TABLE IF NOT EXISTS mailboxes (
-    id                    TEXT PRIMARY KEY,
-    domain_id             TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
-    address               TEXT NOT NULL UNIQUE,
-    password_hash         TEXT NOT NULL,
-    quota_mb              INTEGER NOT NULL DEFAULT 1024,
-    used_mb               INTEGER NOT NULL DEFAULT 0,
-    forward_to            TEXT NOT NULL DEFAULT '',
-    autoresponder_enabled INTEGER NOT NULL DEFAULT 0,
-    autoresponder_subject TEXT NOT NULL DEFAULT '',
-    autoresponder_body    TEXT NOT NULL DEFAULT '',
-    hourly_limit          INTEGER NOT NULL DEFAULT 100,
-    status                TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_mailboxes_domain ON mailboxes(domain_id);
-CREATE TABLE IF NOT EXISTS hosted_databases (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id     TEXT REFERENCES domains(id) ON DELETE SET NULL,
-    engine        TEXT NOT NULL CHECK (engine IN ('mariadb', 'postgresql', 'valkey')),
-    db_name       TEXT NOT NULL UNIQUE,
-    db_user       TEXT NOT NULL,
-    password_enc  TEXT NOT NULL,
-    remote_access INTEGER NOT NULL DEFAULT 0,
-    size_mb       REAL NOT NULL DEFAULT 0.2,
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS idx_hosted_db_user ON hosted_databases(user_id);
-CREATE TABLE IF NOT EXISTS sftp_accounts (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id    TEXT REFERENCES domains(id) ON DELETE CASCADE,
-    username     TEXT NOT NULL UNIQUE,
-    password_enc TEXT NOT NULL,
-    home_dir     TEXT NOT NULL,
-    quota_mb     INTEGER NOT NULL DEFAULT 5120,
-    read_only    INTEGER NOT NULL DEFAULT 0,
-    status       TEXT NOT NULL DEFAULT 'active',
-    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS backups (
-    id          TEXT PRIMARY KEY,
-    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id   TEXT REFERENCES domains(id) ON DELETE SET NULL,
-    domain_name TEXT NOT NULL DEFAULT '',
-    engine      TEXT NOT NULL DEFAULT 'restic',
-    target      TEXT NOT NULL DEFAULT 'local' CHECK (target IN ('local', 's3', 'r2', 'sftp')),
-    scope       TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'files', 'database', 'snapshot')),
-    archive_path TEXT NOT NULL DEFAULT '',
-    size_mb     REAL NOT NULL DEFAULT 0,
-    snapshot_id TEXT NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'completed',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS cron_jobs (
-    id               TEXT PRIMARY KEY,
-    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    domain_id        TEXT REFERENCES domains(id) ON DELETE SET NULL,
-    name             TEXT NOT NULL,
-    schedule         TEXT NOT NULL,
-    command          TEXT NOT NULL,
-    enabled          INTEGER NOT NULL DEFAULT 1,
-    last_run_at      TEXT,
-    last_exit_code   INTEGER NOT NULL DEFAULT 0,
-    last_duration_ms INTEGER NOT NULL DEFAULT 0,
-    last_output      TEXT NOT NULL DEFAULT '',
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
+CREATE INDEX IF NOT EXISTS idx_runtimes_engine ON runtimes(engine);
 ```
 
-## File: internal/modules/hosting_test.go
+## File: internal/modules/runtimes_test.go
 ```go
 package modules
 ⋮----
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
-	"github.com/tulparos/tulparos/internal/core"
 	"github.com/tulparos/tulparos/internal/db"
 	"github.com/tulparos/tulparos/internal/secrets"
 )
 ⋮----
-func TestFaz4HostingModulesEndToEnd(t *testing.T)
+func TestRuntimeManagerLifecycle(t *testing.T)
 ⋮----
-// 1. DNS Template + BIND Export
+// Cannot set an uninstalled runtime as default
 ⋮----
-// 2. Mailbox + Mail Health + Encrypted SMTP Relay
+// Install php-8.4
 ⋮----
-// 3. MariaDB / PostgreSQL / Valkey
+// Set php-8.4 as default
 ⋮----
-// 4. SFTP Chroot
+// Refuses uninstalling default runtime
 ⋮----
-// 5. Real Snapshot Backup Archive
+// Update php.ini settings and auto-update flag
 ⋮----
-// 6. Cron + Run Now History
+// CheckRuntimeUpdates should auto-update php-8.3 (which had update_available & auto_update=true) and discover php-8.5
+⋮----
+// Uninstall non-default php-8.2 succeeds
 ```
 
-## File: internal/modules/hosting.go
+## File: internal/modules/runtimes.go
 ```go
 package modules
 ⋮----
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
-	"github.com/google/uuid"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/filemgr"
-	"github.com/tulparos/tulparos/internal/secrets"
 )
 ⋮----
-var safeIdentRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{2,48}$`)
-⋮----
-// DNSRecord represents a single authoritative DNS zone entry.
-type DNSRecord struct {
-	ID         string `json:"id"`
-	DomainID   string `json:"domain_id"`
-	RecordType string `json:"record_type"`
-	Name       string `json:"name"`
-	Value      string `json:"value"`
-	TTL        int    `json:"ttl"`
-	Priority   int    `json:"priority"`
-	Proxied    bool   `json:"proxied"`
-	CreatedAt  string `json:"created_at"`
+// RuntimeVersion represents a managed PHP, Node.js, or Python runtime channel.
+type RuntimeVersion struct {
+	ID                string `json:"id"`
+	Engine            string `json:"engine"` // php | node | python
+	Channel           string `json:"channel"`
+	InstalledVersion  string `json:"installed_version"`
+	LatestVersion     string `json:"latest_version"`
+	Status            string `json:"status"` // installed | available | update_available
+	IsDefault         bool   `json:"is_default"`
+	AutoUpdate        bool   `json:"auto_update"`
+	EOLDate           string `json:"eol_date"`
+	InstallPath       string `json:"install_path"`
+	MemoryLimit       string `json:"memory_limit"`
+	UploadMaxFilesize string `json:"upload_max_filesize"`
+	MaxExecutionTime  int    `json:"max_execution_time"`
+	DomainsUsing      int    `json:"domains_using"`
 }
 ⋮----
-// Mailbox represents a Stalwart-compatible domain email account with outbound abuse limits.
-type Mailbox struct {
-	ID                   string `json:"id"`
-	DomainID             string `json:"domain_id"`
-	Address              string `json:"address"`
-	QuotaMB              int    `json:"quota_mb"`
-	UsedMB               int    `json:"used_mb"`
-	ForwardTo            string `json:"forward_to"`
-	AutoresponderEnabled bool   `json:"autoresponder_enabled"`
-	AutoresponderSubject string `json:"autoresponder_subject"`
-	AutoresponderBody    string `json:"autoresponder_body"`
-	HourlyLimit          int    `json:"hourly_limit"`
-	Status               string `json:"status"`
-	CreatedAt            string `json:"created_at"`
-}
+Engine            string `json:"engine"` // php | node | python
 ⋮----
-// SMTPRelayConfig stores Smarthost settings (Brevo, Mailgun, AWS SES) for Port-25 blocked hosts.
-type SMTPRelayConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password,omitempty"`
-	HasPass  bool   `json:"has_password"`
-}
+Status            string `json:"status"` // installed | available | update_available
 ⋮----
-// HostedDatabase represents a MariaDB, PostgreSQL, or Valkey (Redis) instance.
-type HostedDatabase struct {
-	ID           string  `json:"id"`
-	UserID       string  `json:"user_id"`
-	DomainID     string  `json:"domain_id,omitempty"`
-	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
-	DBName       string  `json:"db_name"`
-	DBUser       string  `json:"db_user"`
-	RemoteAccess bool    `json:"remote_access"`
-	SizeMB       float64 `json:"size_mb"`
-	CreatedAt    string  `json:"created_at"`
-}
+// SeedDefaultRuntimes populates the runtime catalog once on first boot.
+func (h *HostingService) SeedDefaultRuntimes(ctx context.Context, runtimesRoot string)
 ⋮----
-Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+var count int
 ⋮----
-// SFTPAccount represents a chroot SFTPGo account locked to a domain directory.
-type SFTPAccount struct {
-	ID        string `json:"id"`
-	UserID    string `json:"user_id"`
-	DomainID  string `json:"domain_id,omitempty"`
-	Username  string `json:"username"`
-	HomeDir   string `json:"home_dir"`
-	QuotaMB   int    `json:"quota_mb"`
-	ReadOnly  bool   `json:"read_only"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
-}
+// ListRuntimes returns all known runtimes along with live count of domains using each version.
+func (h *HostingService) ListRuntimes(ctx context.Context) ([]RuntimeVersion, error)
 ⋮----
-// BackupRecord represents a Restic-compatible backup or quick site snapshot.
-type BackupRecord struct {
-	ID          string  `json:"id"`
-	UserID      string  `json:"user_id"`
-	DomainID    string  `json:"domain_id,omitempty"`
-	DomainName  string  `json:"domain_name"`
-	Engine      string  `json:"engine"`
-	Target      string  `json:"target"`
-	Scope       string  `json:"scope"`
-	ArchivePath string  `json:"archive_path"`
-	SizeMB      float64 `json:"size_mb"`
-	SnapshotID  string  `json:"snapshot_id"`
-	Status      string  `json:"status"`
-	CreatedAt   string  `json:"created_at"`
-}
+var r RuntimeVersion
+var defInt, autoInt int
 ⋮----
-// CronJob represents a scheduled task with Run Now and execution history (plan.md §11.1).
-type CronJob struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	DomainID       string `json:"domain_id,omitempty"`
-	Name           string `json:"name"`
-	Schedule       string `json:"schedule"`
-	Command        string `json:"command"`
-	Enabled        bool   `json:"enabled"`
-	LastRunAt      string `json:"last_run_at,omitempty"`
-	LastExitCode   int    `json:"last_exit_code"`
-	LastDurationMs int64  `json:"last_duration_ms"`
-	LastOutput     string `json:"last_output"`
-	CreatedAt      string `json:"created_at"`
-}
+// InstallOrUpdateRuntime installs an available runtime channel or updates it to latest_version.
+func (h *HostingService) InstallOrUpdateRuntime(ctx context.Context, id, runtimesRoot string) (*RuntimeVersion, error)
 ⋮----
-// HostingService provides unified first-party hosting modules (DNS, Mail, DB, SFTP, Backup, Cron).
-type HostingService struct {
-	store      *db.Store
-	vault      *secrets.Vault
-	backupsDir string
-}
+var engine, channel, latest string
 ⋮----
-// NewHostingService constructs the Faz 4 hosting modules service.
-func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string) *HostingService
+// Write version marker inside isolated runtime directory.
 ⋮----
-// --- 1. DNS Module (CoreDNS / Technitium / libdns / BIND Export) ---
+// UninstallRuntime removes an installed runtime if no domain uses it and it is not default.
+func (h *HostingService) UninstallRuntime(ctx context.Context, id string) error
 ⋮----
-func (h *HostingService) ListDNSRecords(ctx context.Context, domainID string) ([]DNSRecord, error)
+// SetDefaultRuntime sets an installed runtime as the default version for its engine.
+func (h *HostingService) SetDefaultRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
 ⋮----
-var r DNSRecord
-var prox int
+// UpdateRuntimeSettings updates auto_update and PHP php.ini settings (memory_limit, upload_max_filesize, max_execution_time).
+func (h *HostingService) UpdateRuntimeSettings(ctx context.Context, id string, autoUpdate bool, memLimit, uploadMax string, maxExec int) (*RuntimeVersion, error)
 ⋮----
-func (h *HostingService) AddDNSRecord(ctx context.Context, r DNSRecord) (*DNSRecord, error)
+// CheckRuntimeUpdates refreshes upstream catalog versions and applies automatic patch updates where auto_update=true.
+func (h *HostingService) CheckRuntimeUpdates(ctx context.Context, runtimesRoot string) (updatedAuto []string, list []RuntimeVersion, err error)
 ⋮----
-func (h *HostingService) DeleteDNSRecord(ctx context.Context, id string) error
+// Ensure latest catalog versions are reflected (e.g. PHP 8.5 RC or new minor patch releases).
 ⋮----
-// ApplyDefaultDNSTemplate populates Web + Mail + SPF/DKIM/DMARC records in 1 click.
-func (h *HostingService) ApplyDefaultDNSTemplate(ctx context.Context, d *core.Domain, serverIP string) ([]DNSRecord, error)
-⋮----
-// ExportBINDZone renders an RFC 1035 standard BIND zone file.
-func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (string, error)
-⋮----
-var b strings.Builder
-⋮----
-// --- 2. Mail Module (Stalwart Mail + DKIM/SPF/DMARC + SMTP Relay + Outbound Rate Limit) ---
-⋮----
-func (h *HostingService) ListMailboxes(ctx context.Context, domainID string) ([]Mailbox, error)
-⋮----
-var m Mailbox
-var ar int
-⋮----
-func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain, localPart, password string, quotaMB, hourlyLimit int, forwardTo string) (*Mailbox, error)
-⋮----
-func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error
-⋮----
-func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) map[string]any
-⋮----
-func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error)
-⋮----
-var raw string
-var cfg SMTPRelayConfig
-⋮----
-func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig) error
-⋮----
-// Preserve existing password if omitted on update
-⋮----
-var prev SMTPRelayConfig
-⋮----
-// --- 3. Database Module (MariaDB / PostgreSQL / Valkey) ---
-⋮----
-func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error)
-⋮----
-var rows *sql.Rows
-var err error
-⋮----
-var d HostedDatabase
-var rem int
-⋮----
-func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error)
-⋮----
-func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error
-⋮----
-func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error
-⋮----
-// --- 4. SFTP Module (SFTPGo Chroot) ---
-⋮----
-func (h *HostingService) ListSFTP(ctx context.Context, actor *core.User) ([]SFTPAccount, error)
-⋮----
-var a SFTPAccount
-var ro int
-⋮----
-func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domain *core.Domain, username, password string, quotaMB int, readOnly bool) (*SFTPAccount, error)
-⋮----
-func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error
-⋮----
-// --- 5. Backup & Quick Snapshot Module (Restic-compatible) ---
-⋮----
-func (h *HostingService) ListBackups(ctx context.Context, actor *core.User) ([]BackupRecord, error)
-⋮----
-var b BackupRecord
-⋮----
-func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, domain *core.Domain, target, scope string) (*BackupRecord, error)
-⋮----
-// Create a real compressed snapshot archive from the domain's DocumentRoot!
-⋮----
-func (h *HostingService) DeleteBackup(ctx context.Context, id string) error
-⋮----
-var archivePath string
-⋮----
-// --- 6. Cron / Task Scheduler with Execution History & Run Now ---
-⋮----
-func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]CronJob, error)
-⋮----
-var c CronJob
-var en int
-⋮----
-func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error)
-⋮----
-// RunCronNow executes a scheduled job (sandbox-safe simulation when sandbox=true) and records exit code, duration, and output.
-func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool) (*CronJob, error)
-⋮----
-var output string
-⋮----
-func (h *HostingService) DeleteCron(ctx context.Context, id string) error
-⋮----
-// Counts returns live total mailbox and database counts for the Control Center overview.
-func (h *HostingService) Counts(ctx context.Context) (mailboxes int, databases int)
+func (h *HostingService) getRuntime(ctx context.Context, id string) (*RuntimeVersion, error)
 ```
 
-## File: web/src/components/HostingModulesView.tsx
+## File: web/src/components/RuntimesView.tsx
 ```typescript
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Archive,
   CheckCircle2,
-  Clock,
-  Code2,
-  Database,
-  Mail,
-  Network,
-  Play,
-  Plus,
-  Shield,
-  ShieldAlert,
+  Cpu,
+  Download,
+  RefreshCw,
+  Sliders,
+  Star,
   Trash2,
-  Wand2,
-  X,
+  ArrowUpCircle,
 } from 'lucide-react';
-import type { DomainItem, User } from '../types';
-⋮----
-export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
-⋮----
-interface DNSRecord {
-  id: string;
-  record_type: string;
-  name: string;
-  value: string;
-  ttl: number;
-  priority: number;
-}
-⋮----
-interface Mailbox {
-  id: string;
-  address: string;
-  quota_mb: number;
-  used_mb: number;
-  forward_to: string;
-  hourly_limit: number;
-  status: string;
-}
-⋮----
-interface MailHealth {
-  mx_ok: boolean;
-  spf_ok: boolean;
-  dkim_ok: boolean;
-  dmarc_ok: boolean;
-  port25_listening: boolean;
-  smtp_relay_active: boolean;
-  queue_pending: number;
-  rbl_status: string;
-}
-⋮----
-interface HostedDB {
-  id: string;
-  engine: string;
-  db_name: string;
-  db_user: string;
-  remote_access: boolean;
-  size_mb: number;
-}
-⋮----
-interface SFTPAcc {
-  id: string;
-  username: string;
-  home_dir: string;
-  quota_mb: number;
-  read_only: boolean;
-}
-⋮----
-interface BackupRec {
-  id: string;
-  domain_name: string;
-  engine: string;
-  target: string;
-  scope: string;
-  size_mb: number;
-  snapshot_id: string;
-  created_at: string;
-}
-⋮----
-interface FWRule {
-  name: string;
-  port: number;
-  protocol: string;
-  action: string;
-  enabled: boolean;
-}
-⋮----
-interface CronRec {
-  id: string;
-  name: string;
-  schedule: string;
-  command: string;
-  last_run_at?: string;
-  last_exit_code: number;
-  last_duration_ms: number;
-  last_output: string;
-}
+import { api } from '../api';
+import type { RuntimeVersion, User } from '../types';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 ⋮----
 interface Props {
-  page: HostingModulePage;
-  currentUser: User;
+  me: User;
   onToast: (msg: string) => void;
-  onGoDomains: () => void;
 }
 ⋮----
-// DNS
+// php.ini settings modal state
 ⋮----
-// Mail
+const checkUpdates = async () =>
 ⋮----
-// Databases
+const installOrUpdate = async (rt: RuntimeVersion) =>
 ⋮----
-// Backups & SFTP
+const setDefault = async (rt: RuntimeVersion) =>
 ⋮----
-// Firewall & Cron
+const uninstall = async (rt: RuntimeVersion) =>
 ⋮----
-// --- DNS VIEW ---
+const toggleAutoUpdate = async (rt: RuntimeVersion, next: boolean) =>
+⋮----
+const openPhpModal = (rt: RuntimeVersion) =>
+⋮----
+const savePhpSettings = async () =>
+⋮----
+{/* KPI Strip */}
+⋮----
+{/* Catalog Table */}
+⋮----
+onClick={() =>
+⋮----
+{/* php.ini Configuration Modal */}
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
-// --- MAIL VIEW ---
+<FieldLabel label=
+```
+
+## File: web/src/components/UI.tsx
+```typescript
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 ⋮----
-const createMb = async (e: React.FormEvent) =>
+export interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  icon?: ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  footer?: ReactNode;
+  children: ReactNode;
+}
 ⋮----
-<input type="checkbox" checked=
+const onKey = (e: KeyboardEvent) =>
 ⋮----
-// --- DATABASES VIEW ---
+onMouseDown=
 ⋮----
-onClick={async () =>
+const show = () =>
 ⋮----
-// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+const hide = () =>
 ⋮----
-<button type="button" className=
+const onScroll = () =>
 ⋮----
-// --- FIREWALL & CRON VIEW ---
+e.preventDefault();
+e.stopPropagation();
+if (pos) hide();
+else show();
+⋮----
+onClick=
+```
+
+## File: web/src/api.ts
+```typescript
+export async function api<T = unknown>(url: string, init?: RequestInit): Promise<T>
 ```
 
 ## File: cmd/tulpar/plugin.go
@@ -936,6 +565,138 @@ func (s *Server) handleUpdatePluginConfig(w http.ResponseWriter, r *http.Request
 var cfg map[string]any
 ⋮----
 func (s *Server) handleUninstallPlugin(w http.ResponseWriter, r *http.Request)
+```
+
+## File: internal/api/handlers_faz4.go
+```go
+package api
+⋮----
+import (
+	"encoding/json"
+	"net/http"
+	"github.com/go-chi/chi/v5"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+)
+⋮----
+// --- DNS ---
+⋮----
+func (s *Server) handleListDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+var req modules.DNSRecord
+⋮----
+func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleExportBIND(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Mail (Stalwart + DKIM/SPF/DMARC + SMTP Relay) ---
+⋮----
+func (s *Server) handleListMailboxes(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateMailbox(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		LocalPart   string `json:"local_part"`
+		Password    string `json:"password"`
+		QuotaMB     int    `json:"quota_mb"`
+		HourlyLimit int    `json:"hourly_limit"`
+		ForwardTo   string `json:"forward_to"`
+	}
+⋮----
+func (s *Server) handleDeleteMailbox(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMailHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleGetSMTPRelay(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleSaveSMTPRelay(w http.ResponseWriter, r *http.Request)
+⋮----
+var cfg modules.SMTPRelayConfig
+⋮----
+// --- Databases (MariaDB / PostgreSQL / Valkey) ---
+⋮----
+func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Engine       string `json:"engine"`
+		DBName       string `json:"db_name"`
+		DBUser       string `json:"db_user"`
+		Password     string `json:"password"`
+		RemoteAccess bool   `json:"remote_access"`
+	}
+⋮----
+func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		RemoteAccess bool `json:"remote_access"`
+	}
+⋮----
+func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- SFTPGo Chroot ---
+⋮----
+func (s *Server) handleListSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		QuotaMB  int    `json:"quota_mb"`
+		ReadOnly bool   `json:"read_only"`
+	}
+⋮----
+var dom *core.Domain
+⋮----
+func (s *Server) handleDeleteSFTP(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Backups & Snapshots (Restic) ---
+⋮----
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		DomainID string `json:"domain_id"`
+		Target   string `json:"target"`
+		Scope    string `json:"scope"`
+	}
+⋮----
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Unified Firewall (Windows Defender / Linux UFW / Sandbox) ---
+⋮----
+func (s *Server) handleListFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleAddFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+var rule osadapter.FirewallRule
+⋮----
+func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request)
+⋮----
+// --- Cron / Task Scheduler with Run Now & Execution History ---
+⋮----
+func (s *Server) handleListCrons(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request)
+⋮----
+var req struct {
+		Name     string `json:"name"`
+		Schedule string `json:"schedule"`
+		Command  string `json:"command"`
+	}
+⋮----
+func (s *Server) handleRunCronNow(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request)
 ```
 
 ## File: internal/api/openapi.go
@@ -1375,6 +1136,92 @@ CREATE TABLE IF NOT EXISTS ssh_keys (
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_keys(user_id);
+```
+
+## File: internal/db/migrations/004_hosting_modules.sql
+```sql
+-- 004_hosting_modules.sql: First-Party Hosting Modules (DNS, Mail/Stalwart, MariaDB/PostgreSQL/Valkey, SFTPGo, Restic Backups, Cron Jobs)
+CREATE TABLE IF NOT EXISTS dns_records (
+    id          TEXT PRIMARY KEY,
+    domain_id   TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    record_type TEXT NOT NULL CHECK (record_type IN ('A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS')),
+    name        TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    ttl         INTEGER NOT NULL DEFAULT 3600,
+    priority    INTEGER NOT NULL DEFAULT 0,
+    proxied     INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dns_domain ON dns_records(domain_id);
+CREATE TABLE IF NOT EXISTS mailboxes (
+    id                    TEXT PRIMARY KEY,
+    domain_id             TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    address               TEXT NOT NULL UNIQUE,
+    password_hash         TEXT NOT NULL,
+    quota_mb              INTEGER NOT NULL DEFAULT 1024,
+    used_mb               INTEGER NOT NULL DEFAULT 0,
+    forward_to            TEXT NOT NULL DEFAULT '',
+    autoresponder_enabled INTEGER NOT NULL DEFAULT 0,
+    autoresponder_subject TEXT NOT NULL DEFAULT '',
+    autoresponder_body    TEXT NOT NULL DEFAULT '',
+    hourly_limit          INTEGER NOT NULL DEFAULT 100,
+    status                TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mailboxes_domain ON mailboxes(domain_id);
+CREATE TABLE IF NOT EXISTS hosted_databases (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id     TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    engine        TEXT NOT NULL CHECK (engine IN ('mariadb', 'postgresql', 'valkey')),
+    db_name       TEXT NOT NULL UNIQUE,
+    db_user       TEXT NOT NULL,
+    password_enc  TEXT NOT NULL,
+    remote_access INTEGER NOT NULL DEFAULT 0,
+    size_mb       REAL NOT NULL DEFAULT 0.2,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_hosted_db_user ON hosted_databases(user_id);
+CREATE TABLE IF NOT EXISTS sftp_accounts (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id    TEXT REFERENCES domains(id) ON DELETE CASCADE,
+    username     TEXT NOT NULL UNIQUE,
+    password_enc TEXT NOT NULL,
+    home_dir     TEXT NOT NULL,
+    quota_mb     INTEGER NOT NULL DEFAULT 5120,
+    read_only    INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS backups (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id   TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    domain_name TEXT NOT NULL DEFAULT '',
+    engine      TEXT NOT NULL DEFAULT 'restic',
+    target      TEXT NOT NULL DEFAULT 'local' CHECK (target IN ('local', 's3', 'r2', 'sftp')),
+    scope       TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'files', 'database', 'snapshot')),
+    archive_path TEXT NOT NULL DEFAULT '',
+    size_mb     REAL NOT NULL DEFAULT 0,
+    snapshot_id TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'completed',
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    domain_id        TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    name             TEXT NOT NULL,
+    schedule         TEXT NOT NULL,
+    command          TEXT NOT NULL,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    last_run_at      TEXT,
+    last_exit_code   INTEGER NOT NULL DEFAULT 0,
+    last_duration_ms INTEGER NOT NULL DEFAULT 0,
+    last_output      TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
 ```
 
 ## File: internal/db/db_test.go
@@ -1897,6 +1744,274 @@ func (c *Collector) Snapshot() ([]Sample, osadapter.SystemMetrics)
 func clamp(v, minV, maxV float64) float64
 ⋮----
 func round1(v float64) float64
+```
+
+## File: internal/modules/hosting_test.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+func TestFaz4HostingModulesEndToEnd(t *testing.T)
+⋮----
+// 1. DNS Template + BIND Export
+⋮----
+// 2. Mailbox + Mail Health + Encrypted SMTP Relay
+⋮----
+// 3. MariaDB / PostgreSQL / Valkey
+⋮----
+// 4. SFTP Chroot
+⋮----
+// 5. Real Snapshot Backup Archive
+⋮----
+// 6. Cron + Run Now History
+```
+
+## File: internal/modules/hosting.go
+```go
+package modules
+⋮----
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"github.com/google/uuid"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/filemgr"
+	"github.com/tulparos/tulparos/internal/secrets"
+)
+⋮----
+var safeIdentRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{2,48}$`)
+⋮----
+// DNSRecord represents a single authoritative DNS zone entry.
+type DNSRecord struct {
+	ID         string `json:"id"`
+	DomainID   string `json:"domain_id"`
+	RecordType string `json:"record_type"`
+	Name       string `json:"name"`
+	Value      string `json:"value"`
+	TTL        int    `json:"ttl"`
+	Priority   int    `json:"priority"`
+	Proxied    bool   `json:"proxied"`
+	CreatedAt  string `json:"created_at"`
+}
+⋮----
+// Mailbox represents a Stalwart-compatible domain email account with outbound abuse limits.
+type Mailbox struct {
+	ID                   string `json:"id"`
+	DomainID             string `json:"domain_id"`
+	Address              string `json:"address"`
+	QuotaMB              int    `json:"quota_mb"`
+	UsedMB               int    `json:"used_mb"`
+	ForwardTo            string `json:"forward_to"`
+	AutoresponderEnabled bool   `json:"autoresponder_enabled"`
+	AutoresponderSubject string `json:"autoresponder_subject"`
+	AutoresponderBody    string `json:"autoresponder_body"`
+	HourlyLimit          int    `json:"hourly_limit"`
+	Status               string `json:"status"`
+	CreatedAt            string `json:"created_at"`
+}
+⋮----
+// SMTPRelayConfig stores Smarthost settings (Brevo, Mailgun, AWS SES) for Port-25 blocked hosts.
+type SMTPRelayConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password,omitempty"`
+	HasPass  bool   `json:"has_password"`
+}
+⋮----
+// HostedDatabase represents a MariaDB, PostgreSQL, or Valkey (Redis) instance.
+type HostedDatabase struct {
+	ID           string  `json:"id"`
+	UserID       string  `json:"user_id"`
+	DomainID     string  `json:"domain_id,omitempty"`
+	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+	DBName       string  `json:"db_name"`
+	DBUser       string  `json:"db_user"`
+	RemoteAccess bool    `json:"remote_access"`
+	SizeMB       float64 `json:"size_mb"`
+	CreatedAt    string  `json:"created_at"`
+}
+⋮----
+Engine       string  `json:"engine"` // mariadb | postgresql | valkey
+⋮----
+// SFTPAccount represents a chroot SFTPGo account locked to a domain directory.
+type SFTPAccount struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	DomainID  string `json:"domain_id,omitempty"`
+	Username  string `json:"username"`
+	HomeDir   string `json:"home_dir"`
+	QuotaMB   int    `json:"quota_mb"`
+	ReadOnly  bool   `json:"read_only"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+⋮----
+// BackupRecord represents a Restic-compatible backup or quick site snapshot.
+type BackupRecord struct {
+	ID          string  `json:"id"`
+	UserID      string  `json:"user_id"`
+	DomainID    string  `json:"domain_id,omitempty"`
+	DomainName  string  `json:"domain_name"`
+	Engine      string  `json:"engine"`
+	Target      string  `json:"target"`
+	Scope       string  `json:"scope"`
+	ArchivePath string  `json:"archive_path"`
+	SizeMB      float64 `json:"size_mb"`
+	SnapshotID  string  `json:"snapshot_id"`
+	Status      string  `json:"status"`
+	CreatedAt   string  `json:"created_at"`
+}
+⋮----
+// CronJob represents a scheduled task with Run Now and execution history (plan.md §11.1).
+type CronJob struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	DomainID       string `json:"domain_id,omitempty"`
+	Name           string `json:"name"`
+	Schedule       string `json:"schedule"`
+	Command        string `json:"command"`
+	Enabled        bool   `json:"enabled"`
+	LastRunAt      string `json:"last_run_at,omitempty"`
+	LastExitCode   int    `json:"last_exit_code"`
+	LastDurationMs int64  `json:"last_duration_ms"`
+	LastOutput     string `json:"last_output"`
+	CreatedAt      string `json:"created_at"`
+}
+⋮----
+// HostingService provides unified first-party hosting modules (DNS, Mail, DB, SFTP, Backup, Cron).
+type HostingService struct {
+	store      *db.Store
+	vault      *secrets.Vault
+	backupsDir string
+}
+⋮----
+// NewHostingService constructs the Faz 4 hosting modules service.
+func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string) *HostingService
+⋮----
+// --- 1. DNS Module (CoreDNS / Technitium / libdns / BIND Export) ---
+⋮----
+func (h *HostingService) ListDNSRecords(ctx context.Context, domainID string) ([]DNSRecord, error)
+⋮----
+var r DNSRecord
+var prox int
+⋮----
+func (h *HostingService) AddDNSRecord(ctx context.Context, r DNSRecord) (*DNSRecord, error)
+⋮----
+func (h *HostingService) DeleteDNSRecord(ctx context.Context, id string) error
+⋮----
+// ApplyDefaultDNSTemplate populates Web + Mail + SPF/DKIM/DMARC records in 1 click.
+func (h *HostingService) ApplyDefaultDNSTemplate(ctx context.Context, d *core.Domain, serverIP string) ([]DNSRecord, error)
+⋮----
+// ExportBINDZone renders an RFC 1035 standard BIND zone file.
+func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (string, error)
+⋮----
+var b strings.Builder
+⋮----
+// --- 2. Mail Module (Stalwart Mail + DKIM/SPF/DMARC + SMTP Relay + Outbound Rate Limit) ---
+⋮----
+func (h *HostingService) ListMailboxes(ctx context.Context, domainID string) ([]Mailbox, error)
+⋮----
+var m Mailbox
+var ar int
+⋮----
+func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain, localPart, password string, quotaMB, hourlyLimit int, forwardTo string) (*Mailbox, error)
+⋮----
+func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error
+⋮----
+func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) map[string]any
+⋮----
+func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error)
+⋮----
+var raw string
+var cfg SMTPRelayConfig
+⋮----
+func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig) error
+⋮----
+// Preserve existing password if omitted on update
+⋮----
+var prev SMTPRelayConfig
+⋮----
+// --- 3. Database Module (MariaDB / PostgreSQL / Valkey) ---
+⋮----
+func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error)
+⋮----
+var rows *sql.Rows
+var err error
+⋮----
+var d HostedDatabase
+var rem int
+⋮----
+func (h *HostingService) CreateDatabase(ctx context.Context, actor *core.User, engine, dbName, dbUser, password string, remoteAccess bool) (*HostedDatabase, error)
+⋮----
+func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error
+⋮----
+func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error
+⋮----
+// --- 4. SFTP Module (SFTPGo Chroot) ---
+⋮----
+func (h *HostingService) ListSFTP(ctx context.Context, actor *core.User) ([]SFTPAccount, error)
+⋮----
+var a SFTPAccount
+var ro int
+⋮----
+func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domain *core.Domain, username, password string, quotaMB int, readOnly bool) (*SFTPAccount, error)
+⋮----
+func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error
+⋮----
+// --- 5. Backup & Quick Snapshot Module (Restic-compatible) ---
+⋮----
+func (h *HostingService) ListBackups(ctx context.Context, actor *core.User) ([]BackupRecord, error)
+⋮----
+var b BackupRecord
+⋮----
+func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, domain *core.Domain, target, scope string) (*BackupRecord, error)
+⋮----
+// Create a real compressed snapshot archive from the domain's DocumentRoot!
+⋮----
+func (h *HostingService) DeleteBackup(ctx context.Context, id string) error
+⋮----
+var archivePath string
+⋮----
+// --- 6. Cron / Task Scheduler with Execution History & Run Now ---
+⋮----
+func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]CronJob, error)
+⋮----
+var c CronJob
+var en int
+⋮----
+func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error)
+⋮----
+// RunCronNow executes a scheduled job (sandbox-safe simulation when sandbox=true) and records exit code, duration, and output.
+func (h *HostingService) RunCronNow(ctx context.Context, id string, sandbox bool) (*CronJob, error)
+⋮----
+var output string
+⋮----
+func (h *HostingService) DeleteCron(ctx context.Context, id string) error
+⋮----
+// Counts returns live total mailbox and database counts for the Control Center overview.
+func (h *HostingService) Counts(ctx context.Context) (mailboxes int, databases int)
 ```
 
 ## File: internal/osadapter/adapter_test.go
@@ -2777,8 +2892,9 @@ chmod +x "${TMP_DIR}/${ASSET_NAME}"
 ```typescript
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, X } from 'lucide-react';
+import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal } from './UI';
 ⋮----
 interface AccountsViewProps {
   currentUser: User;
@@ -2800,7 +2916,9 @@ setCreateOpen(true);
 ⋮----
 <button type="button" className="btn" onClick=
 ⋮----
-{/* Provisioning Modal (Centered Dialog per design-system.md §5) */}
+{/* Provisioning Modal (Unified Centered Dialog) */}
+⋮----
+<FieldLabel label=
 ⋮----
 {/* User Detail Slide-Over Drawer */}
 ```
@@ -2883,23 +3001,28 @@ import {
   Save,
   Trash2,
   Wrench,
-  X,
 } from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, FileEntry, SSHKeyItem } from '../types';
+import type { ActiveSlotItem, DomainItem, FileEntry, RuntimeVersion, SSHKeyItem } from '../types';
 import { PluginSlotList } from './PluginSlot';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 ⋮----
 interface DomainsViewProps {
   uiSlots: ActiveSlotItem[];
   onToast: (msg: string) => void;
+  onOpenRuntimes?: () => void;
 }
 ⋮----
 // Create form
 ⋮----
 // Hub state
 ⋮----
+const installedForEngine = (engine: string) =>
+⋮----
+const handleEngineChange = (eng: DomainItem['runtime_type']) =>
+⋮----
 // eslint-disable-next-line react-hooks/exhaustive-deps
 ⋮----
-const handleCreate = async (e: React.FormEvent) =>
+const handleCreate = async (e?: React.FormEvent) =>
 ⋮----
 const patchDomain = async (patch: Partial<DomainItem>) =>
 ⋮----
@@ -2927,15 +3050,165 @@ const copyVal = (key: string, val: string) =>
 ⋮----
 <button type="button" className=
 ⋮----
+<FieldLabel label=
+⋮----
 onChange=
 ⋮----
 onClick=
 ⋮----
 {/* Code Editor Modal */}
 ⋮----
+onKeyDown={(e) =>
+⋮----
 // --- DOMAINS LIST VIEW ---
 ⋮----
 <tr key=
+⋮----
+title=
+⋮----
+⋮----
+setCreateOpen(false);
+onOpenRuntimes();
+```
+
+## File: web/src/components/HostingModulesView.tsx
+```typescript
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Archive,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Database,
+  Mail,
+  Network,
+  Play,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
+⋮----
+export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
+⋮----
+interface DNSRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number;
+}
+⋮----
+interface Mailbox {
+  id: string;
+  address: string;
+  quota_mb: number;
+  used_mb: number;
+  forward_to: string;
+  hourly_limit: number;
+  status: string;
+}
+⋮----
+interface MailHealth {
+  mx_ok: boolean;
+  spf_ok: boolean;
+  dkim_ok: boolean;
+  dmarc_ok: boolean;
+  port25_listening: boolean;
+  smtp_relay_active: boolean;
+  queue_pending: number;
+  rbl_status: string;
+}
+⋮----
+interface HostedDB {
+  id: string;
+  engine: string;
+  db_name: string;
+  db_user: string;
+  remote_access: boolean;
+  size_mb: number;
+}
+⋮----
+interface SFTPAcc {
+  id: string;
+  username: string;
+  home_dir: string;
+  quota_mb: number;
+  read_only: boolean;
+}
+⋮----
+interface BackupRec {
+  id: string;
+  domain_name: string;
+  engine: string;
+  target: string;
+  scope: string;
+  size_mb: number;
+  snapshot_id: string;
+  created_at: string;
+}
+⋮----
+interface FWRule {
+  name: string;
+  port: number;
+  protocol: string;
+  action: string;
+  enabled: boolean;
+}
+⋮----
+interface CronRec {
+  id: string;
+  name: string;
+  schedule: string;
+  command: string;
+  last_run_at?: string;
+  last_exit_code: number;
+  last_duration_ms: number;
+  last_output: string;
+}
+⋮----
+interface Props {
+  page: HostingModulePage;
+  currentUser: User;
+  onToast: (msg: string) => void;
+  onGoDomains: () => void;
+}
+⋮----
+// DNS
+⋮----
+// Mail
+⋮----
+// Databases
+⋮----
+// Backups & SFTP
+⋮----
+// Firewall & Cron
+⋮----
+// --- DNS VIEW ---
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+open=
+⋮----
+⋮----
+// --- MAIL VIEW ---
+⋮----
+const createMb = async (e: React.FormEvent) =>
+⋮----
+// --- DATABASES VIEW ---
+⋮----
+onClick={async () =>
+⋮----
+// --- BACKUPS (RESTIC) & SFTPGO VIEW ---
+⋮----
+<button type="button" className=
+⋮----
+// --- FIREWALL & CRON VIEW ---
 ```
 
 ## File: web/src/components/PluginSlot.tsx
@@ -2957,8 +3230,9 @@ static getDerivedStateFromError(): BoundaryState
 ```typescript
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload } from 'lucide-react';
 import type { MarketplaceItem, PluginRecord, User } from '../types';
+import { InfoTip, Modal } from './UI';
 ⋮----
 interface PluginsViewProps {
   currentUser: User;
@@ -2983,12 +3257,13 @@ setDraftConfig(p.config ||
 ⋮----
 onClick=
 ⋮----
-{/* Permission Approval Modal (plan.md §7.5 & design-system.md §5) */}
+{/* Permission Approval Modal */}
 ⋮----
 <button type="button" className="btn" onClick=
+⋮----
 <button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() =>
 ⋮----
-{/* Declarative Schema Settings Slide-Over Drawer */}
+{/* Declarative Schema Settings Modal */}
 ⋮----
 onChange=
 ```
@@ -3876,6 +4151,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+import { FieldLabel, InfoTip } from './UI';
 ⋮----
 interface AutomationViewProps {
   currentUser: User;
@@ -3910,8 +4186,9 @@ const copySecret = (val: string) =>
 ```typescript
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, X } from 'lucide-react';
+import { Package, Plus } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal } from './UI';
 ⋮----
 interface PackagesViewProps {
   currentUser: User;
@@ -3922,7 +4199,11 @@ interface PackagesViewProps {
 ⋮----
 const handleCreate = async (e: React.FormEvent) =>
 ⋮----
-{/* Slide-Over Drawer for Creating Package */}
+{/* Unified Modal for Creating Package */}
+⋮----
+<button type="button" className="btn" onClick=
+⋮----
+<FieldLabel label=
 ```
 
 ## File: web/src/types.ts
@@ -4199,127 +4480,23 @@ export interface ActiveSlotItem {
   badge?: string;
   config: Record<string, unknown>;
 }
-```
-
-## File: internal/api/server.go
-```go
-package api
 ⋮----
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"log/slog"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"path"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tulparos/tulparos/internal/auth"
-	"github.com/tulparos/tulparos/internal/config"
-	"github.com/tulparos/tulparos/internal/core"
-	"github.com/tulparos/tulparos/internal/db"
-	"github.com/tulparos/tulparos/internal/hooks"
-	"github.com/tulparos/tulparos/internal/metrics"
-	"github.com/tulparos/tulparos/internal/modules"
-	"github.com/tulparos/tulparos/internal/osadapter"
-	"github.com/tulparos/tulparos/internal/plugin"
-	"github.com/tulparos/tulparos/internal/secrets"
-	"github.com/tulparos/tulparos/internal/version"
-	"github.com/tulparos/tulparos/internal/webstack"
-)
-⋮----
-// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
-type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	vault     *secrets.Vault
-	adapter   osadapter.OSAdapter
-	collector *metrics.Collector
-	coreSvc    *core.Service
-	hostingSvc *modules.HostingService
-	hookBus    *hooks.Bus
-	pluginMgr *plugin.Manager
-	webDriver webstack.WebDriver
-	bfGuard   *auth.BruteForceGuard
-	uiFS      fs.FS
-	logger    *slog.Logger
-	startedAt time.Time
-	router    chi.Router
+export interface RuntimeVersion {
+  id: string;
+  engine: 'php' | 'node' | 'python';
+  channel: string;
+  installed_version: string;
+  latest_version: string;
+  status: 'installed' | 'available' | 'update_available';
+  is_default: boolean;
+  auto_update: boolean;
+  eol_date: string;
+  install_path: string;
+  memory_limit: string;
+  upload_max_filesize: string;
+  max_execution_time: number;
+  domains_using: number;
 }
-⋮----
-// NewServer builds the TulparOS HTTP server router.
-func NewServer(
-	cfg config.Config,
-	store *db.Store,
-	vault *secrets.Vault,
-	adapter osadapter.OSAdapter,
-	collector *metrics.Collector,
-	uiFS fs.FS,
-	logger *slog.Logger,
-) *Server
-⋮----
-func (s *Server) seedInitialAudit()
-⋮----
-var count int
-⋮----
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) buildRouter() chi.Router
-⋮----
-// Public endpoints
-⋮----
-// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
-⋮----
-// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
-⋮----
-// Faz 3: WordPress-style Plugins & Marketplace
-⋮----
-// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
-⋮----
-func (s *Server) securityHeaders(next http.Handler) http.Handler
-⋮----
-func (s *Server) devCORS(next http.Handler) http.Handler
-⋮----
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
-⋮----
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
-⋮----
-var err error
-⋮----
-func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
-⋮----
-type auditItem struct {
-		ID             int64  `json:"id"`
-		Actor          string `json:"actor"`
-		ImpersonatedBy string `json:"impersonated_by,omitempty"`
-		Action         string `json:"action"`
-		Target         string `json:"target"`
-		IPAddress      string `json:"ip_address"`
-		CreatedAt      string `json:"created_at"`
-	}
-⋮----
-var it auditItem
-⋮----
-func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
-⋮----
-func writeJSON(w http.ResponseWriter, status int, payload any)
 ```
 
 ## File: web/src/styles/tokens.css
@@ -4674,6 +4851,221 @@ html,
 .hosting-grid {
 ⋮----
 .breadcrumb-root {
+⋮----
+/* =========================================================================
+   General-Purpose Modal, Minimalist InfoTip (?) & Toggle Switch
+   ========================================================================= */
+⋮----
+.t-modal-backdrop {
+⋮----
+@keyframes tModalFade {
+⋮----
+@keyframes tModalPop {
+⋮----
+.t-modal {
+⋮----
+.t-modal-sm { max-width: 440px; }
+.t-modal-md { max-width: 560px; }
+.t-modal-lg { max-width: 720px; }
+.t-modal-xl { max-width: 920px; }
+⋮----
+.t-modal-head {
+⋮----
+.t-modal-head-left {
+⋮----
+.t-modal-icon {
+⋮----
+.t-modal-title {
+⋮----
+.t-modal-sub {
+⋮----
+.t-modal-close {
+⋮----
+.t-modal-body {
+⋮----
+.t-modal-foot {
+⋮----
+.form-grid-2 {
+⋮----
+@media (max-width: 560px) {
+⋮----
+.form-grid-2 {
+.t-modal-backdrop {
+.t-modal-head,
+⋮----
+.field-label-row {
+⋮----
+.field-hint {
+⋮----
+.link-btn {
+⋮----
+.link-btn:hover {
+⋮----
+/* Minimalist ? InfoTip */
+.t-tip-trigger {
+⋮----
+.t-tip-trigger:hover,
+⋮----
+.t-tip-popover {
+⋮----
+.t-tip-popover.above {
+⋮----
+.t-tip-popover.below {
+⋮----
+.t-tip-title {
+⋮----
+.t-tip-text {
+⋮----
+/* Crisp Inline Switch */
+.t-switch {
+⋮----
+.t-switch.on {
+⋮----
+.t-switch:disabled {
+⋮----
+.t-switch-thumb {
+⋮----
+.t-switch.on .t-switch-thumb {
+⋮----
+/* Runtime summary bar */
+.rt-kpi-strip {
+⋮----
+@media (max-width: 900px) {
+⋮----
+.rt-kpi-strip {
+⋮----
+.rt-kpi-box {
+⋮----
+.rt-kpi-label {
+⋮----
+.rt-kpi-val {
+⋮----
+@keyframes tSpin {
+⋮----
+.spin {
+```
+
+## File: internal/api/server.go
+```go
+package api
+⋮----
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tulparos/tulparos/internal/auth"
+	"github.com/tulparos/tulparos/internal/config"
+	"github.com/tulparos/tulparos/internal/core"
+	"github.com/tulparos/tulparos/internal/db"
+	"github.com/tulparos/tulparos/internal/hooks"
+	"github.com/tulparos/tulparos/internal/metrics"
+	"github.com/tulparos/tulparos/internal/modules"
+	"github.com/tulparos/tulparos/internal/osadapter"
+	"github.com/tulparos/tulparos/internal/plugin"
+	"github.com/tulparos/tulparos/internal/secrets"
+	"github.com/tulparos/tulparos/internal/version"
+	"github.com/tulparos/tulparos/internal/webstack"
+)
+⋮----
+// Server wires HTTP API routes, Auth/RBAC middleware, HookBus, PluginManager, and embedded SPA assets.
+type Server struct {
+	cfg       config.Config
+	store     *db.Store
+	vault     *secrets.Vault
+	adapter   osadapter.OSAdapter
+	collector *metrics.Collector
+	coreSvc    *core.Service
+	hostingSvc *modules.HostingService
+	hookBus    *hooks.Bus
+	pluginMgr *plugin.Manager
+	webDriver webstack.WebDriver
+	bfGuard   *auth.BruteForceGuard
+	uiFS      fs.FS
+	logger    *slog.Logger
+	startedAt time.Time
+	router    chi.Router
+}
+⋮----
+// NewServer builds the TulparOS HTTP server router.
+func NewServer(
+	cfg config.Config,
+	store *db.Store,
+	vault *secrets.Vault,
+	adapter osadapter.OSAdapter,
+	collector *metrics.Collector,
+	uiFS fs.FS,
+	logger *slog.Logger,
+) *Server
+⋮----
+func (s *Server) seedInitialAudit()
+⋮----
+var count int
+⋮----
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) buildRouter() chi.Router
+⋮----
+// Public endpoints
+⋮----
+// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
+⋮----
+// Faz 3: Domains, Web/Caddy, Smart File Manager, SSH/Deploy Keys
+⋮----
+// Faz 3: WordPress-style Plugins & Marketplace
+⋮----
+// Faz 4: First-Party Hosting Modules (DNS, Mail, DB, SFTP, Restic Backups, Firewall, Cron)
+⋮----
+// Runtime & PHP Version Manager
+⋮----
+func (s *Server) securityHeaders(next http.Handler) http.Handler
+⋮----
+func (s *Server) devCORS(next http.Handler) http.Handler
+⋮----
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleTimeSeries(w http.ResponseWriter, _ *http.Request)
+⋮----
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request)
+⋮----
+var err error
+⋮----
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request)
+⋮----
+type auditItem struct {
+		ID             int64  `json:"id"`
+		Actor          string `json:"actor"`
+		ImpersonatedBy string `json:"impersonated_by,omitempty"`
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		IPAddress      string `json:"ip_address"`
+		CreatedAt      string `json:"created_at"`
+	}
+⋮----
+var it auditItem
+⋮----
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request)
+⋮----
+func writeJSON(w http.ResponseWriter, status int, payload any)
 ```
 
 ## File: web/src/locales/en.json
@@ -4690,6 +5082,7 @@ html,
     "general": "GENERAL",
     "overview": "Control Center",
     "domains": "Domains",
+    "runtimes": "PHP & Runtimes",
     "resources": "RESOURCES",
     "files": "File Manager",
     "databases": "Databases",
@@ -4796,7 +5189,91 @@ html,
     "newFolderPrompt": "Folder name:",
     "fileSaved": "File saved.",
     "genDeployKey": "Generate ed25519 Deploy Key",
-    "deployKeyOk": "ed25519 Deploy Key generated."
+    "deployKeyOk": "ed25519 Deploy Key generated.",
+    "modalSubtitle": "Caddy Auto-SSL, selected runtime, and an isolated site root are provisioned in one step.",
+    "domainName": "Domain Name",
+    "engineLabel": "Runtime Engine",
+    "versionLabel": "Version (Installed)",
+    "proxyTargetLabel": "Upstream Target (Reverse Proxy)",
+    "autoSSL": "Automatic SSL (Let's Encrypt / ZeroSSL)",
+    "forceHTTPS": "Force HTTPS (301 Redirect)",
+    "noInstalledVersions": "No installed versions for this engine",
+    "manageVersionsLink": "Install / manage versions →",
+    "editFileSub": "Changes are written directly and safely inside the domain root."
+  },
+  "common": {
+    "cancel": "Cancel",
+    "save": "Save",
+    "close": "Close",
+    "default": "Default",
+    "installed": "Installed",
+    "available": "Available",
+    "updateAvailable": "Update Available"
+  },
+  "runtimes": {
+    "title": "PHP & Runtime Version Manager",
+    "subtitle": "Manage installed and downloadable PHP, Node.js, and Python versions, enable automatic security patch updates, and tune php.ini limits.",
+    "checkUpdates": "Check for Updates",
+    "checking": "Checking...",
+    "checkedOk": "Runtime catalog refreshed.",
+    "autoUpdatedMsg": "Auto-updated: {{items}}",
+    "filterAll": "All",
+    "kpiInstalled": "Installed Versions",
+    "kpiAvailable": "Available to Install",
+    "kpiUpdates": "Updates Ready",
+    "kpiAuto": "Auto-Update Enabled",
+    "colVersion": "Engine & Channel",
+    "colInstalled": "Installed / Latest",
+    "colStatus": "Status",
+    "colDomains": "Domains Using",
+    "colAutoUpdate": "Auto-Update",
+    "colEol": "End of Life (EOL)",
+    "colActions": "Actions",
+    "install": "Download & Install",
+    "update": "Update",
+    "setDefault": "Set Default",
+    "settings": "php.ini",
+    "uninstall": "Remove",
+    "installedOk": "{{name}} installed / updated successfully.",
+    "defaultOk": "{{name}} set as default runtime.",
+    "uninstalledOk": "{{name}} removed from server.",
+    "settingsSaved": "Saved configuration for {{name}}.",
+    "modalTitle": "PHP Configuration (php.ini)",
+    "modalSub": "Configure memory, upload, and execution limits for all sites running this PHP channel.",
+    "memoryLimit": "Memory Limit (memory_limit)",
+    "uploadMax": "Max Upload Size (upload_max_filesize)",
+    "maxExec": "Max Execution Time (seconds)",
+    "autoUpdateToggle": "Automatically apply minor security patch updates"
+  },
+  "tips": {
+    "domainName": "The hostname visitors will use (e.g. example.com). Subdomains such as api.example.com are also supported.",
+    "runtimeEngine": "Select the execution stack for this site: PHP for WordPress/Laravel, Node.js for Next.js/Express, Python for Django/FastAPI.",
+    "runtimeVersion": "Lists only versions currently installed on this server. Need another version? Install it in 1 click from 'PHP & Runtimes'.",
+    "proxyTarget": "Caddy securely proxies incoming HTTPS traffic to this local upstream URL (e.g. http://127.0.0.1:3000).",
+    "autoSSL": "Caddy automatically issues and renews free Let's Encrypt / ZeroSSL TLS certificates for your domain.",
+    "forceHTTPS": "Automatically redirects plain HTTP visitors to encrypted HTTPS with a 301 redirect.",
+    "maintenanceMode": "Displays a clean maintenance page to visitors without modifying site files or databases.",
+    "deployKey": "An ed25519 SSH key allowing GitHub or GitLab to deploy directly to this site without exposing a full user password.",
+    "autoUpdate": "When enabled, security patch releases within the same minor branch (e.g. PHP 8.3.16 → 8.3.18) apply automatically without breaking apps.",
+    "eolDate": "Date when upstream security support ends for this release channel. Keep sites on actively supported versions.",
+    "phpMemory": "Maximum RAM a single PHP script execution may consume (256M+ recommended for WordPress/WooCommerce).",
+    "phpUpload": "Maximum size of a single file uploaded through forms or media libraries.",
+    "phpExec": "Maximum duration in seconds a PHP script can run before timing out.",
+    "quotaPolicy": "Soft policy warns when exceeded; Hard policy blocks further disk/resource creation once limits are reached.",
+    "inodes": "Total number of individual files and directories an account can store. Excess cache files can exhaust inode limits.",
+    "impersonate": "Inspect the panel as this Reseller or Customer without knowing their password; all actions are logged under your audit trail.",
+    "hmacWebhook": "Events (domain created, account suspended, etc.) are signed with HMAC-SHA256 so your billing system can verify authenticity.",
+    "totp2fa": "Requires a 6-digit rotating code from Google Authenticator or Authy on every sign-in.",
+    "whiteLabel": "Allows resellers to customize panel branding, accent color, and private nameservers (NS1/NS2).",
+    "dnsTemplate": "Populates A, www, mail, MX, plus SPF, DKIM, and DMARC records in one click so mail delivers reliably.",
+    "mailHealth": "SPF, DKIM, and DMARC records authenticate outbound email to keep messages out of Gmail/Outlook spam folders.",
+    "smtpRelay": "Routes outbound email through Brevo, Mailgun, SES, or SendGrid. Credentials are encrypted in the AES-256-GCM Vault.",
+    "remoteDb": "When disabled, only local apps (localhost) can connect. Enable only when external hosts need database access.",
+    "resticBackup": "Creates deduplicated, compressed snapshots so frequent backups consume minimal disk space.",
+    "sftpChroot": "Confines the SFTP user strictly to their site directory so they cannot browse other server folders.",
+    "firewallRule": "Explicitly allows or blocks inbound traffic targeting the specified TCP/UDP port.",
+    "cronJob": "Runs commands automatically on a standard cron schedule (e.g. `0 3 * * *` for 03:00 daily).",
+    "pluginPermissions": "TulparOS plugins run with least privilege and can only access core APIs, hooks, and UI slots you explicitly approve."
   },
   "plugins": {
     "title": "Plugin Manager & Marketplace",
@@ -4968,6 +5445,7 @@ html,
     "general": "GENEL",
     "overview": "Kontrol Merkezi",
     "domains": "Domainler",
+    "runtimes": "PHP & Runtimes",
     "resources": "KAYNAKLAR",
     "files": "Dosya Yöneticisi",
     "databases": "Veritabanları",
@@ -5074,7 +5552,91 @@ html,
     "newFolderPrompt": "Klasör adı:",
     "fileSaved": "Dosya kaydedildi.",
     "genDeployKey": "ed25519 Deploy Key Üret",
-    "deployKeyOk": "ed25519 Deploy Key üretildi."
+    "deployKeyOk": "ed25519 Deploy Key üretildi.",
+    "modalSubtitle": "Caddy otomatik SSL, seçili çalışma zamanı ve izole site dizini tek adımda hazırlanır.",
+    "domainName": "Alan Adı (Domain)",
+    "engineLabel": "Çalışma Zamanı (Runtime)",
+    "versionLabel": "Sürüm (Yüklü Versiyonlar)",
+    "proxyTargetLabel": "Hedef Adres (Reverse Proxy)",
+    "autoSSL": "Otomatik SSL (Let's Encrypt / ZeroSSL)",
+    "forceHTTPS": "HTTPS'ye Zorla (301 Yönlendirme)",
+    "noInstalledVersions": "Bu motor için yüklü sürüm yok",
+    "manageVersionsLink": "Yeni sürüm kur / yönet →",
+    "editFileSub": "Dosya doğrudan domain kök dizinine güvenle kaydedilir."
+  },
+  "common": {
+    "cancel": "İptal",
+    "save": "Kaydet",
+    "close": "Kapat",
+    "default": "Varsayılan",
+    "installed": "Yüklü",
+    "available": "Kurulabilir",
+    "updateAvailable": "Güncelleme Var"
+  },
+  "runtimes": {
+    "title": "PHP & Runtime Sürüm Yöneticisi",
+    "subtitle": "Yüklü ve indirilebilir PHP, Node.js ve Python sürümlerini yönet, otomatik güvenlik güncellemesi aç ve php.ini limitlerini ayarla.",
+    "checkUpdates": "Yeni Sürümleri Denetle",
+    "checking": "Denetleniyor...",
+    "checkedOk": "Sürüm kataloğu güncellendi.",
+    "autoUpdatedMsg": "Otomatik güncellendi: {{items}}",
+    "filterAll": "Tümü",
+    "kpiInstalled": "Yüklü Sürüm",
+    "kpiAvailable": "İndirilebilir",
+    "kpiUpdates": "Bekleyen Güncelleme",
+    "kpiAuto": "Otomatik Güncelleme",
+    "colVersion": "Motor & Sürüm",
+    "colInstalled": "Yüklü / En Güncel",
+    "colStatus": "Durum",
+    "colDomains": "Kullanan Domain",
+    "colAutoUpdate": "Oto-Güncelleme",
+    "colEol": "Destek Sonu (EOL)",
+    "colActions": "İşlemler",
+    "install": "İndir & Kur",
+    "update": "Güncelle",
+    "setDefault": "Varsayılan Yap",
+    "settings": "php.ini",
+    "uninstall": "Kaldır",
+    "installedOk": "{{name}} başarıyla kuruldu / güncellendi.",
+    "defaultOk": "{{name}} varsayılan sürüm yapıldı.",
+    "uninstalledOk": "{{name}} sistemden kaldırıldı.",
+    "settingsSaved": "{{name}} ayarları kaydedildi.",
+    "modalTitle": "PHP Yapılandırma (php.ini)",
+    "modalSub": "Bu PHP kanalını kullanan tüm siteler için temel bellek ve yükleme sınırlarını ayarla.",
+    "memoryLimit": "Bellek Limiti (memory_limit)",
+    "uploadMax": "Maks. Dosya Yükleme (upload_max_filesize)",
+    "maxExec": "Maks. Çalışma Süresi (saniye)",
+    "autoUpdateToggle": "Küçük güvenlik yamalarını (patch) otomatik güncelle"
+  },
+  "tips": {
+    "domainName": "Ziyaretçilerin gireceği alan adı (örn. ornek.com). Alt alan adı da (api.ornek.com) yazabilirsiniz.",
+    "runtimeEngine": "Sitenizin hangi teknolojiyle çalışacağını belirler: WordPress/Laravel için PHP, Next.js/Express için Node.js, Django/FastAPI için Python.",
+    "runtimeVersion": "Yalnızca sunucuda yüklü olan sürümler listelenir. Başka bir sürüm gerekiyorsa 'PHP & Runtimes' sayfasından tek tıkla indirebilirsiniz.",
+    "proxyTarget": "Caddy gelen trafiği bu yerel porta/adrese (örn. http://127.0.0.1:3000) güvenli biçimde yönlendirir.",
+    "autoSSL": "Caddy, alan adınız için ücretsiz Let's Encrypt / ZeroSSL HTTPS sertifikasını otomatik alır ve süresi dolmadan yeniler.",
+    "forceHTTPS": "HTTP (güvensiz) isteklerini otomatik olarak şifreli HTTPS adresine yönlendirir.",
+    "maintenanceMode": "Aktif edildiğinde ziyaretçilere şık bir bakım sayfası gösterilir, dosya ve veritabanlarına dokunulmaz.",
+    "deployKey": "GitHub veya GitLab reponuzun yalnızca bu siteye şifresiz ve güvenli biçimde kod göndermesini sağlayan ed25519 SSH anahtarıdır.",
+    "autoUpdate": "Açık olduğunda aynı ana sürüm içindeki güvenlik yamaları (örn. PHP 8.3.16 → 8.3.18) siteleri bozmadan otomatik uygulanır.",
+    "eolDate": "Resmi topluluk tarafından güvenlik güncellemesi verilmesinin biteceği tarihtir. Güncel sürümler önerilir.",
+    "phpMemory": "Tek bir PHP isteğinin kullanabileceği en fazla RAM miktarı (WordPress / WooCommerce için en az 256M önerilir).",
+    "phpUpload": "Form veya medya kütüphanesi üzerinden yüklenebilecek tek dosyanın maksimum boyutu.",
+    "phpExec": "Bir PHP betiğinin zaman aşımına uğramadan çalışabileceği saniye sınırı.",
+    "quotaPolicy": "Soft politika limit aşımında uyarı verir; Hard politika limit dolduğunda yeni yazma/oluşturma işlemini durdurur.",
+    "inodes": "Hesabın barındırabileceği toplam dosya ve klasör adedidir. Çok fazla küçük önbellek dosyası inode sınırını doldurabilir.",
+    "impersonate": "Şifre bilmeden tek tıkla ilgili Bayi veya Müşterinin gözünden paneli görür; yaptığınız işlemler denetim günlüğüne (audit) yazılır.",
+    "hmacWebhook": "Olaylar (yeni domain, askıya alma vb.) hedef URL'ye HMAC-SHA256 dijital imzasıyla gönderilir; sahte istekleri engelleyebilirsiniz.",
+    "totp2fa": "Google Authenticator veya Authy gibi uygulamalarla her girişte 6 haneli tek kullanımlık doğrulama kodu ister.",
+    "whiteLabel": "Bayiler panel adını, vurgu rengini ve özel nameserver (NS1/NS2) bilgilerini kendi markalarına göre özelleştirebilir.",
+    "dnsTemplate": "Alan adı için A, www, mail, MX ve e-postaların spama düşmemesi için SPF, DKIM, DMARC kayıtlarını tek tıkla ekler.",
+    "mailHealth": "SPF, DKIM ve DMARC kayıtları e-postalarınızın Gmail/Outlook gibi sağlayıcılarda gelen kutusuna ulaşmasını doğrular.",
+    "smtpRelay": "Sunucu IP'niz yerine Brevo, Mailgun, SES veya SendGrid üzerinden güvenli e-posta çıkışı yapmanızı sağlar. Şifre AES-256-GCM ile şifrelenir.",
+    "remoteDb": "Kapalıyken veritabanına sadece bu sunucudan (localhost) erişilir. Harici uygulamalardan bağlanmak için açabilirsiniz.",
+    "resticBackup": "Dosyalarınızı tekilleştirilmiş (deduplicated) ve sıkıştırılmış anlık görüntüler (snapshot) halinde yedekler; diskten tasarruf eder.",
+    "sftpChroot": "SFTP kullanıcısını yalnızca kendi web klasörüne hapseder; sunucunun diğer dizinlerine çıkmasını engeller.",
+    "firewallRule": "Belirtilen TCP/UDP portuna gelen bağlantılara izin verir (Allow) veya tamamen engeller (Deny).",
+    "cronJob": "Belirlediğiniz zaman çizelgesinde (örn. her gece 03:00'te `0 3 * * *`) komutları otomatik çalıştırır.",
+    "pluginPermissions": "TulparOS eklentileri izinsiz sisteme erişemez; her eklenti yalnızca onayladığınız yetkileri (Hook, API, Slot) kullanabilir."
   },
   "plugins": {
     "title": "Eklenti Yöneticisi & Mağazası",
@@ -5281,6 +5843,7 @@ import { HostingModulesView, type HostingModulePage } from './components/Hosting
 import { PackagesView } from './components/PackagesView';
 import { PluginSlotList } from './components/PluginSlot';
 import { PluginsView } from './components/PluginsView';
+import { RuntimesView } from './components/RuntimesView';
 import type {
   ActiveSlotItem,
   AuditItem,
@@ -5294,7 +5857,7 @@ import type {
   User,
 } from './types';
 ⋮----
-type PageId = 'overview' | 'domains' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
+type PageId = 'overview' | 'domains' | 'runtimes' | 'accounts' | 'packages' | 'automation' | 'plugins' | HostingModulePage;
 ⋮----
 function fmtGB(bytes: number): string
 ⋮----

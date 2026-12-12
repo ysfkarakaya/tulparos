@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, X } from 'lucide-react';
+import { Eye, LogIn, PauseCircle, PlayCircle, Plus, Search, UserPlus, X } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal } from './UI';
 
 interface AccountsViewProps {
   currentUser: User;
@@ -147,9 +148,19 @@ export function AccountsView({
                 <th>{t('accounts.colUser')}</th>
                 <th>{t('accounts.colRole')}</th>
                 <th>{t('accounts.colPackage')}</th>
-                <th>{t('accounts.colQuota')}</th>
+                <th>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {t('accounts.colQuota')}
+                    <InfoTip text={t('tips.inodes')} />
+                  </span>
+                </th>
                 <th>{t('accounts.colStatus')}</th>
-                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                <th style={{ textAlign: 'right' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {t('services.actions')}
+                    <InfoTip text={t('tips.impersonate')} />
+                  </span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -238,65 +249,64 @@ export function AccountsView({
         </div>
       </section>
 
-      {/* Provisioning Modal (Centered Dialog per design-system.md §5) */}
-      {createOpen && (
-        <div className="modal-backdrop" onClick={() => setCreateOpen(false)}>
-          <div className="cmd-modal" style={{ padding: 20 }} onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <h3 className="section-title">{t('accounts.newAccount')}</h3>
-              <button type="button" className="btn btn-icon" onClick={() => setCreateOpen(false)}>
-                <X size={14} />
-              </button>
-            </div>
-            <form className="form-stack" onSubmit={handleCreate}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <label className="field">
-                  <span>{t('auth.username')}</span>
-                  <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} required />
-                </label>
-                <label className="field">
-                  <span>{t('accounts.colRole')}</span>
-                  <select
-                    className="input"
-                    value={currentUser.role === 'reseller' ? 'customer' : role}
-                    onChange={(e) => setRole(e.target.value as 'reseller' | 'customer')}
-                    disabled={currentUser.role === 'reseller'}
-                  >
-                    <option value="customer">Customer</option>
-                    {currentUser.role === 'admin' && <option value="reseller">Reseller (Bayi)</option>}
-                  </select>
-                </label>
-              </div>
-              <label className="field">
-                <span>{t('auth.email')}</span>
-                <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-              </label>
-              <label className="field">
-                <span>{t('auth.password')}</span>
-                <input className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
-              </label>
-              <label className="field">
-                <span>{t('accounts.colPackage')}</span>
-                <select className="input" value={packageId} onChange={(e) => setPackageId(e.target.value)}>
-                  {packages.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({(p.disk_mb / 1024).toFixed(0)} GB · {p.max_domains} domain)
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
-                <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
-                  {t('drawer.close')}
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {t('accounts.createSubmit')}
-                </button>
-              </div>
-            </form>
+      {/* Provisioning Modal (Unified Centered Dialog) */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={t('accounts.newAccount')}
+        subtitle={t('accounts.subtitle')}
+        icon={<UserPlus size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" form="create-account-form" className="btn btn-primary" disabled={busy}>
+              {t('accounts.createSubmit')}
+            </button>
+          </>
+        }
+      >
+        <form id="create-account-form" className="form-stack" onSubmit={handleCreate}>
+          <div className="form-grid-2">
+            <label className="field">
+              <FieldLabel label={t('auth.username')} />
+              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required />
+            </label>
+            <label className="field">
+              <FieldLabel label={t('accounts.colRole')} />
+              <select
+                className="input"
+                value={currentUser.role === 'reseller' ? 'customer' : role}
+                onChange={(e) => setRole(e.target.value as 'reseller' | 'customer')}
+                disabled={currentUser.role === 'reseller'}
+              >
+                <option value="customer">Customer</option>
+                {currentUser.role === 'admin' && <option value="reseller">Reseller (Bayi)</option>}
+              </select>
+            </label>
           </div>
-        </div>
-      )}
+          <label className="field">
+            <FieldLabel label={t('auth.email')} />
+            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          </label>
+          <label className="field">
+            <FieldLabel label={t('auth.password')} />
+            <input className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
+          </label>
+          <label className="field">
+            <FieldLabel label={t('accounts.colPackage')} tip={t('tips.quotaPolicy')} />
+            <select className="input" value={packageId} onChange={(e) => setPackageId(e.target.value)}>
+              {packages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({(p.disk_mb / 1024).toFixed(0)} GB · {p.max_domains} domain)
+                </option>
+              ))}
+            </select>
+          </label>
+        </form>
+      </Modal>
 
       {/* User Detail Slide-Over Drawer */}
       {inspectUser && (

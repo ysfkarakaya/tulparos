@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, ExternalLink, KeyRound, Plus, ShieldCheck, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import type { APIKeyItem, Branding, TemplateItem, User, WebhookItem } from '../types';
+import { FieldLabel, InfoTip } from './UI';
 
 interface AutomationViewProps {
   currentUser: User;
@@ -241,6 +242,10 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
 
       {tab === 'webhooks' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <span>HMAC-SHA256 Webhooks</span>
+            <InfoTip text={t('tips.hmacWebhook')} />
+          </div>
           <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onSubmit={createWebhook}>
             <input className="input" style={{ maxWidth: 200 }} placeholder="Name" value={whName} onChange={(e) => setWhName(e.target.value)} required />
             <input className="input" style={{ maxWidth: 320 }} placeholder="https://hooks.example.com/tulpar" value={whURL} onChange={(e) => setWhURL(e.target.value)} required />
@@ -295,6 +300,7 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
             <strong>
               {currentUser.totp_enabled ? t('automation.totpActive') : t('automation.totpInactive')}
             </strong>
+            <InfoTip text={t('tips.totp2fa')} />
           </div>
 
           {currentUser.totp_enabled ? (
@@ -370,7 +376,7 @@ export function AutomationView({ currentUser, onRefreshMe, onToast }: Automation
       {tab === 'branding' && (
         <form className="form-stack" style={{ maxWidth: 460 }} onSubmit={saveBranding}>
           <label className="field">
-            <span>Brand Name (White-Label)</span>
+            <FieldLabel label="Brand Name (White-Label)" tip={t('tips.whiteLabel')} />
             <input
               className="input"
               placeholder="TulparOS / AnadoluCloud"

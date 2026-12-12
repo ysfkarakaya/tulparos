@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, X } from 'lucide-react';
+import { Package, Plus } from 'lucide-react';
 import type { HostingPackage, User } from '../types';
+import { FieldLabel, InfoTip, Modal } from './UI';
 
 interface PackagesViewProps {
   currentUser: User;
@@ -82,8 +83,16 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
               <tr>
                 <th>{t('packages.name')}</th>
                 <th>Disk / BW</th>
-                <th>Inodes</th>
-                <th>{t('packages.policy')}</th>
+                <th>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    Inodes <InfoTip text={t('tips.inodes')} />
+                  </span>
+                </th>
+                <th>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {t('packages.policy')} <InfoTip text={t('tips.quotaPolicy')} />
+                  </span>
+                </th>
                 <th>Domain / DB / Mail</th>
                 <th>{t('packages.mailLimit')}</th>
                 <th>CPU / RAM</th>
@@ -110,73 +119,77 @@ export function PackagesView({ currentUser, packages, onRefresh, onToast }: Pack
         </div>
       </section>
 
-      {/* Slide-Over Drawer for Creating Package */}
-      {drawerOpen && (
-        <div className="backdrop" onClick={() => setDrawerOpen(false)}>
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <h3 style={{ margin: 0 }}>{t('packages.newPackage')}</h3>
-              <button type="button" className="btn btn-icon" onClick={() => setDrawerOpen(false)}>
-                <X size={14} />
-              </button>
-            </div>
-            <form className="form-stack" onSubmit={handleCreate}>
-              <label className="field">
-                <span>{t('packages.name')}</span>
-                <input className="input" value={name} onChange={(e) => setName(e.target.value)} required placeholder="Enterprise SSD" />
-              </label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <label className="field">
-                  <span>Disk (MB)</span>
-                  <input className="input mono" type="number" value={diskMB} onChange={(e) => setDiskMB(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>Bandwidth (MB)</span>
-                  <input className="input mono" type="number" value={bwMB} onChange={(e) => setBwMB(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>Max Inodes</span>
-                  <input className="input mono" type="number" value={maxInodes} onChange={(e) => setMaxInodes(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>{t('packages.policy')}</span>
-                  <select className="input" value={policy} onChange={(e) => setPolicy(e.target.value as 'soft' | 'hard')}>
-                    <option value="soft">Soft (Warn)</option>
-                    <option value="hard">Hard (Enforce)</option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Max Domains</span>
-                  <input className="input mono" type="number" value={maxDomains} onChange={(e) => setMaxDomains(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>Max Databases</span>
-                  <input className="input mono" type="number" value={maxDatabases} onChange={(e) => setMaxDatabases(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>Max Mailboxes</span>
-                  <input className="input mono" type="number" value={maxMailboxes} onChange={(e) => setMaxMailboxes(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>Hourly Mail Limit</span>
-                  <input className="input mono" type="number" value={hourlyMail} onChange={(e) => setHourlyMail(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>CPU Limit (%)</span>
-                  <input className="input mono" type="number" value={cpuPct} onChange={(e) => setCpuPct(Number(e.target.value))} />
-                </label>
-                <label className="field">
-                  <span>RAM Limit (MB)</span>
-                  <input className="input mono" type="number" value={ramMB} onChange={(e) => setRamMB(Number(e.target.value))} />
-                </label>
-              </div>
-              <button type="submit" className="btn btn-primary" style={{ marginTop: 8 }}>
-                {t('packages.save')}
-              </button>
-            </form>
+      {/* Unified Modal for Creating Package */}
+      <Modal
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={t('packages.newPackage')}
+        subtitle={t('packages.subtitle')}
+        icon={<Package size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setDrawerOpen(false)}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" form="create-pkg-form" className="btn btn-primary">
+              {t('packages.save')}
+            </button>
+          </>
+        }
+      >
+        <form id="create-pkg-form" className="form-stack" onSubmit={handleCreate}>
+          <label className="field">
+            <FieldLabel label={t('packages.name')} />
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus required placeholder="Enterprise SSD" />
+          </label>
+          <div className="form-grid-2">
+            <label className="field">
+              <FieldLabel label="Disk (MB)" />
+              <input className="input mono" type="number" value={diskMB} onChange={(e) => setDiskMB(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Bandwidth (MB)" />
+              <input className="input mono" type="number" value={bwMB} onChange={(e) => setBwMB(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Max Inodes" tip={t('tips.inodes')} />
+              <input className="input mono" type="number" value={maxInodes} onChange={(e) => setMaxInodes(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label={t('packages.policy')} tip={t('tips.quotaPolicy')} />
+              <select className="input" value={policy} onChange={(e) => setPolicy(e.target.value as 'soft' | 'hard')}>
+                <option value="soft">Soft (Warn)</option>
+                <option value="hard">Hard (Enforce)</option>
+              </select>
+            </label>
+            <label className="field">
+              <FieldLabel label="Max Domains" />
+              <input className="input mono" type="number" value={maxDomains} onChange={(e) => setMaxDomains(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Max Databases" />
+              <input className="input mono" type="number" value={maxDatabases} onChange={(e) => setMaxDatabases(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Max Mailboxes" />
+              <input className="input mono" type="number" value={maxMailboxes} onChange={(e) => setMaxMailboxes(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Hourly Mail Limit" />
+              <input className="input mono" type="number" value={hourlyMail} onChange={(e) => setHourlyMail(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="CPU Limit (%)" />
+              <input className="input mono" type="number" value={cpuPct} onChange={(e) => setCpuPct(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <FieldLabel label="RAM Limit (MB)" />
+              <input className="input mono" type="number" value={ramMB} onChange={(e) => setRamMB(Number(e.target.value))} />
+            </label>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
     </div>
   );
 }

@@ -14,9 +14,9 @@ import {
   ShieldAlert,
   Trash2,
   Wand2,
-  X,
 } from 'lucide-react';
 import type { DomainItem, User } from '../types';
+import { FieldLabel, InfoTip, Modal, ToggleSwitch } from './UI';
 
 export type HostingModulePage = 'dns' | 'mail' | 'databases' | 'backups' | 'firewall';
 
@@ -251,7 +251,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
       <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="section-head" style={{ marginBottom: 0 }}>
           <div>
-            <h2 className="section-title">{t('modules.dnsTitle')}</h2>
+            <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span>{t('modules.dnsTitle')}</span>
+              <InfoTip text={t('tips.dnsTemplate')} />
+            </h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>CoreDNS / Technitium / libdns · RFC 1035</div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -302,17 +305,20 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
           </table>
         </div>
 
-        {bindModal && (
-          <div className="modal-backdrop" onClick={() => setBindModal(null)}>
-            <div className="cmd-modal" style={{ width: 680, padding: 18 }} onClick={(e) => e.stopPropagation()}>
-              <div className="section-head">
-                <h3 className="section-title">BIND Zone File (RFC 1035)</h3>
-                <button type="button" className="btn btn-icon" onClick={() => setBindModal(null)}><X size={14} /></button>
-              </div>
-              <pre className="log-box mono" style={{ margin: 0, maxHeight: 380, overflow: 'auto' }}>{bindModal}</pre>
-            </div>
-          </div>
-        )}
+        <Modal
+          open={Boolean(bindModal)}
+          onClose={() => setBindModal(null)}
+          title="BIND Zone File (RFC 1035)"
+          icon={<Code2 size={16} />}
+          size="lg"
+          footer={
+            <button type="button" className="btn" onClick={() => setBindModal(null)}>
+              {t('common.close')}
+            </button>
+          }
+        >
+          <pre className="log-box mono" style={{ margin: 0, maxHeight: 380, overflow: 'auto' }}>{bindModal}</pre>
+        </Modal>
       </section>
     );
   }
@@ -357,7 +363,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
         <section className="card">
           <div className="section-head">
             <div>
-              <h2 className="section-title">{t('modules.mailTitle')}</h2>
+              <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>{t('modules.mailTitle')}</span>
+                <InfoTip text={t('tips.mailHealth')} />
+              </h2>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Stalwart Mail · DKIM/SPF/DMARC · Outbound Rate Limit · SMTP Relay</div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -424,27 +433,64 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
           </div>
         </section>
 
-        {relayOpen && (
-          <div className="backdrop" onClick={() => setRelayOpen(false)}>
-            <div className="drawer" onClick={(e) => e.stopPropagation()}>
-              <div className="section-head" style={{ marginBottom: 0 }}>
-                <h3 style={{ margin: 0 }}>SMTP Relay (Brevo / Mailgun / AWS SES)</h3>
-                <button type="button" className="btn btn-icon" onClick={() => setRelayOpen(false)}><X size={14} /></button>
-              </div>
-              <form className="form-stack" onSubmit={saveRelay}>
-                <label className="check-box">
-                  <input type="checkbox" checked={relay.enabled} onChange={(e) => setRelay({ ...relay, enabled: e.target.checked })} />
-                  <span>Enable Outbound SMTP Relay (Port-25 bypass)</span>
-                </label>
-                <label className="field"><span>SMTP Host</span><input className="input mono" placeholder="smtp-relay.brevo.com" value={relay.host} onChange={(e) => setRelay({ ...relay, host: e.target.value })} /></label>
-                <label className="field"><span>Port</span><input className="input mono" type="number" value={relay.port} onChange={(e) => setRelay({ ...relay, port: Number(e.target.value) })} /></label>
-                <label className="field"><span>Username</span><input className="input mono" value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} /></label>
-                <label className="field"><span>Password / API Key (AES-256-GCM Encrypted)</span><input className="input" type="password" value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} /></label>
-                <button type="submit" className="btn btn-primary">{t('packages.save')}</button>
-              </form>
+        <Modal
+          open={relayOpen}
+          onClose={() => setRelayOpen(false)}
+          title="SMTP Relay (Brevo / Mailgun / AWS SES)"
+          subtitle={t('tips.smtpRelay')}
+          icon={<Mail size={16} />}
+          size="md"
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setRelayOpen(false)}>
+                {t('common.cancel')}
+              </button>
+              <button type="submit" form="smtp-relay-form" className="btn btn-primary">
+                {t('packages.save')}
+              </button>
+            </>
+          }
+        >
+          <form id="smtp-relay-form" className="form-stack" onSubmit={saveRelay}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-canvas)',
+              }}
+            >
+              <FieldLabel label="Enable Outbound SMTP Relay (Port-25 bypass)" tip={t('tips.smtpRelay')} />
+              <ToggleSwitch
+                checked={relay.enabled}
+                onChange={(next) => setRelay({ ...relay, enabled: next })}
+                ariaLabel="Enable SMTP Relay"
+              />
             </div>
-          </div>
-        )}
+            <div className="form-grid-2">
+              <label className="field">
+                <FieldLabel label="SMTP Host" />
+                <input className="input mono" placeholder="smtp-relay.brevo.com" value={relay.host} onChange={(e) => setRelay({ ...relay, host: e.target.value })} />
+              </label>
+              <label className="field">
+                <FieldLabel label="Port" />
+                <input className="input mono" type="number" value={relay.port} onChange={(e) => setRelay({ ...relay, port: Number(e.target.value) })} />
+              </label>
+            </div>
+            <label className="field">
+              <FieldLabel label="Username" />
+              <input className="input mono" value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
+            </label>
+            <label className="field">
+              <FieldLabel label="Password / API Key (AES-256-GCM Encrypted)" />
+              <input className="input" type="password" value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} />
+            </label>
+          </form>
+        </Modal>
       </div>
     );
   }
@@ -494,7 +540,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>Engine</th><th>Database</th><th>User</th><th>Remote DB</th><th>Size</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
+              <tr>
+                <th>Engine</th>
+                <th>Database</th>
+                <th>User</th>
+                <th>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    Remote DB <InfoTip text={t('tips.remoteDb')} />
+                  </span>
+                </th>
+                <th>Size</th>
+                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+              </tr>
             </thead>
             <tbody>
               {dbs.map((d) => (
@@ -570,7 +627,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
       <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="section-head" style={{ marginBottom: 0 }}>
           <div>
-            <h2 className="section-title">{t('modules.backupTitle')}</h2>
+            <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span>{t('modules.backupTitle')}</span>
+              <InfoTip text={bkTab === 'backups' ? t('tips.resticBackup') : t('tips.sftpChroot')} />
+            </h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Restic Encrypted Snapshots (Local/S3/R2/SFTP) & SFTPGo Chroot</div>
           </div>
           <div className="tabs">
@@ -712,7 +772,10 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains }: 
     <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="section-head" style={{ marginBottom: 0 }}>
         <div>
-          <h2 className="section-title">{t('modules.fwCronTitle')}</h2>
+          <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>{t('modules.fwCronTitle')}</span>
+            <InfoTip text={fwTab === 'firewall' ? t('tips.firewallRule') : t('tips.cronJob')} />
+          </h2>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Windows Defender / Linux UFW + Task Scheduler / Cron (Run Now & History)</div>
         </div>
         <div className="tabs">

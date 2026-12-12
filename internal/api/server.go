@@ -82,6 +82,7 @@ func NewServer(
 		logger:    logger,
 		startedAt: time.Now(),
 	}
+	s.hostingSvc.SeedDefaultRuntimes(context.Background(), filepath.Join(cfg.DataDir, "runtimes"))
 	s.seedInitialAudit()
 	s.router = s.buildRouter()
 	return s
@@ -227,6 +228,15 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/crons", s.handleCreateCron)
 			r.Post("/crons/{id}/run", s.handleRunCronNow)
 			r.Delete("/crons/{id}", s.handleDeleteCron)
+
+			// Runtime & PHP Version Manager
+			r.Get("/runtimes", s.handleListRuntimes)
+			r.Post("/runtimes/check-updates", s.handleCheckRuntimeUpdates)
+			r.Post("/runtimes/{id}/install", s.handleInstallRuntime)
+			r.Post("/runtimes/{id}/update", s.handleInstallRuntime)
+			r.Post("/runtimes/{id}/default", s.handleSetDefaultRuntime)
+			r.Patch("/runtimes/{id}", s.handlePatchRuntime)
+			r.Delete("/runtimes/{id}", s.handleUninstallRuntime)
 
 			r.Get("/system/metrics", s.handleMetrics)
 			r.Get("/system/timeseries", s.handleTimeSeries)

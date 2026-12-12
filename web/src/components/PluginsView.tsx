@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Download, Power, Puzzle, Settings, ShieldAlert, Trash2, Upload } from 'lucide-react';
 import type { MarketplaceItem, PluginRecord, User } from '../types';
+import { InfoTip, Modal } from './UI';
 
 interface PluginsViewProps {
   currentUser: User;
@@ -128,7 +129,10 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
     <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="section-head" style={{ marginBottom: 0 }}>
         <div>
-          <h2 className="section-title">{t('plugins.title')}</h2>
+          <h2 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>{t('plugins.title')}</span>
+            <InfoTip text={t('tips.pluginPermissions')} />
+          </h2>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('plugins.subtitle')}</div>
         </div>
 
@@ -261,54 +265,62 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
         </div>
       )}
 
-      {/* Permission Approval Modal (plan.md §7.5 & design-system.md §5) */}
-      {pendingInstall && (
-        <div className="modal-backdrop" onClick={() => setPendingInstall(null)}>
-          <div className="cmd-modal" style={{ padding: 20 }} onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldAlert size={17} color="var(--brand-spark)" />
-                <h3 className="section-title">{t('plugins.permTitle')}</h3>
+      {/* Permission Approval Modal */}
+      <Modal
+        open={Boolean(pendingInstall)}
+        onClose={() => setPendingInstall(null)}
+        title={t('plugins.permTitle')}
+        subtitle={
+          pendingInstall
+            ? `${pendingInstall.manifest.name} (${pendingInstall.manifest.runtime}) ${t('plugins.permDesc')}`
+            : undefined
+        }
+        icon={<ShieldAlert size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setPendingInstall(null)}>
+              {t('common.cancel')}
+            </button>
+            <button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() => void confirmInstall(true)}>
+              {t('plugins.approveAndActivate')}
+            </button>
+          </>
+        }
+      >
+        {pendingInstall && (
+          <div className="card" style={{ background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {pendingInstall.manifest.permissions.map((perm) => (
+              <div key={perm} className="mono" style={{ fontSize: 12 }}>
+                • {perm}
               </div>
-              <button type="button" className="btn btn-icon" onClick={() => setPendingInstall(null)}>
-                <X size={14} />
-              </button>
-            </div>
-            <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 0 }}>
-              <strong>{pendingInstall.manifest.name}</strong> ({pendingInstall.manifest.runtime}) {t('plugins.permDesc')}
-            </p>
-            <div className="card" style={{ background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
-              {pendingInstall.manifest.permissions.map((perm) => (
-                <div key={perm} className="mono" style={{ fontSize: 12 }}>
-                  • {perm}
-                </div>
-              ))}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn" onClick={() => setPendingInstall(null)}>{t('drawer.close')}</button>
-              <button type="button" className="btn btn-primary" disabled={!!busyId} onClick={() => void confirmInstall(true)}>
-                {t('plugins.approveAndActivate')}
-              </button>
-            </div>
+            ))}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* Declarative Schema Settings Slide-Over Drawer */}
-      {settingsPlugin && (
-        <div className="backdrop" onClick={() => setSettingsPlugin(null)}>
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>{settingsPlugin.name}</h3>
-                <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{settingsPlugin.id}</div>
-              </div>
-              <button type="button" className="btn btn-icon" onClick={() => setSettingsPlugin(null)}>
-                <X size={14} />
-              </button>
-            </div>
-
-            <form className="form-stack" onSubmit={saveConfig}>
+      {/* Declarative Schema Settings Modal */}
+      <Modal
+        open={Boolean(settingsPlugin)}
+        onClose={() => setSettingsPlugin(null)}
+        title={settingsPlugin?.name || ''}
+        subtitle={settingsPlugin ? `${settingsPlugin.id} · v${settingsPlugin.version}` : undefined}
+        icon={<Settings size={16} />}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setSettingsPlugin(null)}>
+              {t('common.cancel')}
+            </button>
+            <button type="submit" form="plugin-settings-form" className="btn btn-primary">
+              {t('packages.save')}
+            </button>
+          </>
+        }
+      >
+        {settingsPlugin && (
+          <>
+            <form id="plugin-settings-form" className="form-stack" onSubmit={saveConfig}>
               {(settingsPlugin.manifest.settings_schema || []).map((field) => (
                 <label key={field.key} className="field">
                   <span>{field.label}</span>
@@ -337,7 +349,6 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
                   )}
                 </label>
               ))}
-              <button type="submit" className="btn btn-primary">{t('packages.save')}</button>
             </form>
 
             {settingsPlugin.logs && settingsPlugin.logs.length > 0 && (
@@ -350,9 +361,9 @@ export function PluginsView({ currentUser, onSlotsChanged, onToast }: PluginsVie
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </section>
   );
 }
