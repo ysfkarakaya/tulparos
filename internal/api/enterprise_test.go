@@ -1,8 +1,10 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +23,9 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var setupRes struct{ Token string `json:"token"` }
+	var setupRes struct {
+		Token string `json:"token"`
+	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &setupRes)
 	tok := setupRes.Token
 
@@ -37,7 +41,9 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 	if dRec.Code != http.StatusCreated {
 		t.Fatalf("create domain failed: %d %s", dRec.Code, dRec.Body.String())
 	}
-	var dRes struct{ Domain struct{ ID string } `json:"domain"` }
+	var dRes struct {
+		Domain struct{ ID string } `json:"domain"`
+	}
 	_ = json.Unmarshal(dRec.Body.Bytes(), &dRes)
 	domID := dRes.Domain.ID
 
@@ -54,7 +60,9 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 	if bkRec.Code != http.StatusCreated {
 		t.Fatalf("create backup failed: %d %s", bkRec.Code, bkRec.Body.String())
 	}
-	var bkRes struct{ Backup struct{ ID string } `json:"backup"` }
+	var bkRes struct {
+		Backup struct{ ID string } `json:"backup"`
+	}
 	_ = json.Unmarshal(bkRec.Body.Bytes(), &bkRes)
 	// Corrupt / overwrite file, then 1-click restore!
 	_ = doReq(srv, "PUT", "/api/v1/domains/"+domID+"/files/content", tok, map[string]any{
@@ -67,6 +75,40 @@ func TestEnterprisePlatformSuiteEndToEnd(t *testing.T) {
 	afterRec := doReq(srv, "GET", "/api/v1/domains/"+domID+"/files/content?path=important.txt", tok, nil, nil)
 	if !strings.Contains(afterRec.Body.String(), "ORIGINAL-RESTORE-PAYLOAD") {
 		t.Fatalf("expected restored original content, got: %s", afterRec.Body.String())
+	}
+
+	var restored struct {
+		Restore struct {
+			Safety string `json:"safety_snapshot"`
+		} `json:"restore"`
+	}
+	if err := json.Unmarshal(restRec.Body.Bytes(), &restored); err != nil {
+		t.Fatal(err)
+	}
+	safety, err := zip.OpenReader(restored.Restore.Safety)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer safety.Close()
+	before, err := safety.Open("files/important.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Close()
+	original, err := io.ReadAll(before)
+	if err != nil || string(original) != "OVERWRITTEN-BY-ACCIDENT" {
+		t.Fatalf("incorrect pre-restore copy: %q %v", original, err)
+	}
+	panel := doReq(srv, "POST", "/api/v1/backups", tok, map[string]any{"target": "local", "scope": "full"}, nil)
+	if panel.Code != http.StatusCreated {
+		t.Fatal(panel.Body.String())
+	}
+	if err := json.Unmarshal(panel.Body.Bytes(), &bkRes); err != nil {
+		t.Fatal(err)
+	}
+	rejected := doReq(srv, "POST", "/api/v1/backups/"+bkRes.Backup.ID+"/restore", tok, map[string]any{"domain_id": domID}, nil)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected panel restore response: %s", rejected.Body.String())
 	}
 
 	// 4. Backup Retention Policy CRUD

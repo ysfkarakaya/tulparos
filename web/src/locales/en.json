@@ -267,6 +267,21 @@
     "enableSSLBtn": "Enable SSL & HTTPS",
     "emptyDns": "No local DNS records yet. Click 'Apply Web+Mail+SPF/DKIM/DMARC' or 'Add Record' above."
   },
+  "restore": {
+    "action": "Restore",
+    "busy": "Restoring…",
+    "result": "Restore result",
+    "warning": "Files with matching names on {{name}} will be overwritten. Other files are kept. Existing site files will be backed up locally first.",
+    "sql": "SQL dumps are imported into a separate database when possible. Site connection settings remain unchanged.",
+    "counts": "Restored {{files}} files. Imported {{sql}} SQL dumps.",
+    "saved": "The pre-restore file copy is available in Backups.",
+    "pending": "SQL files awaiting manual import",
+    "error": "Result unknown. Check the logs before retrying.",
+    "reload": "Could not update the list. Refresh this page.",
+    "panel": "Panel archives cannot be restored into a single site.",
+    "missing": "Source domain unavailable.",
+    "delete": "Delete this backup?"
+  },
   "directory": {
     "admin": "Administrator",
     "reseller": "Reseller",
@@ -664,6 +679,7 @@
     "searchPlaceholder": "Search domains, users, actions or services...",
     "refresh": "Refresh",
     "quickCreate": "Quick Create",
+    "quickShort": "Quick",
     "terminal": "Console",
     "createDomain": "New Domain & SSL",
     "createCustomer": "New Customer / Reseller",

@@ -609,3 +609,4 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 ## Panel tasarımı
 - [x] İçerik kartları, tablolar, sekmeler, form kontrolleri ve işlem menüleri
 - [x] Dar ekranlarda hesap, domain ve paket kartları
+- [x] Mobil üst menü, ekran içinde kalan açılır listeler ve kısa Hızlı etiketi

@@ -2164,3 +2164,45 @@ textarea.input {
   bottom: 66px;
 }
 
+
+/* Let the title and search field shrink before the toolbar controls. */
+.breadcrumb, .breadcrumb strong { min-width: 0; }
+.breadcrumb strong { overflow: hidden; text-overflow: ellipsis; }
+.topbar-actions { flex: 0 0 auto; white-space: nowrap; }
+.topbar-actions .dropdown-menu { white-space: normal; overflow-wrap: anywhere; }
+.topbar-left .mobile-menu-btn { flex: none; }
+.mobile-tools { display: none; }
+@media (min-width: 961px) and (max-width: 1399px) {
+  .topbar-left { flex: 1 1 240px; }
+  .topbar-center { flex: 1 2 380px; }
+  .topbar-center .cmd-trigger-left > svg { flex: none; }
+}
+@media (min-width: 961px) and (max-width: 1199px) {
+  .topbar { gap: 10px; padding-inline: 12px; }
+  .topbar .hide-mobile, .topbar .breadcrumb-root, .topbar .cmd-kbd-group { display: none !important; }
+}
+@media (max-width: 960px) {
+  .topbar-actions .hide-mobile { display: none !important; }
+  .topbar-actions .dropdown-menu {
+    right: 0 !important;
+    max-width: calc(100vw - 24px);
+    max-height: min(420px, 100dvh - 140px) !important;
+    overflow-y: auto;
+  }
+  .topbar-actions .dropdown-menu .nav-item { flex-shrink: 0; min-height: 40px; }
+}
+@media (max-width: 640px) {
+  .topbar { gap: 5px; padding-inline: 10px; }
+  .topbar-left { gap: 8px; }
+  .topbar-actions { gap: 5px; }
+  .topbar .desktop-tool, .topbar .topbar-divider, .topbar .breadcrumb-root { display: none; }
+  .topbar :is(.mobile-menu-btn, .cmd-trigger, .topbar-actions > button:not(.desktop-tool)) {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .topbar-actions .dropdown-menu { width: 288px; }
+  .mobile-tools { display: grid; border-bottom: 1px solid var(--border-subtle); padding-bottom: 4px; }
+  .mobile-tools .nav-item-left { white-space: normal; text-align: left; }
+}

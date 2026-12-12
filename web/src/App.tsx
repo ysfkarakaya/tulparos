@@ -300,11 +300,28 @@ export function App() {
         setMobileMenuOpen(false);
         setQuickCreateOpen(false);
         setProfileMenuOpen(false);
+        setNotifOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!profileMenuOpen && !quickCreateOpen && !notifOpen) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.topbar-actions')) return;
+      setProfileMenuOpen(false);
+      setQuickCreateOpen(false);
+      setNotifOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [profileMenuOpen, quickCreateOpen, notifOpen]);
 
   const runServiceAction = async (name: string, action: 'start' | 'stop' | 'restart') => {
     setBusySvc(name);
@@ -883,7 +900,7 @@ export function App() {
             <div className="breadcrumb">
               <span className="breadcrumb-root">TulparOS</span>
               <span className="breadcrumb-root">/</span>
-              <strong>{pageTitleMap[activePage]}</strong>
+              <strong title={pageTitleMap[activePage]}>{pageTitleMap[activePage]}</strong>
             </div>
           </div>
 
@@ -966,14 +983,17 @@ export function App() {
             <button
               type="button"
               className="btn btn-primary"
+              aria-label={t('topbar.quickCreate')}
+              title={t('topbar.quickCreate')}
+              aria-expanded={quickCreateOpen}
               onClick={() => {
                 setProfileMenuOpen(false);
+                setNotifOpen(false);
                 setQuickCreateOpen((v) => !v);
               }}
             >
               <Plus size={14} />
-              <span className="hide-mobile">{t('topbar.quickCreate')}</span>
-              <ChevronDown size={13} className="hide-mobile" />
+              <span className="hide-mobile">{t('topbar.quickShort')}</span>
             </button>
 
             <button
@@ -986,6 +1006,7 @@ export function App() {
                 setNotifOpen((v) => !v);
               }}
               title="Bildirim Merkezi"
+              aria-expanded={notifOpen}
               aria-label="Bildirim Merkezi"
             >
               <Bell size={14} />
@@ -1015,7 +1036,7 @@ export function App() {
 
             <button
               type="button"
-              className="btn btn-icon"
+              className="btn desktop-tool btn-icon"
               onClick={() => setConsoleOpen((v) => !v)}
               title={t('topbar.terminal')}
               aria-label={t('topbar.terminal')}
@@ -1025,7 +1046,7 @@ export function App() {
 
             <button
               type="button"
-              className="btn btn-icon"
+              className="btn desktop-tool btn-icon"
               onClick={() => void fetchDashboard()}
               title={t('topbar.refresh')}
               aria-label={t('topbar.refresh')}
@@ -1037,7 +1058,7 @@ export function App() {
 
             <button
               type="button"
-              className="btn mono"
+              className="btn desktop-tool mono"
               style={{ padding: '4px 8px', height: 30, fontSize: 11.5 }}
               onClick={toggleLang}
               title={t('cmd.toggleLang')}
@@ -1047,7 +1068,7 @@ export function App() {
 
             <button
               type="button"
-              className="btn btn-icon"
+              className="btn desktop-tool btn-icon"
               onClick={toggleTheme}
               title={t('cmd.toggleTheme')}
               aria-label="Toggle theme"
@@ -1060,8 +1081,10 @@ export function App() {
               className="user-pill-btn"
               onClick={() => {
                 setQuickCreateOpen(false);
+                setNotifOpen(false);
                 setProfileMenuOpen((v) => !v);
               }}
+              aria-expanded={profileMenuOpen}
               aria-label="Account menu"
             >
               <span className="user-avatar">{currentUser.username.slice(0, 2)}</span>
@@ -1158,6 +1181,20 @@ export function App() {
                 <div style={{ padding: '6px 9px 8px', borderBottom: '1px solid var(--border-subtle)', marginBottom: 4 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{currentUser.username}</div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{currentUser.email}</div>
+                </div>
+                <div className="mobile-tools">
+                  <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); setConsoleOpen(v => !v); }}>
+                    <span className="nav-item-left"><Terminal size={15} />{t('topbar.terminal')}</span>
+                  </button>
+                  <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); void fetchDashboard(); }}>
+                    <span className="nav-item-left"><RefreshCw size={15} />{t('topbar.refresh')}</span>
+                  </button>
+                  <button type="button" className="nav-item" onClick={toggleLang}>
+                    <span className="nav-item-left"><Globe size={15} />{t('cmd.toggleLang')}</span>
+                  </button>
+                  <button type="button" className="nav-item" onClick={toggleTheme}>
+                    <span className="nav-item-left">{theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}{t('cmd.toggleTheme')}</span>
+                  </button>
                 </div>
                 <button type="button" className="nav-item" onClick={() => { setProfileMenuOpen(false); goPage('automation'); }}>
                   <span className="nav-item-left"><KeyRound size={14} />{t('nav.automation')}</span>

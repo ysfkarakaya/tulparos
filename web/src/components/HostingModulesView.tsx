@@ -1,3 +1,4 @@
+import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -71,6 +72,7 @@ interface SFTPAcc {
 }
 
 interface BackupRec {
+  domain_id?: string;
   id: string;
   domain_name: string;
   engine: string;
@@ -1035,6 +1037,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
       if (res.ok) {
         onToast(t('modules.backupCreated'));
         void loadModuleData();
+      } else {
+        onToast((await res.json()).error || t('restore.error'));
       }
     };
 
@@ -1099,7 +1103,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                 value={domainId}
                 onChange={setDomainId}
                 options={[
-                  { value: '', label: 'All Panel Data' },
+                  ...(currentUser.role === 'admin' ? [{ value: '', label: 'All Panel Data' }] : []),
                   ...domains.map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />
@@ -1138,7 +1142,9 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                   <tr><th>Snapshot</th><th>Domain</th><th>Scope / Target</th><th>Size</th><th>Date</th><th style={{ textAlign: 'right' }}>{t('services.actions')}</th></tr>
                 </thead>
                 <tbody>
-                  {backups.map((b) => (
+                  {backups.map((b) => {
+                    const source = domains.find(d => d.id === b.domain_id);
+                    return (
                     <tr key={b.id}>
                       <td className="mono"><strong>#{b.snapshot_id}</strong></td>
                       <td className="mono">
@@ -1154,12 +1160,22 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                       <td className="mono tabular">{b.size_mb.toFixed(2)} MB</td>
                       <td className="mono tabular">{b.created_at.replace('T', ' ').slice(0, 19)}</td>
                       <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/backups/${b.id}`, { method: 'DELETE' }); void loadModuleData(); }}>
-                          <Trash2 size={12} />
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          {source ? <RestoreBackup backup={b} domain={source} refresh={loadModuleData} /> :
+                            <small>{t(b.domain_name === 'panel-all' ? 'restore.panel' : 'restore.missing')}</small>}
+                          <button type="button" className="btn btn-icon btn-danger-ghost" title={t('common.delete')} onClick={async () => {
+                            if (!window.confirm(t('restore.delete'))) return;
+                            const res = await fetch(`/api/v1/backups/${b.id}`, { method: 'DELETE' });
+                            if (res.ok) void loadModuleData();
+                            else onToast(t('restore.error'));
+                          }}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

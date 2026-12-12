@@ -59,6 +59,9 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 	if err != nil {
 		return nil, errors.New("backup record not found")
 	}
+	if !domID.Valid || domID.String == "" {
+		return nil, errors.New("panel archives cannot be restored into a single domain")
+	}
 	if targetDomain == nil {
 		return nil, errors.New("a target domain is required for 1-click restore")
 	}
@@ -100,11 +103,19 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 
 	h.UpdateJobProgress(ctx, jobID, JobStatusRunning, 35, "Creating pre-restore safety snapshot")
 	safetyPath := ""
-	if info, sErr := os.Stat(targetDomain.DocumentRoot); sErr == nil && info.IsDir() {
-		safetyName := fmt.Sprintf("_pre_restore_%s_%s.zip", sanitizeIdent(targetDomain.Name), time.Now().UTC().Format("20060102-150405"))
-		safetyPath = filepath.Join(h.backupsDir, safetyName)
-		_ = os.MkdirAll(h.backupsDir, 0o750)
-		_ = filemgr.Zip(filepath.Dir(targetDomain.DocumentRoot), filepath.Base(targetDomain.DocumentRoot), safetyPath)
+	if scope != "database" {
+		entries, readErr := os.ReadDir(targetDomain.DocumentRoot)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return fail(fmt.Errorf("cannot inspect restore destination: %w", readErr))
+		}
+		if len(entries) > 0 {
+			// Reuse the verified, listed backup format so the previous state can be recovered.
+			safety, err := h.CreateBackup(ctx, actor, targetDomain, "local", "files")
+			if err != nil {
+				return fail(fmt.Errorf("pre-restore file backup failed: %w", err))
+			}
+			safetyPath = safety.ArchivePath
+		}
 	}
 
 	zr, err := zip.OpenReader(zipToOpen)
@@ -148,8 +159,10 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 				_ = rc.Close()
 				return fail(cErr)
 			}
-			_, cpErr := io.Copy(out, io.LimitReader(rc, 256*1024*1024))
-			_ = out.Close()
+			_, cpErr := io.Copy(out, rc)
+			if closeErr := out.Close(); cpErr == nil {
+				cpErr = closeErr
+			}
 			_ = rc.Close()
 			if cpErr != nil {
 				return fail(cpErr)
@@ -185,7 +198,10 @@ func (h *HostingService) RestoreBackup(ctx context.Context, actor *core.User, ba
 	}
 
 	status := "completed"
-	if len(pendingSQL) > 0 && restoredFiles == 0 && len(importedSQL) == 0 {
+	if restoredFiles == 0 && len(importedSQL) == 0 && len(pendingSQL) == 0 {
+		return fail(errors.New("archive has no restorable domain files or SQL dumps"))
+	}
+	if len(pendingSQL) > 0 {
 		status = "pending_sql_import"
 	}
 	res := &RestoreResult{

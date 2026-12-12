@@ -55,3 +55,4 @@
 - Ortak içerik stilleri web/src/styles/panel.css içinde. Header ve ana navigasyon tokens.css kullanıyor.
 - RowActions satır menüsü hesap, domain ve servis listelerinde kullanılır. Hesap ve domain listeleri 880 px, paketler 940 px kapsayıcı genişliğinde kart düzenine geçer.
 - Sandbox görüntüleri ve karşılaştırma docs/panel-preview/README.md içinde.
+- Üst menüde 640 px ve altında konsol, yenileme, dil ve tema profil menüsündedir. Hızlı oluşturma dar ekranda artı simgesiyle açılır.

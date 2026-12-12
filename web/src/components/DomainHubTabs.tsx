@@ -1,3 +1,4 @@
+import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -399,7 +400,7 @@ export function DomainHubTabs({
       const mbs = ((mbRes as { mailboxes?: MailboxItem[] } | null)?.mailboxes) || [];
       const dbs = ((dbRes as { databases?: DBItem[] } | null)?.databases) || [];
       const allBks = ((bkRes as { backups?: BackupItem[] } | null)?.backups) || [];
-      const domBks = allBks.filter((b) => !b.domain_id || b.domain_id === domain.id);
+      const domBks = allBks.filter((b) => b.domain_id === domain.id);
       const allSftp = ((sftpRes as { accounts?: SFTPItem[] } | null)?.accounts) || [];
       const domSftp = allSftp.filter((s) => !s.domain_id || s.domain_id === domain.id);
       const allTuns = ((tunRes as { tunnels?: TunnelItem[] } | null)?.tunnels) || [];
@@ -2110,26 +2111,7 @@ export function DomainHubTabs({
                         <td className="mono" style={{ color: 'var(--text-muted)' }}>{b.created_at}</td>
                         <td style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={actionBusy !== null}
-                              onClick={() =>
-                                setConfirmDel({
-                                  label: `${b.snapshot_id} yedeğini ${domain.name} üzerine GERİ YÜKLE (öncesinde otomatik güvenlik yedeği alınır)`,
-                                  run: async () => {
-                                    const res = await api<{ restore: { restored_files: number; pending_sql: string[] } }>(`/api/v1/backups/${b.id}/restore`, {
-                                      method: 'POST',
-                                      body: JSON.stringify({ domain_id: domain.id }),
-                                    });
-                                    onToast(`Yedek geri yüklendi (${res.restore.restored_files} dosya)!`);
-                                    await loadAll();
-                                  },
-                                })
-                              }
-                            >
-                              <RefreshCw size={11} /> Geri Yükle
-                            </button>
+                            <RestoreBackup backup={b} domain={domain} refresh={loadAll} disabled={actionBusy !== null} />
                             <button
                               type="button"
                               className="btn btn-icon btn-danger-ghost"

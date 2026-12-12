@@ -267,6 +267,21 @@
     "enableSSLBtn": "SSL & HTTPS'i Aktifleştir",
     "emptyDns": "Henüz yerel DNS kaydı yok. Yukarıdan 'Web+Mail+SPF/DKIM/DMARC Şablonu' veya 'Kayıt Ekle' ile başlayabilirsin."
   },
+  "restore": {
+    "action": "Geri Yükle",
+    "busy": "Geri yükleniyor…",
+    "result": "Geri yükleme sonucu",
+    "warning": "{{name}} sitesindeki aynı adlı dosyaların üzerine yazılacak. Diğer dosyalar silinmez. Mevcut site dosyaları önce yerel olarak yedeklenir.",
+    "sql": "Arşivde SQL varsa ayrı bir veritabanına aktarım denenir. Site bağlantı ayarları otomatik değişmez.",
+    "counts": "{{files}} dosya geri yüklendi. Aktarılan SQL sayısı {{sql}}.",
+    "saved": "İşlem öncesi dosya kopyası Yedekler listesine eklendi.",
+    "pending": "Elle aktarım bekleyen SQL dosyaları",
+    "error": "İşlem doğrulanamadı. Tekrar denemeden önce kayıtları kontrol edin.",
+    "reload": "Liste yenilenemedi. Sayfayı yenileyin.",
+    "panel": "Panel arşivi tek siteye geri yüklenemez.",
+    "missing": "Kaynak domain bulunamadı.",
+    "delete": "Bu yedek silinsin mi?"
+  },
   "directory": {
     "admin": "Yönetici",
     "reseller": "Bayi",
@@ -664,6 +679,7 @@
     "searchPlaceholder": "Domain, kullanıcı, aksiyon veya servis ara...",
     "refresh": "Yenile",
     "quickCreate": "Hızlı Oluştur",
+    "quickShort": "Hızlı",
     "terminal": "Konsol",
     "createDomain": "Yeni Domain & SSL",
     "createCustomer": "Yeni Müşteri / Bayi",
