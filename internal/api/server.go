@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -119,10 +120,35 @@ func NewServer(
 		return "", ""
 	})
 	s.siteRouter.SetOwnerRoleLookup(func(ctx context.Context, userID string) string {
+		if userID == "admin" {
+			return core.RoleAdmin
+		}
 		if u, err := s.coreSvc.GetUserByID(ctx, userID); err == nil && u != nil {
 			return u.Role
 		}
 		return ""
+	})
+	s.siteRouter.SetWebmailRootLookup(func(ctx context.Context, _ string) (string, bool) {
+		cfg := s.hostingSvc.GetWebmailConfig(ctx)
+		if !cfg.Enabled || !cfg.AutoSubdomain {
+			return "", false
+		}
+		if cfg.Provider != "roundcube" && cfg.Provider != "snappymail" {
+			return "", false
+		}
+		dir := filepath.Join(s.cfg.DataDir, "apps", "webmail", cfg.Provider)
+		if _, err := os.Stat(filepath.Join(dir, "index.php")); err != nil {
+			return "", false
+		}
+		return dir, true
+	})
+	s.siteRouter.SetWebmailPanelTarget(fmt.Sprintf("http://127.0.0.1:%d", cfg.Port))
+	s.siteRouter.SetPMARootLookup(func(_ context.Context) (string, bool) {
+		dir := filepath.Join(s.cfg.DataDir, "apps", "phpmyadmin")
+		if _, err := os.Stat(filepath.Join(dir, "index.php")); err != nil {
+			return "", false
+		}
+		return dir, true
 	})
 	s.fcgiMgr = webstack.NewFastCGIPoolManager(filepath.Join(cfg.DataDir, "runtimes"), 2)
 	s.restoreSiteRouter(bgCtx)
@@ -189,6 +215,34 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/auth/magic", s.handleMagicLogin)
 		r.Post("/webhooks/git/{token}", s.handlePublicGitWebhook)
 		r.Post("/agent/heartbeat", s.handleAgentHeartbeat)
+
+		// Standalone Webmail Client (independent mailbox login & isolated session — NO panel credentials!)
+		r.Route("/wm-client", func(r chi.Router) {
+			r.Get("/me", s.handleWMClientMe)
+			r.Post("/login", s.handleWMClientLogin)
+			r.Post("/sso-exchange", s.handleWMClientSSOExchange)
+			r.Post("/logout", s.handleWMClientLogout)
+
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireWMSession)
+				r.Post("/imap-unlock", s.handleWMClientIMAPUnlock)
+				r.Get("/state", s.handleWMClientState)
+				r.Post("/folders", s.handleWMClientCreateFolder)
+				r.Delete("/folders/{slug}", s.handleWMClientDeleteFolder)
+				r.Get("/messages", s.handleWMClientListMessages)
+				r.Get("/messages/{msgId}", s.handleWMClientGetMessage)
+				r.Get("/attachments/{attId}", s.handleWMClientDownloadAttachment)
+				r.Post("/send", s.handleWMClientSend)
+				r.Post("/drafts", s.handleWMClientSaveDraft)
+				r.Post("/messages/bulk", s.handleWMClientBulk)
+				r.Get("/contacts", s.handleWMClientListContacts)
+				r.Post("/contacts", s.handleWMClientUpsertContact)
+				r.Delete("/contacts/{contactId}", s.handleWMClientDeleteContact)
+				r.Get("/prefs", s.handleWMClientGetPrefs)
+				r.Put("/prefs", s.handleWMClientSavePrefs)
+				r.Get("/client-config", s.handleWMClientClientConfig)
+			})
+		})
 
 		// Authenticated endpoints (Session Cookie, Bearer token, or X-API-Key)
 		r.Group(func(r chi.Router) {
@@ -309,6 +363,9 @@ func (s *Server) buildRouter() chi.Router {
 			r.Put("/mail/relay", s.handleSaveSMTPRelay)
 
 			r.Get("/databases", s.handleListDatabases)
+			r.Get("/databases/phpmyadmin/status", s.handleGetPMAStatus)
+			r.Post("/databases/phpmyadmin/install", s.handleInstallPMA)
+			r.Delete("/databases/phpmyadmin", s.handleUninstallPMA)
 			r.Put("/databases/phpmyadmin", s.handleSavePMA)
 			r.Post("/databases", s.handleCreateDatabase)
 			r.Patch("/databases/{id}", s.handleUpdateDatabase)
@@ -444,6 +501,27 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/mail/webmail", s.handleGetWebmailConfig)
 			r.Put("/mail/webmail", s.handleSaveWebmailConfig)
+			r.Get("/mail/webmail/engines", s.handleListWebmailEngines)
+			r.Post("/mail/webmail/engines/{engine}/install", s.handleInstallWebmailEngine)
+			r.Delete("/mail/webmail/engines/{engine}", s.handleUninstallWebmailEngine)
+			r.Post("/mail/webmail/engines/{engine}/activate", s.handleActivateWebmailEngine)
+			r.Get("/mailboxes/{id}/client-config", s.handleMailboxClientConfig)
+			r.Post("/webmail/boxes/{id}/sso", s.handleCreateWebmailSSO)
+			r.Post("/webmail/boxes/{id}/session", s.handleProWebmailSession)
+			r.Get("/webmail/boxes/{id}/state", s.handleProWebmailState)
+			r.Post("/webmail/boxes/{id}/folders", s.handleProWebmailCreateFolder)
+			r.Delete("/webmail/boxes/{id}/folders/{slug}", s.handleProWebmailDeleteFolder)
+			r.Get("/webmail/boxes/{id}/messages", s.handleProWebmailListMessages)
+			r.Get("/webmail/boxes/{id}/messages/{msgId}", s.handleProWebmailGetMessage)
+			r.Get("/webmail/boxes/{id}/attachments/{attId}", s.handleProWebmailDownloadAttachment)
+			r.Post("/webmail/boxes/{id}/send", s.handleProWebmailSend)
+			r.Post("/webmail/boxes/{id}/drafts", s.handleProWebmailSaveDraft)
+			r.Post("/webmail/boxes/{id}/messages/bulk", s.handleProWebmailBulk)
+			r.Get("/webmail/boxes/{id}/contacts", s.handleProWebmailListContacts)
+			r.Post("/webmail/boxes/{id}/contacts", s.handleProWebmailUpsertContact)
+			r.Delete("/webmail/boxes/{id}/contacts/{contactId}", s.handleProWebmailDeleteContact)
+			r.Get("/webmail/boxes/{id}/prefs", s.handleProWebmailGetPrefs)
+			r.Put("/webmail/boxes/{id}/prefs", s.handleProWebmailSavePrefs)
 			r.Post("/mail/send-test", s.handleSendTestEmail)
 
 			r.Get("/notifications", s.handleListNotifications)

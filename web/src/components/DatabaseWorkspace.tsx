@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowUpRight,
+  CheckCircle2,
   Copy,
   Database,
+  Download,
   ExternalLink,
+  FolderTree,
   Globe,
   HardDrive,
+  Link2,
+  List,
+  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -14,6 +21,7 @@ import {
   Settings2,
   Terminal,
   Trash2,
+  Unlink,
 } from 'lucide-react';
 import type { DomainItem } from '../types';
 import { api } from '../api';
@@ -28,6 +36,8 @@ const options = Object.entries(engines).map(([value, label]) => ({ value, label 
 export interface DatabaseRow {
   id: string;
   domain_id?: string;
+  domain_name?: string;
+  app_tag?: string;
   user_id: string;
   db_name: string;
   db_user: string;
@@ -68,10 +78,21 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
   const [engine, setEngine] = useState('all');
   const [scope, setScope] = useState('all');
   const [query, setQuery] = useState('');
-  const [panel, setPanel] = useState<'create' | 'edit' | 'settings' | 'details' | 'delete' | 'explorer'>();
+  const [viewMode, setViewMode] = useState<'list' | 'grouped'>('list');
+  const [panel, setPanel] = useState<'create' | 'edit' | 'bind' | 'settings' | 'details' | 'delete' | 'explorer'>();
   const [row, setRow] = useState<DatabaseRow>();
   const [form, setForm] = useState(empty);
   const [url, setURL] = useState('');
+  const [pmaStatus, setPmaStatus] = useState<{
+    installed: boolean;
+    version: string;
+    license: string;
+    sha256?: string;
+    db_host: string;
+    db_port: string;
+    auto_hint?: string;
+  } | null>(null);
+  const [pmaBusy, setPmaBusy] = useState(false);
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const id = ++request.current;
@@ -91,19 +112,61 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
   const pma = data?.phpmyadmin_url;
-  const byId = new Map(domains.map((d) => [d.id, d]));
-  const binding = (d: DatabaseRow) =>
-    d.domain_id ? (byId.get(d.domain_id)?.name ?? '—') : t('dbPanel.unbound');
-  const items = (data?.databases ?? []).filter((d) => !domain || d.domain_id === domain.id);
-  const base = items.filter(
-    (d) =>
-      (scope === 'all' || (d.domain_id || 'none') === scope) &&
-      [d.db_name, d.db_user, d.host, engines[d.engine], binding(d)].some((v) =>
-        v.toLowerCase().includes(query.trim().toLowerCase()),
-      ),
+  const byId = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
+  const resolveDomainName = useCallback(
+    (d: DatabaseRow) => {
+      if (!d.domain_id) return '';
+      return byId.get(d.domain_id)?.name || d.domain_name || '';
+    },
+    [byId],
   );
-  const list = base.filter((d) => engine === 'all' || d.engine === engine);
+  const binding = (d: DatabaseRow) => resolveDomainName(d) || t('dbPanel.unbound');
+
+  const items = useMemo(
+    () => (data?.databases ?? []).filter((d) => !domain || d.domain_id === domain.id),
+    [data?.databases, domain],
+  );
+  const boundCount = useMemo(() => items.filter((d) => Boolean(d.domain_id)).length, [items]);
+  const unboundCount = items.length - boundCount;
+
+  const base = useMemo(
+    () =>
+      items.filter(
+        (d) =>
+          (scope === 'all' || (d.domain_id || 'none') === scope) &&
+          [d.db_name, d.db_user, d.host, engines[d.engine], resolveDomainName(d) || t('dbPanel.unbound'), d.app_tag || ''].some((v) =>
+            v.toLowerCase().includes(query.trim().toLowerCase()),
+          ),
+      ),
+    [items, scope, query, resolveDomainName, t],
+  );
+  const list = useMemo(() => base.filter((d) => engine === 'all' || d.engine === engine), [base, engine]);
+
+  const groupedByDomain = useMemo(() => {
+    const groups = new Map<string, { domainId: string; domainName: string; rows: DatabaseRow[] }>();
+    for (const d of list) {
+      const domName = resolveDomainName(d);
+      const key = d.domain_id || '__unbound__';
+      const existing = groups.get(key);
+      if (existing) {
+        existing.rows.push(d);
+      } else {
+        groups.set(key, {
+          domainId: d.domain_id || '',
+          domainName: domName || t('dbPanel.unbound'),
+          rows: [d],
+        });
+      }
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (!a.domainId && b.domainId) return 1;
+      if (a.domainId && !b.domainId) return -1;
+      return a.domainName.localeCompare(b.domainName);
+    });
+  }, [list, resolveDomainName, t]);
+
   const reset = () => {
     setQuery('');
     setScope('all');
@@ -115,36 +178,87 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
     setError('');
     setRow(undefined);
   };
-  const edit = (d?: DatabaseRow) => {
-    const slug = domain?.name
+  const openCreateForDomain = (targetDomain?: DomainItem) => {
+    const dObj = targetDomain || domain || (byId.has(scope) ? byId.get(scope) : undefined);
+    const slug = dObj?.name
       .replace(/[^a-z0-9]/gi, '_')
       .toLowerCase()
       .slice(0, 20);
     const prefix = slug && !/^[a-z]/.test(slug) ? 'db_' + slug : slug;
+    setRow(undefined);
+    setForm({
+      ...empty,
+      domain_id: dObj?.id || '',
+      engine: engine === 'all' ? 'mariadb' : (engine as Engine),
+      db_name: prefix ? prefix + '_db' : '',
+      db_user: prefix ? prefix + '_usr' : '',
+    });
+    setPanel('create');
+  };
+  const edit = (d?: DatabaseRow) => {
+    if (!d) {
+      openCreateForDomain();
+      return;
+    }
     setRow(d);
-    setForm(
-      d
-        ? {
-            ...empty,
-            db_name: d.db_name,
-            db_user: d.db_user,
-            domain_id: d.domain_id || '',
-            engine: d.engine,
-            remote_access: d.remote_access,
-          }
-        : {
-            ...empty,
-            domain_id: domain?.id || (byId.has(scope) ? scope : ''),
-            engine: engine === 'all' ? 'mariadb' : (engine as Engine),
-            db_name: prefix ? prefix + '_db' : '',
-            db_user: prefix ? prefix + '_usr' : '',
-          },
-    );
-    setPanel(d ? 'edit' : 'create');
+    setForm({
+      ...empty,
+      db_name: d.db_name,
+      db_user: d.db_user,
+      domain_id: d.domain_id || '',
+      engine: d.engine,
+      remote_access: d.remote_access,
+    });
+    setPanel('edit');
+  };
+  const quickBind = (d: DatabaseRow) => {
+    setRow(d);
+    setForm({
+      ...empty,
+      db_name: d.db_name,
+      db_user: d.db_user,
+      domain_id: d.domain_id || '',
+      engine: d.engine,
+      remote_access: d.remote_access,
+    });
+    setPanel('bind');
   };
   const settings = () => {
     setURL(pma || '');
     setPanel('settings');
+    void api<{ phpmyadmin: typeof pmaStatus }>('/api/v1/databases/phpmyadmin/status')
+      .then((d) => setPmaStatus(d.phpmyadmin || null))
+      .catch(() => setPmaStatus(null));
+  };
+  const installLocalPMA = async () => {
+    setPmaBusy(true);
+    setError('');
+    try {
+      const d = await api<{ phpmyadmin: typeof pmaStatus }>('/api/v1/databases/phpmyadmin/install', {
+        method: 'POST',
+      });
+      setPmaStatus(d.phpmyadmin || null);
+      onToast(t('dbPanel.pmaInstalled'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('dbPanel.saveFailed'));
+    } finally {
+      setPmaBusy(false);
+    }
+  };
+  const uninstallLocalPMA = async () => {
+    setPmaBusy(true);
+    setError('');
+    try {
+      const d = await api<{ phpmyadmin: typeof pmaStatus }>('/api/v1/databases/phpmyadmin', {
+        method: 'DELETE',
+      });
+      setPmaStatus(d.phpmyadmin || null);
+      onToast(t('common.deletedOk'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('dbPanel.saveFailed'));
+    } finally {
+      setPmaBusy(false);
+    }
   };
   const copy = async (value: string) => {
     try {
@@ -164,13 +278,13 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
         await api('/api/v1/databases/phpmyadmin', { method: 'PUT', body: JSON.stringify({ url }) });
       } else if (panel === 'delete' && row) {
         await api('/api/v1/databases/' + row.id, { method: 'DELETE' });
-      } else if (panel === 'edit' && row) {
+      } else if ((panel === 'edit' || panel === 'bind') && row) {
         await api('/api/v1/databases/' + row.id, {
           method: 'PATCH',
           body: JSON.stringify({
             domain_id: form.domain_id,
-            remote_access: form.remote_access,
-            password: form.password,
+            remote_access: panel === 'bind' ? row.remote_access : form.remote_access,
+            password: panel === 'bind' ? '' : form.password,
           }),
         });
       } else if (panel === 'create') {
@@ -200,11 +314,159 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
       setBusy(false);
     }
   };
+
   const nameOptions = [
     { value: 'none', label: t('dbPanel.unbound') },
     ...domains.filter((d) => !row || row.user_id === d.user_id).map((d) => ({ value: d.id, label: d.name })),
   ];
   const dbModal = panel === 'edit' || panel === 'create';
+  const showDomainCol = !domain && viewMode === 'list';
+
+  const renderRow = (d: DatabaseRow) => {
+    const linkedName = resolveDomainName(d);
+    return (
+      <article className={'db-grid db-row' + (showDomainCol ? ' has-domain-col' : '')} key={d.id}>
+        <div className="db-ident">
+          <div className={'db-icon db-' + d.engine}>
+            {d.engine === 'valkey' ? <HardDrive size={18} /> : <Database size={18} />}
+          </div>
+          <div>
+            <div className="db-name-line">
+              <button
+                className="db-name"
+                type="button"
+                onClick={() => {
+                  setRow(d);
+                  setPanel('details');
+                }}
+              >
+                {d.db_name}
+              </button>
+              {d.app_tag && <span className="db-app-pill">{d.app_tag}</span>}
+            </div>
+            <small>{engines[d.engine]} · {d.host}:{d.port}</small>
+          </div>
+        </div>
+        {showDomainCol && (
+          <div className="db-domain-cell">
+            {linkedName ? (
+              <div className="db-domain-pill-wrap">
+                {onHub ? (
+                  <button
+                    type="button"
+                    className="db-domain-pill linked"
+                    onClick={() => onHub(linkedName, 'databases')}
+                    title={t('dbPanel.openInHub')}
+                  >
+                    <Globe size={12} />
+                    <span>{linkedName}</span>
+                    <ArrowUpRight size={11} />
+                  </button>
+                ) : (
+                  <span className="db-domain-pill linked">
+                    <Globe size={12} />
+                    <span>{linkedName}</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="db-bind-mini"
+                  onClick={() => quickBind(d)}
+                  title={t('dbPanel.changeDomain')}
+                >
+                  <Link2 size={12} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="db-domain-pill unbound"
+                onClick={() => quickBind(d)}
+                title={t('dbPanel.bindDomain')}
+              >
+                <Unlink size={12} />
+                <span>{t('dbPanel.unbound')}</span>
+                <span className="db-bind-cta">+ {t('dbPanel.bindShort')}</span>
+              </button>
+            )}
+          </div>
+        )}
+        <button
+          className="db-login"
+          type="button"
+          onClick={() => void copy(d.db_user)}
+          title={t('dbPanel.copyUser')}
+        >
+          <span>{d.db_user}</span>
+          <Copy size={12} />
+        </button>
+        <span className={'badge ' + (d.remote_access ? 'badge-spark' : '')}>
+          {d.remote_access ? <Globe size={12} /> : <Lock size={12} />}
+          {t(d.remote_access ? 'dbPanel.remote' : 'dbPanel.local')}
+        </span>
+        <div className="db-actions">
+          {d.engine === 'mariadb' && pma && (
+            <a
+              className="btn"
+              target="_blank"
+              rel="noopener noreferrer"
+              href={pma + '?db=' + encodeURIComponent(d.db_name)}
+            >
+              phpMyAdmin <ExternalLink size={13} />
+            </a>
+          )}
+          {d.engine !== 'valkey' && (
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                setRow(d);
+                setPanel('explorer');
+              }}
+            >
+              <Terminal size={14} />
+              {t('dbPanel.sql')}
+            </button>
+          )}
+          <RowActions name={d.db_name}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setRow(d);
+                setPanel('details');
+              }}
+            >
+              <Database size={14} />
+              {t('dbPanel.details')}
+            </button>
+            {!domain && (
+              <button type="button" className="btn" onClick={() => quickBind(d)}>
+                <Link2 size={14} />
+                {t('dbPanel.bindDomain')}
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => edit(d)}>
+              <Pencil size={14} />
+              {t('common.edit')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-ghost"
+              onClick={() => {
+                setRow(d);
+                setPanel('delete');
+              }}
+            >
+              <Trash2 size={14} />
+              {t('dbPanel.remove')}
+            </button>
+          </RowActions>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="db-workspace">
       <section className="card db-catalog">
@@ -216,6 +478,28 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
             <p>{domain?.name || t('dbPanel.intro')}</p>
           </div>
           <div className="db-actions">
+            {!domain && (
+              <div className="db-view-switch" role="group" aria-label={t('dbPanel.viewMode')}>
+                <button
+                  type="button"
+                  className={'btn' + (viewMode === 'list' ? ' active' : '')}
+                  onClick={() => setViewMode('list')}
+                  title={t('dbPanel.listView')}
+                >
+                  <List size={14} />
+                  {t('dbPanel.listView')}
+                </button>
+                <button
+                  type="button"
+                  className={'btn' + (viewMode === 'grouped' ? ' active' : '')}
+                  onClick={() => setViewMode('grouped')}
+                  title={t('dbPanel.groupByDomain')}
+                >
+                  <FolderTree size={14} />
+                  {t('dbPanel.groupByDomain')}
+                </button>
+              </div>
+            )}
             <button
               type="button"
               className="btn btn-icon"
@@ -237,6 +521,32 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
             </button>
           </div>
         </div>
+
+        {!domain && data && items.length > 0 && (
+          <div className="db-binding-strip">
+            <button
+              type="button"
+              className={'db-strip-pill' + (scope === 'all' ? ' active' : '')}
+              onClick={() => setScope('all')}
+            >
+              <Database size={12} />
+              <span>{t('dbPanel.all')}: <strong className="tabular">{items.length}</strong></span>
+            </button>
+            <span className="db-strip-pill ok">
+              <Link2 size={12} />
+              <span>{t('dbPanel.boundCount')}: <strong className="tabular">{boundCount}</strong></span>
+            </span>
+            <button
+              type="button"
+              className={'db-strip-pill' + (scope === 'none' ? ' active' : '') + (unboundCount > 0 ? ' warn' : '')}
+              onClick={() => setScope(scope === 'none' ? 'all' : 'none')}
+            >
+              <Unlink size={12} />
+              <span>{t('dbPanel.unboundCount')}: <strong className="tabular">{unboundCount}</strong></span>
+            </button>
+          </div>
+        )}
+
         <div className="db-tools">
           <div className="tabs filter-tabs">
             {[{ value: 'all', label: t('dbPanel.all') }, ...options].map((o) => (
@@ -296,120 +606,62 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
               </button>
             )}
           </div>
+        ) : !domain && viewMode === 'grouped' ? (
+          <div className="db-grouped-list">
+            {groupedByDomain.map((grp) => {
+              const domObj = grp.domainId ? byId.get(grp.domainId) : undefined;
+              return (
+                <div className="db-domain-group" key={grp.domainId || 'unbound'}>
+                  <div className="db-domain-group-head">
+                    <div className="db-domain-group-title">
+                      {grp.domainId ? <Globe size={15} /> : <Unlink size={15} />}
+                      <strong>{grp.domainName}</strong>
+                      <span className="badge tabular">{grp.rows.length}</span>
+                    </div>
+                    <div className="db-actions">
+                      {domObj && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => openCreateForDomain(domObj)}
+                        >
+                          <Plus size={13} /> {t('dbPanel.add')}
+                        </button>
+                      )}
+                      {domObj && onHub && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => onHub(domObj.name, 'databases')}
+                        >
+                          Domain Hub <ArrowUpRight size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="db-list">
+                    <div className="db-grid db-caption">
+                      <span>{t('dbPanel.database')}</span>
+                      <span>{t('dbPanel.user')}</span>
+                      <span>{t('dbPanel.access')}</span>
+                      <span>{t('services.actions')}</span>
+                    </div>
+                    {grp.rows.map(renderRow)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="db-list">
-            <div className="db-grid db-caption">
+            <div className={'db-grid db-caption' + (showDomainCol ? ' has-domain-col' : '')}>
               <span>{t('dbPanel.database')}</span>
+              {showDomainCol && <span>{t('dbPanel.linkedDomain')}</span>}
               <span>{t('dbPanel.user')}</span>
               <span>{t('dbPanel.access')}</span>
               <span>{t('services.actions')}</span>
             </div>
-            {list.map((d) => {
-              const linked = byId.get(d.domain_id || '');
-              return (
-                <article className="db-grid db-row" key={d.id}>
-                  <div className="db-ident">
-                    <div className={'db-icon db-' + d.engine}>
-                      {d.engine === 'valkey' ? <HardDrive size={18} /> : <Database size={18} />}
-                    </div>
-                    <div>
-                      <button
-                        className="db-name"
-                        type="button"
-                        onClick={() => {
-                          setRow(d);
-                          setPanel('details');
-                        }}
-                      >
-                        {d.db_name}
-                      </button>
-                      <small>
-                        {engines[d.engine]}
-                        {!domain && (
-                          <>
-                            {' '}
-                            ·{' '}
-                            {linked && onHub ? (
-                              <button type="button" onClick={() => onHub(linked.name, 'databases')}>
-                                {linked.name}
-                              </button>
-                            ) : (
-                              binding(d)
-                            )}
-                          </>
-                        )}
-                      </small>
-                    </div>
-                  </div>
-                  <button
-                    className="db-login"
-                    type="button"
-                    onClick={() => void copy(d.db_user)}
-                    title={t('dbPanel.copyUser')}
-                  >
-                    <span>{d.db_user}</span>
-                    <Copy size={12} />
-                  </button>
-                  <span className={'badge ' + (d.remote_access ? 'badge-spark' : '')}>
-                    {d.remote_access ? <Globe size={12} /> : <Lock size={12} />}
-                    {t(d.remote_access ? 'dbPanel.remote' : 'dbPanel.local')}
-                  </span>
-                  <div className="db-actions">
-                    {d.engine === 'mariadb' && pma && (
-                      <a
-                        className="btn"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        href={pma + '?db=' + encodeURIComponent(d.db_name)}
-                      >
-                        phpMyAdmin <ExternalLink size={13} />
-                      </a>
-                    )}
-                    {d.engine !== 'valkey' && (
-                      <button
-                        className="btn"
-                        type="button"
-                        onClick={() => {
-                          setRow(d);
-                          setPanel('explorer');
-                        }}
-                      >
-                        <Terminal size={14} />
-                        {t('dbPanel.sql')}
-                      </button>
-                    )}
-                    <RowActions name={d.db_name}>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setRow(d);
-                          setPanel('details');
-                        }}
-                      >
-                        <Database size={14} />
-                        {t('dbPanel.details')}
-                      </button>
-                      <button type="button" className="btn" onClick={() => edit(d)}>
-                        <Pencil size={14} />
-                        {t('common.edit')}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger-ghost"
-                        onClick={() => {
-                          setRow(d);
-                          setPanel('delete');
-                        }}
-                      >
-                        <Trash2 size={14} />
-                        {t('dbPanel.remove')}
-                      </button>
-                    </RowActions>
-                  </div>
-                </article>
-              );
-            })}
+            {list.map(renderRow)}
           </div>
         )}
       </section>
@@ -436,6 +688,32 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
           icon={<Database size={17} />}
         >
           <div className="db-details">
+            <div className="db-detail-domain-box">
+              <div>
+                <span className="db-detail-label">{t('dbPanel.linkedDomain')}</span>
+                <strong>{binding(row)}</strong>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {resolveDomainName(row) && onHub && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const dn = resolveDomainName(row);
+                      close();
+                      onHub(dn, 'databases');
+                    }}
+                  >
+                    Domain Hub <ArrowUpRight size={13} />
+                  </button>
+                )}
+                {!domain && (
+                  <button type="button" className="btn" onClick={() => quickBind(row)}>
+                    <Link2 size={13} /> {t('dbPanel.changeDomain')}
+                  </button>
+                )}
+              </div>
+            </div>
             {(
               [
                 ['host', row.host],
@@ -452,6 +730,41 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
             ))}
             <p>{t('dbPanel.hint')}</p>
           </div>
+        </Modal>
+      )}
+      {panel === 'bind' && row && (
+        <Modal
+          open
+          size="sm"
+          title={t('dbPanel.bindDomain')}
+          subtitle={row.db_name + ' (' + engines[row.engine] + ')'}
+          icon={<Link2 size={17} />}
+          onClose={() => {
+            if (!busy) close();
+          }}
+          footer={
+            <>
+              <button className="btn" type="button" disabled={busy} onClick={close}>
+                {t('common.cancel')}
+              </button>
+              <button className="btn btn-primary" form="db-bind-form" type="submit" disabled={busy}>
+                {t('common.save')}
+              </button>
+            </>
+          }
+        >
+          <form id="db-bind-form" className="form-stack" onSubmit={save}>
+            <div className="field">
+              {t('dbPanel.linkedDomain')}
+              <Select
+                value={form.domain_id || 'none'}
+                onChange={(v) => setForm({ ...form, domain_id: v === 'none' ? '' : v })}
+                options={nameOptions}
+              />
+            </div>
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>{t('dbPanel.bindHint')}</p>
+            {error && <div role="alert" style={{ color: 'var(--status-danger)', fontSize: 12 }}>{error}</div>}
+          </form>
         </Modal>
       )}
       {(dbModal || panel === 'settings') && (
@@ -482,12 +795,58 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
           <form id="db-form" className="form-stack" onSubmit={save}>
             {panel === 'settings' ? (
               <>
+                <div className="db-pma-auto-card">
+                  <div className="db-pma-auto-top">
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                        <strong>phpMyAdmin {pmaStatus?.version || '5.2.3'}</strong>
+                        <span className="badge mono">{pmaStatus?.license || 'GPL-2.0'}</span>
+                        {pmaStatus?.installed && (
+                          <span className="badge badge-ok">
+                            <CheckCircle2 size={11} /> {t('common.installed')}
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ marginTop: 4 }}>{t('dbPanel.pmaAutoDesc')}</p>
+                    </div>
+                  </div>
+                  {pmaStatus?.installed && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {pmaStatus.sha256 && <span className="mono">SHA256: {pmaStatus.sha256.slice(0, 12)}</span>}
+                      <span className="mono">MariaDB: {pmaStatus.db_host}:{pmaStatus.db_port}</span>
+                      {pmaStatus.auto_hint && <span className="mono">Auto: {pmaStatus.auto_hint}</span>}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {!pmaStatus?.installed ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={pmaBusy || busy}
+                        onClick={() => void installLocalPMA()}
+                      >
+                        {pmaBusy ? <Loader2 size={14} className="t-spin" /> : <Download size={14} />}
+                        {pmaBusy ? t('dbPanel.pmaInstalling') : t('dbPanel.pmaInstallOneClick')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-danger-ghost"
+                        disabled={pmaBusy || busy}
+                        onClick={() => void uninstallLocalPMA()}
+                      >
+                        <Trash2 size={14} /> {t('wm.uninstall')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <label className="field">
-                  {t('dbPanel.url')}
+                  {t('dbPanel.url')} ({t('common.optional')})
                   <input
                     type="url"
                     className="input"
-                    placeholder="https://db.example.com/phpmyadmin/"
+                    placeholder="https://pma.example.com/"
                     value={url}
                     onChange={(e) => setURL(e.target.value)}
                   />
@@ -507,7 +866,7 @@ export function DatabaseWorkspace({ domains, domain, admin, onToast, onChanged, 
                     />
                   </div>
                   <div className="field">
-                    {t('nav.domains')}
+                    {t('dbPanel.linkedDomain')}
                     <Select
                       disabled={!!domain}
                       value={form.domain_id || 'none'}

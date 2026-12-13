@@ -385,6 +385,15 @@ func (s *Server) handleSaveWebmailConfig(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// Auto-sync any installed Roundcube/SnappyMail configs with updated IMAP/SMTP endpoints
+	mailCfg := webmail.EngineMailSettings{
+		IMAPHost: cfg.IMAPHost, IMAPPort: cfg.IMAPPort, IMAPTLS: cfg.IMAPTLS,
+		SMTPHost: cfg.SMTPHost, SMTPPort: cfg.SMTPPort, SMTPTLS: cfg.SMTPTLS,
+		Domains: s.listAllDomainNames(r.Context()),
+	}
+	for _, eng := range []string{webmail.EngineRoundcube, webmail.EngineSnappyMail} {
+		_ = webmail.ConfigureEngine(s.cfg.DataDir, eng, mailCfg)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"webmail": cfg})
 }
 

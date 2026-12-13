@@ -71,12 +71,15 @@ type HostedDatabase struct {
 	ID           string  `json:"id"`
 	UserID       string  `json:"user_id"`
 	DomainID     string  `json:"domain_id,omitempty"`
+	DomainName   string  `json:"domain_name,omitempty"`
+	AppTag       string  `json:"app_tag,omitempty"`
 	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
 	DBName       string  `json:"db_name"`
 	DBUser       string  `json:"db_user"`
 	Host         string  `json:"host"`
 	Port         string  `json:"port"`
 	RemoteAccess bool    `json:"remote_access"`
+	Provisioned  bool    `json:"provisioned,omitempty"`
 	SizeMB       float64 `json:"size_mb"`
 	CreatedAt    string  `json:"created_at"`
 }
@@ -421,12 +424,19 @@ func databaseAddress(engine string) (string, string) {
 }
 
 func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error) {
+	baseQuery := `
+		SELECT hd.id, hd.user_id, COALESCE(hd.domain_id,''), COALESCE(d.name,''),
+		       CASE WHEN EXISTS(SELECT 1 FROM wordpress_sites wp WHERE wp.db_name = hd.db_name AND (hd.domain_id IS NULL OR wp.domain_id = hd.domain_id)) THEN 'WordPress' ELSE '' END,
+		       hd.engine, hd.db_name, hd.db_user, hd.remote_access, hd.size_mb, hd.created_at
+		FROM hosted_databases hd
+		LEFT JOIN domains d ON d.id = hd.domain_id
+	`
 	var rows *sql.Rows
 	var err error
 	if actor.Role == core.RoleAdmin {
-		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), engine, db_name, db_user, remote_access, size_mb, created_at FROM hosted_databases ORDER BY created_at DESC`)
+		rows, err = h.store.Reader.QueryContext(ctx, baseQuery+` ORDER BY hd.created_at DESC`)
 	} else {
-		rows, err = h.store.Reader.QueryContext(ctx, `SELECT id, user_id, COALESCE(domain_id,''), engine, db_name, db_user, remote_access, size_mb, created_at FROM hosted_databases WHERE user_id = ? ORDER BY created_at DESC`, actor.ID)
+		rows, err = h.store.Reader.QueryContext(ctx, baseQuery+` WHERE hd.user_id = ? ORDER BY hd.created_at DESC`, actor.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -437,7 +447,7 @@ func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([
 	for rows.Next() {
 		var d HostedDatabase
 		var rem int
-		if err := rows.Scan(&d.ID, &d.UserID, &d.DomainID, &d.Engine, &d.DBName, &d.DBUser, &rem, &d.SizeMB, &d.CreatedAt); err == nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.DomainID, &d.DomainName, &d.AppTag, &d.Engine, &d.DBName, &d.DBUser, &rem, &d.SizeMB, &d.CreatedAt); err == nil {
 			d.Host, d.Port = databaseAddress(d.Engine)
 			d.RemoteAccess = rem == 1
 			out = append(out, d)
@@ -462,6 +472,10 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 	if engine != "mariadb" && engine != "postgresql" && engine != "valkey" {
 		engine = "mariadb"
 	}
+	provisioned, _, provErr := h.provisionDatabaseEngine(ctx, engine, dbName, dbUser, password, remoteAccess)
+	if provErr != nil {
+		return nil, provErr
+	}
 	encPass, err := h.vault.Encrypt(password)
 	if err != nil {
 		return nil, err
@@ -482,7 +496,7 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 	return &HostedDatabase{
 		Host: host, Port: port,
 		ID: id, UserID: ownerID, DomainID: domainID, Engine: engine, DBName: dbName, DBUser: dbUser,
-		RemoteAccess: remoteAccess, SizeMB: 0.2, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		RemoteAccess: remoteAccess, Provisioned: provisioned, SizeMB: 0.2, CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 

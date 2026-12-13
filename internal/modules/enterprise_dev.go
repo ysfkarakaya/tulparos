@@ -615,18 +615,56 @@ func (h *HostingService) DeleteAppProcess(ctx context.Context, procID string) er
 // =========================================================================
 
 type WebmailConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Provider string `json:"provider"` // snappymail | roundcube | custom
-	URL      string `json:"url"`
+	Enabled       bool   `json:"enabled"`
+	Provider      string `json:"provider"`                 // builtin | roundcube | snappymail | custom
+	URL           string `json:"url"`                      // optional external webmail URL
+	Transport     string `json:"transport,omitempty"`      // auto | local | imap | jmap
+	IMAPHost      string `json:"imap_host,omitempty"`      // e.g. mail.example.com or 127.0.0.1
+	IMAPPort      int    `json:"imap_port,omitempty"`      // 993 (SSL) or 143 (STARTTLS)
+	IMAPTLS       bool   `json:"imap_tls"`                 // true => implicit SSL/TLS
+	SMTPHost      string `json:"smtp_host,omitempty"`      // e.g. mail.example.com
+	SMTPPort      int    `json:"smtp_port,omitempty"`      // 465 (SSL) or 587 (STARTTLS)
+	SMTPTLS       bool   `json:"smtp_tls"`                 // true => implicit SSL/TLS
+	JMAPOrigin    string `json:"jmap_origin,omitempty"`    // optional https://jmap.example.com
+	AutoSubdomain bool   `json:"auto_subdomain"`           // serve installed Roundcube/SnappyMail on webmail.<domain>
 }
 
 func (h *HostingService) GetWebmailConfig(ctx context.Context) WebmailConfig {
-	cfg := WebmailConfig{Enabled: false, Provider: "snappymail", URL: ""}
+	cfg := WebmailConfig{
+		Enabled:   true,
+		Provider:  "builtin",
+		Transport: "auto",
+		IMAPPort:  993,
+		IMAPTLS:   true,
+		SMTPPort:  465,
+		SMTPTLS:   true,
+	}
 	var raw string
 	if err := h.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'mail.webmail'`).Scan(&raw); err == nil && raw != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
+	if cfg.Provider == "" {
+		cfg.Provider = "builtin"
+	}
+	if cfg.Transport == "" {
+		cfg.Transport = "auto"
+	}
+	if cfg.IMAPPort <= 0 {
+		cfg.IMAPPort = 993
+	}
+	if cfg.SMTPPort <= 0 {
+		cfg.SMTPPort = 465
+	}
 	return cfg
+}
+
+// GetSMTPRelayCredentials returns the active SMTP relay config (including decrypted password) for webmail outbound dispatch.
+func (h *HostingService) GetSMTPRelayCredentials(ctx context.Context) (enabled bool, host string, port int, username, password string) {
+	relay, err := h.getSMTPRelayWithSecret(ctx)
+	if err != nil {
+		return false, "", 0, "", ""
+	}
+	return relay.Enabled, relay.Host, relay.Port, relay.Username, relay.Password
 }
 
 func (h *HostingService) SaveWebmailConfig(ctx context.Context, cfg WebmailConfig) error {

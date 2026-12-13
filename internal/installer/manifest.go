@@ -22,9 +22,11 @@ type Manifest struct {
 	PanelPort      int      `json:"panel_port"`
 	Services       []string `json:"services"`
 	FirewallRules  []string `json:"firewall_rules"`
-	OSUsers        []string `json:"os_users"`
-	ScheduledTasks []string `json:"scheduled_tasks"`
-	PathEntries    []string `json:"path_entries"`
+	OSUsers         []string `json:"os_users"`
+	ScheduledTasks  []string `json:"scheduled_tasks"`
+	PathEntries     []string `json:"path_entries"`
+	StackProfile    string   `json:"stack_profile,omitempty"`
+	StackComponents []string `json:"stack_components,omitempty"`
 }
 
 // NewManifest returns an initialized manifest for a fresh install.
@@ -94,4 +96,5 @@ func (m *Manifest) RecordService(name string)      { appendUnique(&m.Services, n
 func (m *Manifest) RecordFirewallRule(name string) { appendUnique(&m.FirewallRules, name) }
 func (m *Manifest) RecordOSUser(name string)       { appendUnique(&m.OSUsers, name) }
 func (m *Manifest) RecordTask(name string)         { appendUnique(&m.ScheduledTasks, name) }
-func (m *Manifest) RecordPathEntry(p string)       { appendUnique(&m.PathEntries, p) }
+func (m *Manifest) RecordPathEntry(p string)         { appendUnique(&m.PathEntries, p) }
+func (m *Manifest) RecordStackComponent(name string) { appendUnique(&m.StackComponents, name) }

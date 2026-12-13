@@ -21,13 +21,15 @@ import (
 
 // InstallOptions configures a TulparOS installation.
 type InstallOptions struct {
-	RootDir         string
-	PanelPort       int
-	SourceBinary    string
-	RegisterService bool
-	AddFirewall     bool
-	OSUsers         []string
-	ScheduledTasks  []string
+	RootDir          string
+	PanelPort        int
+	SourceBinary     string
+	RegisterService  bool
+	AddFirewall      bool
+	Profile          string // core (default) | minimal | web | full
+	OnStackComponent func(name, destDir string)
+	OSUsers          []string
+	ScheduledTasks   []string
 }
 
 // UninstallOptions configures a Zero-Trace TulparOS removal.
@@ -185,6 +187,25 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		}
 		manifest.RecordService(svcName)
 		_ = manifest.Save()
+	}
+
+	// 6. Optional hosting stack profile provisioning (--profile minimal|web|full)
+	if profile := strings.ToLower(strings.TrimSpace(opts.Profile)); profile != "" && profile != "core" {
+		comps, pErr := ProfileComponents(profile)
+		if pErr != nil {
+			return nil, pErr
+		}
+		manifest.StackProfile = profile
+		for _, comp := range comps {
+			if _, _, cErr := InstallStackComponent(ctx, absRoot, comp, nil); cErr != nil {
+				return nil, fmt.Errorf("install stack component %s: %w", comp, cErr)
+			}
+			manifest.RecordStackComponent(comp)
+			if opts.OnStackComponent != nil {
+				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
+			}
+			_ = manifest.Save()
+		}
 	}
 
 	if err := manifest.Save(); err != nil {

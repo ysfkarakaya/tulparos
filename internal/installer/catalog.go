@@ -44,7 +44,7 @@ func LoadCatalog() (*ServiceCatalog, error) {
 	return &c, nil
 }
 
-// Find looks up a pinned artifact for a service and OS/architecture pair (e.g. "windows-amd64").
+// Find looks up a pinned artifact for a service and OS/architecture pair (e.g. "windows/amd64" or "any").
 func (c *ServiceCatalog) Find(service, goos, goarch string) (CatalogArtifact, bool) {
 	if c == nil {
 		return CatalogArtifact{}, false
@@ -53,11 +53,12 @@ func (c *ServiceCatalog) Find(service, goos, goarch string) (CatalogArtifact, bo
 	if !ok {
 		return CatalogArtifact{}, false
 	}
-	art, ok := svc.Artifacts[goos+"-"+goarch]
-	if !ok || art.URL == "" {
-		return CatalogArtifact{}, false
+	for _, key := range []string{goos + "/" + goarch, goos + "-" + goarch, "any"} {
+		if art, found := svc.Artifacts[key]; found && art.URL != "" {
+			return art, true
+		}
 	}
-	return art, true
+	return CatalogArtifact{}, false
 }
 
 // ComputeSHA256 returns the lowercase hex SHA-256 hash of a file on disk.

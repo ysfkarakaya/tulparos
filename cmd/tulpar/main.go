@@ -23,6 +23,8 @@ import (
 	"github.com/ysfkarakaya/tulparos/internal/installer"
 	"github.com/ysfkarakaya/tulparos/internal/metrics"
 	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/plugin/phpmyadmin"
+	"github.com/ysfkarakaya/tulparos/internal/plugin/webmail"
 	"github.com/ysfkarakaya/tulparos/internal/secrets"
 	"github.com/ysfkarakaya/tulparos/internal/version"
 	"github.com/ysfkarakaya/tulparos/web"
@@ -37,6 +39,7 @@ func main() {
 	rootCmd.AddCommand(newServeCmd())
 	rootCmd.AddCommand(newSafeModeCmd())
 	rootCmd.AddCommand(newInstallCmd())
+	rootCmd.AddCommand(newStackCmd())
 	rootCmd.AddCommand(newUninstallCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newUpdateCmd())
@@ -231,11 +234,12 @@ func newSafeModeCmd() *cobra.Command {
 
 func newInstallCmd() *cobra.Command {
 	var (
-		rootDir     string
-		port        int
-		sandbox     bool
-		noService   bool
-		noFirewall  bool
+		rootDir    string
+		port       int
+		sandbox    bool
+		noService  bool
+		noFirewall bool
+		profile    string
 	)
 
 	cmd := &cobra.Command{
@@ -259,6 +263,24 @@ func newInstallCmd() *cobra.Command {
 				PanelPort:       port,
 				RegisterService: !noService,
 				AddFirewall:     !noFirewall,
+				Profile:         profile,
+				OnStackComponent: func(name, _ string) {
+					baseRoot := rootDir
+					if baseRoot == "" {
+						baseRoot = adapter.DefaultRootDir()
+					}
+					dataDir := filepath.Join(baseRoot, "data")
+					switch name {
+					case "phpmyadmin":
+						_ = phpmyadmin.Configure(dataDir, "127.0.0.1", "3306")
+					case "roundcube", "snappymail":
+						_ = webmail.ConfigureEngine(dataDir, name, webmail.EngineMailSettings{
+							IMAPHost: "127.0.0.1", IMAPPort: 993, IMAPTLS: true,
+							SMTPHost: "127.0.0.1", SMTPPort: 587, SMTPTLS: false,
+						})
+					}
+					fmt.Printf("  [stack] %s installed & configured (SHA-256 verified)\n", name)
+				},
 			})
 			if err != nil {
 				return err
@@ -271,16 +293,84 @@ func newInstallCmd() *cobra.Command {
 			fmt.Printf("  Panel URL : http://127.0.0.1:%d\n", manifest.PanelPort)
 			fmt.Printf("  Services  : %v\n", manifest.Services)
 			fmt.Printf("  Firewall  : %v\n", manifest.FirewallRules)
+			if len(manifest.StackComponents) > 0 {
+				fmt.Printf("  Stack (%s): %v\n", manifest.StackProfile, manifest.StackComponents)
+			}
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory (default: C:\\TulparOS or /opt/tulparos)")
 	cmd.Flags().IntVar(&port, "port", 8443, "Control panel listen port")
+	cmd.Flags().StringVar(&profile, "profile", "core", "Stack profile to install: core | minimal | web | full")
 	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter (zero host changes)")
 	cmd.Flags().BoolVar(&noService, "no-service", false, "Skip OS service registration")
 	cmd.Flags().BoolVar(&noFirewall, "no-firewall", false, "Skip OS firewall rule registration")
 	return cmd
+}
+
+func newStackCmd() *cobra.Command {
+	stackCmd := &cobra.Command{
+		Use:   "stack",
+		Short: "Inspect and install SHA-256 pinned hosting stack components (caddy, php, mariadb, phpmyadmin, roundcube, ...)",
+	}
+
+	stackCmd.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List all SHA-256 pinned stack components in catalog.lock.json",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cat, err := installer.LoadCatalog()
+			if err != nil {
+				return err
+			}
+			for name, svc := range cat.Services {
+				art, ok := cat.Find(name, runtime.GOOS, runtime.GOARCH)
+				status := "unsupported-arch"
+				if ok {
+					status = "sha256:" + art.SHA256[:12]
+				}
+				fmt.Printf("%-14s v%-10s %-26s %s\n", name, svc.Version, svc.License, status)
+			}
+			return nil
+		},
+	})
+
+	var rootDir string
+	instCmd := &cobra.Command{
+		Use:   "install <component>",
+		Short: "Download, verify SHA-256, and install a pinned stack component into TulparOS root",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			name := args[0]
+			if rootDir == "" {
+				rootDir = osadapter.NewNative().DefaultRootDir()
+			}
+			sha, n, err := installer.InstallStackComponent(context.Background(), rootDir, name, nil)
+			if err != nil {
+				return err
+			}
+			dataDir := filepath.Join(rootDir, "data")
+			switch name {
+			case "phpmyadmin":
+				_ = phpmyadmin.Configure(dataDir, "127.0.0.1", "3306")
+			case "roundcube", "snappymail":
+				_ = webmail.ConfigureEngine(dataDir, name, webmail.EngineMailSettings{
+					IMAPHost: "127.0.0.1", IMAPPort: 993, IMAPTLS: true,
+					SMTPHost: "127.0.0.1", SMTPPort: 587, SMTPTLS: false,
+				})
+			}
+			if m, mErr := installer.LoadManifest(rootDir); mErr == nil {
+				m.RecordStackComponent(name)
+				_ = m.Save()
+			}
+			fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:16], installer.ComponentTargetDir(rootDir, name))
+			return nil
+		},
+	}
+	instCmd.Flags().StringVar(&rootDir, "root", "", "TulparOS installation root directory")
+	stackCmd.AddCommand(instCmd)
+
+	return stackCmd
 }
 
 func newUninstallCmd() *cobra.Command {

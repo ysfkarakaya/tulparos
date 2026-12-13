@@ -1,4 +1,5 @@
-import { Webmail } from "./Webmail";
+import { MailClientConfigBtn, Webmail } from './Webmail';
+import { WebmailEngineModal } from './WebmailEngineModal';
 import { DatabaseWorkspace } from './DatabaseWorkspace';
 import { DriveSettings } from './DriveSettings';
 import { RestoreBackup } from './RestoreBackup';
@@ -148,6 +149,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
   const [mbHourly, setMbHourly] = useState(100);
   const [mbForward, setMbForward] = useState('');
   const [relayOpen, setRelayOpen] = useState(false);
+  const [webmailEngOpen, setWebmailEngOpen] = useState(false);
   const [relay, setRelay] = useState({ enabled: false, host: '', port: 587, username: '', password: '' });
 
   // Backups & SFTP
@@ -616,6 +618,18 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                 onChange={setDomainId}
                 options={domains.map((d) => ({ value: d.id, label: d.name }))}
               />
+              <a
+                href="/webmail"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <Mail size={13} /> /webmail ↗
+              </a>
+              <button type="button" className="btn" onClick={() => setWebmailEngOpen(true)}>
+                <Mail size={13} /> {t('wm.enginesBtn')}
+              </button>
               {currentUser.role === 'admin' && (
                 <button type="button" className="btn" onClick={() => setRelayOpen(true)}>
                   <Mail size={13} /> SMTP Relay
@@ -755,7 +769,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               <tbody>
                 {mailboxes.map((m) => (
                   <tr key={m.id}>
-                    <td className="mono"><div className="wm-entry"><strong>{m.address}</strong><Webmail box={m} /></div></td>
+                    <td className="mono"><div className="wm-entry"><strong>{m.address}</strong><Webmail box={m} /><MailClientConfigBtn box={m} /></div></td>
                     <td className="mono tabular">{m.used_mb} / {m.quota_mb} MB</td>
                     <td className="mono tabular">{m.hourly_limit}/h</td>
                     <td className="mono" style={{ color: 'var(--text-muted)' }}>{m.forward_to || '—'}</td>
@@ -777,6 +791,13 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
             </>
           )}
         </section>
+
+        <WebmailEngineModal
+          open={webmailEngOpen}
+          admin={currentUser.role === 'admin'}
+          onClose={() => setWebmailEngOpen(false)}
+          onToast={onToast}
+        />
 
         <Modal
           open={Boolean(editMb)}

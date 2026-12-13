@@ -114,13 +114,16 @@ func TestFullAuditSecurityHardening(t *testing.T) {
 	// #2: SiteRouter blocks external symlinks
 	secretFile := filepath.Join(t.TempDir(), "host-secret.txt")
 	_ = os.WriteFile(secretFile, []byte("TOP-SECRET-HOST-DATA"), 0o600)
-	_ = os.Symlink(secretFile, filepath.Join(custDomBody.Domain.DocumentRoot, "symleak.txt"))
-	symReq := httptest.NewRequest("GET", "http://cust-site.test/symleak.txt", nil)
-	symReq.Host = "cust-site.test"
-	symW := httptest.NewRecorder()
-	srv.siteRouter.ServeHTTP(symW, symReq)
-	if symW.Code != http.StatusForbidden || strings.Contains(symW.Body.String(), "TOP-SECRET") {
-		t.Fatalf("SiteRouter leaked external symlink! code=%d body=%s", symW.Code, symW.Body.String())
+	if symErr := os.Symlink(secretFile, filepath.Join(custDomBody.Domain.DocumentRoot, "symleak.txt")); symErr == nil {
+		symReq := httptest.NewRequest("GET", "http://cust-site.test/symleak.txt", nil)
+		symReq.Host = "cust-site.test"
+		symW := httptest.NewRecorder()
+		srv.siteRouter.ServeHTTP(symW, symReq)
+		if symW.Code != http.StatusForbidden || strings.Contains(symW.Body.String(), "TOP-SECRET") {
+			t.Fatalf("SiteRouter leaked external symlink! code=%d body=%s", symW.Code, symW.Body.String())
+		}
+	} else {
+		t.Logf("skipping external symlink check (unprivileged host): %v", symErr)
 	}
 
 	// #13: Domain error_log symlink is NOT followed

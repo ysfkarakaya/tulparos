@@ -227,7 +227,11 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 		}
 
 		// 4. Stealth Path Gate (Secret Knock URL, e.g. /secret-door-42)
-		if cfg.StealthEnabled && cfg.StealthPath != "" && !ephemeralAuthorized {
+		isWebmailClientReq := r.URL.Path == "/webmail" ||
+			strings.HasPrefix(r.URL.Path, "/webmail/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/wm-client/") ||
+			((strings.HasPrefix(r.URL.Path, "/assets/") || r.URL.Path == "/favicon.png") && strings.Contains(r.Header.Get("Referer"), "/webmail"))
+		if cfg.StealthEnabled && cfg.StealthPath != "" && !ephemeralAuthorized && !isWebmailClientReq {
 			expectedSig := s.hostingSvc.ComputeGateSignature(cfg.StealthPath)
 
 			// Knock URL hit -> issue signed gate cookie and redirect to panel login!

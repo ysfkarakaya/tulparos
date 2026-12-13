@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,13 @@ type BrandLookupFunc func(ctx context.Context, userID string) (brandName, accent
 // OwnerRoleLookupFunc resolves the role ("admin", "reseller", "customer") of a domain's owner.
 type OwnerRoleLookupFunc func(ctx context.Context, userID string) string
 
+// WebmailRootLookupFunc returns an installed open-source webmail root directory (Roundcube/SnappyMail)
+// when auto_subdomain is enabled and host matches webmail.<hosted-domain>.
+type WebmailRootLookupFunc func(ctx context.Context, baseDomain string) (docRoot string, ok bool)
+
+// PMARootLookupFunc returns the installed phpMyAdmin directory if available for pma.<domain>/phpmyadmin.<domain>.
+type PMARootLookupFunc func(ctx context.Context) (docRoot string, ok bool)
+
 // DomainLogEntry is a structured per-domain HTTP access/error log entry served to Domain Hub Live Logs.
 type DomainLogEntry struct {
 	Timestamp  string  `json:"timestamp"`
@@ -92,9 +100,12 @@ type SiteRouter struct {
 	lookup           DomainLookupFunc
 	redirectLookup   RedirectLookupFunc
 	protectionLookup ProtectionLookupFunc
-	brandLookup      BrandLookupFunc
-	ownerRoleLookup  OwnerRoleLookupFunc
-	runtimesDir      string
+	brandLookup        BrandLookupFunc
+	ownerRoleLookup    OwnerRoleLookupFunc
+	webmailLookup      WebmailRootLookupFunc
+	webmailPanelTarget string
+	pmaLookup          PMARootLookupFunc
+	runtimesDir        string
 	srv              *http.Server
 	ln               net.Listener
 	running          bool
@@ -142,6 +153,28 @@ func (r *SiteRouter) SetOwnerRoleLookup(fn OwnerRoleLookupFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ownerRoleLookup = fn
+}
+
+// SetWebmailRootLookup attaches a resolver for automatic webmail.<domain> hosting of Roundcube/SnappyMail.
+func (r *SiteRouter) SetWebmailRootLookup(fn WebmailRootLookupFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.webmailLookup = fn
+}
+
+// SetWebmailPanelTarget sets the local TulparOS panel URL used to serve standalone /webmail on webmail.<domain>
+// when no external PHP engine (Roundcube/SnappyMail) is active.
+func (r *SiteRouter) SetWebmailPanelTarget(panelURL string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.webmailPanelTarget = strings.TrimRight(strings.TrimSpace(panelURL), "/")
+}
+
+// SetPMARootLookup attaches a resolver for automatic pma.<domain> / phpmyadmin.<domain> hosting.
+func (r *SiteRouter) SetPMARootLookup(fn PMARootLookupFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pmaLookup = fn
 }
 
 func (r *SiteRouter) isAdminOwnedDomain(ctx context.Context, dom *core.Domain) bool {
@@ -413,6 +446,78 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if dn == host {
 			matched = &domains[i]
 			break
+		}
+	}
+
+	if matched == nil && strings.HasPrefix(host, "webmail.") {
+		baseDomain := strings.TrimPrefix(host, "webmail.")
+		r.mu.Lock()
+		wmLookup := r.webmailLookup
+		panelTarget := r.webmailPanelTarget
+		r.mu.Unlock()
+		if baseDomain != "" {
+			for i := range domains {
+				if strings.EqualFold(strings.TrimSpace(domains[i].Name), baseDomain) {
+					if wmLookup != nil {
+						if wmRoot, ok := wmLookup(req.Context(), baseDomain); ok && wmRoot != "" {
+							matched = &core.Domain{
+								ID:              "webmail-" + domains[i].ID,
+								UserID:          "admin",
+								Name:            host,
+								RuntimeType:     "php",
+								RuntimeVersion:  "8.3",
+								DocumentRoot:    wmRoot,
+								SecurityHeaders: true,
+							}
+							break
+						}
+					}
+					// Built-in standalone Webmail proxy: ONLY expose /webmail, /assets/*, /favicon*, and /api/v1/wm-client/*
+					if panelTarget != "" {
+						if targetURL, pErr := url.Parse(panelTarget); pErr == nil {
+							p := req.URL.Path
+							allowed := p == "/" || p == "/webmail" || strings.HasPrefix(p, "/webmail/") ||
+								strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/api/v1/wm-client/") ||
+								p == "/favicon.png" || p == "/favicon.ico"
+							if !allowed {
+								http.NotFound(rec, req)
+								return
+							}
+							if p == "/" {
+								req.URL.Path = "/webmail"
+							}
+							proxy := httputil.NewSingleHostReverseProxy(targetURL)
+							proxy.ServeHTTP(rec, req)
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if matched == nil && (strings.HasPrefix(host, "pma.") || strings.HasPrefix(host, "phpmyadmin.")) {
+		baseDomain := strings.TrimPrefix(strings.TrimPrefix(host, "phpmyadmin."), "pma.")
+		r.mu.Lock()
+		pLookup := r.pmaLookup
+		r.mu.Unlock()
+		if pLookup != nil && baseDomain != "" {
+			for i := range domains {
+				if strings.EqualFold(strings.TrimSpace(domains[i].Name), baseDomain) {
+					if pmaRoot, ok := pLookup(req.Context()); ok && pmaRoot != "" {
+						matched = &core.Domain{
+							ID:              "pma-" + domains[i].ID,
+							UserID:          "admin",
+							Name:            host,
+							RuntimeType:     "php",
+							RuntimeVersion:  "8.3",
+							DocumentRoot:    pmaRoot,
+							SecurityHeaders: true,
+						}
+						break
+					}
+				}
+			}
 		}
 	}
 
