@@ -574,6 +574,9 @@ func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domai
 	if readOnly {
 		ro = 1
 	}
+	if _, sErr := h.syncSFTPGoCreateUser(ctx, username, password, homeDir, quotaMB, readOnly); sErr != nil {
+		return nil, fmt.Errorf("sftpgo user sync failed: %w", sErr)
+	}
 	id := uuid.NewString()
 	_, err = h.store.Writer.ExecContext(ctx,
 		`INSERT INTO sftp_accounts (id, user_id, domain_id, username, password_enc, home_dir, quota_mb, read_only) VALUES (?, ?, NULLIF(?,''), ?, ?, ?, ?, ?)`,
@@ -589,6 +592,11 @@ func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domai
 }
 
 func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error {
+	var uname string
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT username FROM sftp_accounts WHERE id = ?`, id).Scan(&uname)
+	if uname != "" {
+		_, _ = h.syncSFTPGoDeleteUser(ctx, uname)
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM sftp_accounts WHERE id = ?`, id)
 	return err
 }

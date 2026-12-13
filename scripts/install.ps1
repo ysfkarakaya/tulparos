@@ -1,58 +1,92 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    TulparOS 1-Click Installer for Windows (Zero-Trace Manifest Managed)
+    TulparOS 1-Line Smart Installer for Windows Server / Windows 10 / 11 (amd64)
 .EXAMPLE
     irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
+.EXAMPLE
+    $env:TULPAR_PROFILE="standard"; $env:TULPAR_PORT="8443"; irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
 #>
-param(
-    [string]$Version = "latest",
-    [string]$Repo = "ysfkarakaya/tulparos",
-    [string]$RootDir = "C:\TulparOS",
-    [int]$Port = 8443
-)
+$ErrorActionPreference = 'Stop'
 
-$ErrorActionPreference = "Stop"
+$Repo    = if ($env:TULPAR_REPO)    { $env:TULPAR_REPO }    else { 'ysfkarakaya/tulparos' }
+$Profile = if ($env:TULPAR_PROFILE) { $env:TULPAR_PROFILE } else { 'full' }
+$Port    = if ($env:TULPAR_PORT)    { [int]$env:TULPAR_PORT } else { 8443 }
+$RootDir = if ($env:TULPAR_ROOT)    { $env:TULPAR_ROOT }    else { 'C:\TulparOS' }
+$Version = if ($env:TULPAR_VERSION) { $env:TULPAR_VERSION } else { 'latest' }
 
-Write-Host "==> TulparOS Windows Installer" -ForegroundColor Cyan
-
-$arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { throw "TulparOS requires 64-bit Windows." }
-$assetName = "tulpar-windows-$arch.exe"
-$checksumsName = "SHA256SUMS.txt"
-
-if ($Version -eq "latest") {
-    $baseUrl = "https://github.com/$Repo/releases/latest/download"
-} else {
-    $baseUrl = "https://github.com/$Repo/releases/download/$Version"
+$identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Error "Administrator privileges are required. Please open PowerShell as Administrator and re-run."
+    exit 1
 }
 
-$tmpDir = Join-Path $env:TEMP ("tulparos-install-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$AssetName = 'tulpar-windows-amd64.exe'
+if ($Version -eq 'latest') {
+    $BaseUrl = "https://github.com/$Repo/releases/latest/download"
+} else {
+    $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
+}
+
+$TmpDir = Join-Path $env:TEMP ("tulparos-install-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
-    $binPath = Join-Path $tmpDir $assetName
-    $sumPath = Join-Path $tmpDir $checksumsName
+    $BinPath  = Join-Path $TmpDir $AssetName
+    $SumsPath = Join-Path $TmpDir 'SHA256SUMS.txt'
 
-    Write-Host "==> Downloading $assetName..."
-    Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $binPath -UseBasicParsing
-    Write-Host "==> Downloading SHA-256 checksums..."
-    Invoke-WebRequest -Uri "$baseUrl/$checksumsName" -OutFile $sumPath -UseBasicParsing
+    Write-Host "[TulparOS] Downloading $AssetName and SHA256SUMS.txt..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri "$BaseUrl/$AssetName" -OutFile $BinPath -UseBasicParsing
+    Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
 
-    $expectedLine = Get-Content $sumPath | Where-Object { $_ -match $assetName } | Select-Object -First 1
-    if (-not $expectedLine) {
-        throw "Could not find SHA-256 entry for $assetName in $checksumsName"
+    Write-Host "[TulparOS] Verifying SHA-256 cryptographic checksum..." -ForegroundColor Cyan
+    $ExpectedSha = $null
+    foreach ($line in Get-Content $SumsPath) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+        $parts = $trimmed -split '\s+'
+        if ($parts.Length -ge 2) {
+            $name = $parts[1].TrimStart('*')
+            if ($name.StartsWith('./')) { $name = $name.Substring(2) }
+            if ($name -eq $AssetName) {
+                $ExpectedSha = $parts[0].ToLowerInvariant()
+                break
+            }
+        }
     }
-    $expectedHash = ($expectedLine -split '\s+')[0].ToLower()
-    $actualHash = (Get-FileHash -Path $binPath -Algorithm SHA256).Hash.ToLower()
-
-    if ($actualHash -ne $expectedHash) {
-        throw "SHA-256 verification FAILED! Expected $expectedHash, got $actualHash"
+    if (-not $ExpectedSha) {
+        throw "Could not find $AssetName inside SHA256SUMS.txt"
     }
-    Write-Host "==> SHA-256 verified: $actualHash" -ForegroundColor Green
+    $ActualSha = (Get-FileHash -Path $BinPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ExpectedSha -ne $ActualSha) {
+        throw "SHA-256 mismatch! expected=$ExpectedSha actual=$ActualSha"
+    }
+    Write-Host "[  OK  ] SHA-256 verified: $ActualSha" -ForegroundColor Green
 
-    & $binPath doctor
-    & $binPath install --root $RootDir --port $Port
-}
-finally {
-    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "[TulparOS] Running installer (profile=$Profile, port=$Port, root=$RootDir)..." -ForegroundColor Cyan
+    & $BinPath install --profile $Profile --port $Port --root $RootDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "tulpar install exited with code $LASTEXITCODE"
+    }
+
+    $ServerIP = '127.0.0.1'
+    try {
+        $ServerIP = (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 4).Trim()
+    } catch { }
+
+    Write-Host ""
+    Write-Host "==================================================================" -ForegroundColor Green
+    Write-Host "  TulparOS installation completed!" -ForegroundColor Green
+    Write-Host "  Panel URL   : http://${ServerIP}:${Port}"
+    Write-Host "  Webmail URL : http://${ServerIP}:${Port}/webmail"
+    Write-Host "  Profile     : $Profile"
+    Write-Host "  Install Dir : $RootDir"
+    Write-Host ""
+    Write-Host "  Update anytime       : $RootDir\bin\tulpar.exe update --latest"
+    Write-Host "  Zero-Trace uninstall : $RootDir\bin\tulpar.exe uninstall --yes"
+    Write-Host "==================================================================" -ForegroundColor Green
+} finally {
+    Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

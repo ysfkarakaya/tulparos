@@ -45,6 +45,13 @@ func (l *NativeAdapter) InstallService(ctx context.Context, spec ServiceSpec) er
 		workDir = filepath.Dir(spec.ExecPath)
 	}
 
+	envLines := ""
+	for k, v := range spec.Env {
+		if strings.ContainsAny(k+v, "\r\n\"") {
+			continue
+		}
+		envLines += fmt.Sprintf("Environment=\"%s=%s\"\n", k, v)
+	}
 	unit := fmt.Sprintf(`[Unit]
 Description=%s
 After=network-online.target
@@ -53,16 +60,20 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%s
-ExecStart=%s
+%sExecStart=%s
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
-`, desc, workDir, execStart)
+`, desc, workDir, envLines, execStart)
 
-	if err := os.WriteFile(l.unitPath(spec.Name), []byte(unit), 0o644); err != nil {
+	unitMode := os.FileMode(0o644)
+	if len(spec.Env) > 0 {
+		unitMode = 0o600
+	}
+	if err := os.WriteFile(l.unitPath(spec.Name), []byte(unit), unitMode); err != nil {
 		return fmt.Errorf("write systemd unit %s: %w", spec.Name, err)
 	}
 

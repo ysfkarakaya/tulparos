@@ -21,6 +21,7 @@ type ServiceSpec struct {
 	ExecPath    string
 	Args        []string
 	WorkDir     string
+	Env         map[string]string
 	Category    string
 	Port        int
 }

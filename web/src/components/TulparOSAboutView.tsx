@@ -3,19 +3,24 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
+  Circle,
   Copy,
   Download,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
+  Globe,
   Layers,
   ListChecks,
   Loader2,
+  Lock,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { User } from '../types';
@@ -118,13 +123,39 @@ interface PersistentJob {
   finished_at?: string;
 }
 
+interface ChecklistItem {
+  id: string;
+  title_key: string;
+  desc_key: string;
+  done: boolean;
+  nav_target: string;
+  detail?: string;
+}
+
+interface ChecklistPayload {
+  completed: number;
+  total: number;
+  percent: number;
+  items: ChecklistItem[];
+}
+
+interface PanelDomainInfo {
+  domain: string;
+  https_url: string;
+  panel_port: number;
+  caddy_file: string;
+  caddy_active: boolean;
+  sandbox: boolean;
+}
+
 interface Props {
   currentUser: User;
   onToast: (msg: string) => void;
   onUpdateStatus?: (available: boolean) => void;
+  onNavigate?: (page: string) => void;
 }
 
-export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Props) {
+export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus, onNavigate }: Props) {
   const { t } = useTranslation();
   const isAdmin = currentUser.role === 'admin';
 
@@ -132,7 +163,12 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
   const [about, setAbout] = useState<SystemAboutInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [updatingRelease, setUpdatingRelease] = useState(false);
   const [applyRes, setApplyRes] = useState<UpdateApplyResult | null>(null);
+  const [panelDomainInfo, setPanelDomainInfo] = useState<PanelDomainInfo | null>(null);
+  const [panelDomainInput, setPanelDomainInput] = useState('');
+  const [savingPanelDomain, setSavingPanelDomain] = useState(false);
+  const [checklist, setChecklist] = useState<ChecklistPayload | null>(null);
   const [reconcile, setReconcile] = useState<SystemReconcileReport | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [jobs, setJobs] = useState<PersistentJob[]>([]);
@@ -224,6 +260,21 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
     [onToast, onUpdateStatus, t],
   );
 
+  const loadPanelDomainAndChecklist = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const [pd, cl] = await Promise.all([
+        api<PanelDomainInfo>('/api/v1/system/panel-domain'),
+        api<ChecklistPayload>('/api/v1/system/checklist'),
+      ]);
+      setPanelDomainInfo(pd);
+      setPanelDomainInput(pd.domain || '');
+      setChecklist(cl);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -240,9 +291,61 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
     })();
     if (isAdmin) {
       void loadReconcile();
+      void loadPanelDomainAndChecklist();
     }
     void loadJobs();
-  }, [checkUpdates, isAdmin, loadJobs, loadReconcile, onUpdateStatus]);
+  }, [checkUpdates, isAdmin, loadJobs, loadPanelDomainAndChecklist, loadReconcile, onUpdateStatus]);
+
+  const savePanelDomain = async () => {
+    const val = panelDomainInput.trim();
+    if (!val) return;
+    setSavingPanelDomain(true);
+    try {
+      const res = await api<PanelDomainInfo>('/api/v1/system/panel-domain', {
+        method: 'PUT',
+        body: JSON.stringify({ domain: val }),
+      });
+      setPanelDomainInfo(res);
+      setPanelDomainInput(res.domain);
+      onToast(t('about.panelDomainSaved', { domain: res.domain }));
+      void loadPanelDomainAndChecklist();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save panel domain');
+    } finally {
+      setSavingPanelDomain(false);
+    }
+  };
+
+  const removePanelDomain = async () => {
+    setSavingPanelDomain(true);
+    try {
+      await api('/api/v1/system/panel-domain', { method: 'DELETE' });
+      setPanelDomainInfo((prev) => (prev ? { ...prev, domain: '', https_url: '', caddy_active: false } : null));
+      setPanelDomainInput('');
+      onToast(t('about.panelDomainRemoved'));
+      void loadPanelDomainAndChecklist();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to remove panel domain');
+    } finally {
+      setSavingPanelDomain(false);
+    }
+  };
+
+  const applyReleaseBinaryUpdate = async () => {
+    setUpdatingRelease(true);
+    try {
+      const res = await api<{ result: { tag_name: string }; about: SystemAboutInfo }>('/api/v1/system/update/release', {
+        method: 'POST',
+      });
+      setAbout(res.about);
+      onToast(t('about.releaseUpdatedOk', { tag: res.result.tag_name }));
+      void loadJobs();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Release update failed');
+    } finally {
+      setUpdatingRelease(false);
+    }
+  };
 
   const applyGitUpdate = async () => {
     setApplying(true);
@@ -507,8 +610,143 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
         </button>
       </div>
 
-      {/* Tab 1: System Info + Upstream GitHub Changelog */}
+      {/* Tab 1: System Info + Upstream GitHub Changelog + Panel Domain & Readiness Checklist */}
       {aboutTab === 'updates' && (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {isAdmin && (
+        <div className="form-grid-2" style={{ alignItems: 'start' }}>
+          {/* Panel Custom Domain & Auto HTTPS */}
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Lock size={15} color="var(--accent-primary)" />
+                <span>{t('about.panelDomainTitle')}</span>
+              </h3>
+              {panelDomainInfo?.caddy_active && (
+                <span className="badge badge-ok mono">HTTPS · Caddy</span>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              {t('about.panelDomainDesc')}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="input mono"
+                style={{ flex: 1, minWidth: 200 }}
+                value={panelDomainInput}
+                onChange={(e) => setPanelDomainInput(e.target.value)}
+                placeholder={t('about.panelDomainPlaceholder')}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={savingPanelDomain || !panelDomainInput.trim()}
+                onClick={() => void savePanelDomain()}
+              >
+                {savingPanelDomain ? <Loader2 size={13} className="t-spin" /> : <Globe size={13} />}
+                <span>{t('about.panelDomainSave')}</span>
+              </button>
+              {panelDomainInfo?.domain && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={savingPanelDomain}
+                  onClick={() => void removePanelDomain()}
+                  title={t('about.panelDomainRemove')}
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+            {panelDomainInfo?.https_url && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 8, background: 'var(--status-ok-soft)', border: '1px solid rgba(16,185,129,0.35)' }}>
+                <a href={panelDomainInfo.https_url} target="_blank" rel="noreferrer" className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--status-ok)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Lock size={12} />
+                  <span>{panelDomainInfo.https_url}</span>
+                  <ExternalLink size={11} />
+                </a>
+                <button type="button" className="copy-chip mono" onClick={() => copy(panelDomainInfo.https_url)}>
+                  <Copy size={11} />
+                </button>
+              </div>
+            )}
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{t('about.panelDomainHint')}</div>
+          </section>
+
+          {/* First-Run Production Readiness Checklist */}
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <div>
+                <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <ListChecks size={15} color="var(--accent-primary)" />
+                  <span>{t('about.checklist.title')}</span>
+                </h3>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {t('about.checklist.desc')}
+                </div>
+              </div>
+              {checklist && (
+                <span className={`badge mono ${checklist.percent === 100 ? 'badge-ok' : 'badge-accent'}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {checklist.completed}/{checklist.total} ({checklist.percent}%)
+                </span>
+              )}
+            </div>
+            {checklist && (
+              <div style={{ height: 6, borderRadius: 99, background: 'var(--bg-canvas)', overflow: 'hidden', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ height: '100%', width: `${checklist.percent}%`, background: checklist.percent === 100 ? 'var(--status-ok)' : 'var(--accent-primary)', transition: 'width 220ms ease' }} />
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {(checklist?.items || []).map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-subtle)',
+                    background: item.done ? 'var(--status-ok-soft)' : 'var(--bg-canvas)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                    {item.done ? (
+                      <CheckCircle2 size={15} color="var(--status-ok)" style={{ flexShrink: 0 }} />
+                    ) : (
+                      <Circle size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {t(item.title_key)}
+                        {item.detail && (
+                          <span className="mono" style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
+                            ({item.detail})
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t(item.desc_key)}</div>
+                    </div>
+                  </div>
+                  {!item.done && onNavigate && item.nav_target !== 'about' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '4px 9px', fontSize: 11.5, flexShrink: 0 }}
+                      onClick={() => onNavigate(item.nav_target)}
+                    >
+                      <span>{t('about.checklist.go')}</span>
+                      <ArrowRight size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
       <div className="form-grid-2" style={{ alignItems: 'start' }}>
         {/* Left: System & Architecture Details */}
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -561,16 +799,30 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{about.latest_release.name}</div>
               </div>
-              <a
-                href={about.latest_release.html_url}
-                target="_blank"
-                rel="noreferrer"
-                className="btn"
-                style={{ textDecoration: 'none' }}
-              >
-                <span>GitHub Release</span>
-                <ExternalLink size={11} />
-              </a>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={updatingRelease || about.mode === 'sandbox'}
+                    title={about.mode === 'sandbox' ? 'Sandbox modunda canlı binary değiştirilmez (CLI: tulpar update --latest)' : undefined}
+                    onClick={() => void applyReleaseBinaryUpdate()}
+                  >
+                    {updatingRelease ? <Loader2 size={12} className="t-spin" /> : <Download size={12} />}
+                    <span>{updatingRelease ? t('about.releaseUpdating') : t('about.releaseUpdateBtn')}</span>
+                  </button>
+                )}
+                <a
+                  href={about.latest_release.html_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <span>GitHub Release</span>
+                  <ExternalLink size={11} />
+                </a>
+              </div>
             </div>
           )}
         </section>
@@ -626,6 +878,7 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
             )}
           </div>
         </section>
+      </div>
       </div>
       )}
 
@@ -849,6 +1102,47 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
               <button type="button" className="btn btn-icon" disabled={loadingStack} onClick={() => void loadStack()}>
                 <RefreshCw size={14} className={loadingStack ? 't-spin' : ''} />
               </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              padding: '10px 12px',
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('about.quickInstallTitle')}</div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t('about.quickInstallDesc')}</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="badge mono" style={{ minWidth: 68, justifyContent: 'center' }}>Linux</span>
+                <button
+                  type="button"
+                  className="copy-chip mono"
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => copy('curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo bash')}
+                >
+                  <span>curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo bash</span>
+                  <Copy size={11} />
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="badge mono" style={{ minWidth: 68, justifyContent: 'center' }}>Windows</span>
+                <button
+                  type="button"
+                  className="copy-chip mono"
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => copy('irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex')}
+                >
+                  <span>irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex</span>
+                  <Copy size={11} />
+                </button>
+              </div>
             </div>
           </div>
 

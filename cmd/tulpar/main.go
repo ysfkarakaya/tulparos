@@ -467,12 +467,27 @@ func newUpdateCmd() *cobra.Command {
 		binary    string
 		sha256Hex string
 		healthURL string
+		latest    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Atomic SHA-256 verified update with automatic DB backup and rollback",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			mgr := installer.NewManager(osadapter.NewNative())
+			if latest {
+				res, err := mgr.UpdateFromLatestRelease(context.Background(), installer.LatestReleaseUpdateOptions{
+					RootDir:        rootDir,
+					HealthCheckURL: healthURL,
+				})
+				if err != nil {
+					return err
+				}
+				fmt.Printf("TulparOS updated to %s (%s)\n", res.TagName, res.AssetName)
+				fmt.Printf("  Binary  : %s\n", res.BinaryPath)
+				fmt.Printf("  SHA-256 : %s\n", res.AssetSHA256)
+				fmt.Println("  Note    : Restart the tulparos service to activate the new version.")
+				return nil
+			}
 			return mgr.Update(context.Background(), installer.UpdateOptions{
 				RootDir:         rootDir,
 				CandidateBinary: binary,
@@ -485,6 +500,7 @@ func newUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&binary, "binary", "", "Path to verified candidate binary")
 	cmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected 64-char SHA-256 hex digest")
 	cmd.Flags().StringVar(&healthURL, "health-url", "", "Optional health URL to verify before committing update")
+	cmd.Flags().BoolVar(&latest, "latest", false, "Download, SHA-256 verify, and apply the latest GitHub Release automatically")
 	return cmd
 }
 

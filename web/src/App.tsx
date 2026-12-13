@@ -1241,6 +1241,7 @@ export function App() {
               currentUser={currentUser}
               onToast={showToast}
               onUpdateStatus={setUpdateAvailable}
+              onNavigate={(p) => goPage(p as AppPageId)}
             />
           )}
 

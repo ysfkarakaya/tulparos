@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,17 +182,23 @@ func (m *Manager) BootstrapStackComponent(ctx context.Context, manifest *Manifes
 		_ = os.WriteFile(initSQLPath, []byte(initSQL), 0o600)
 
 		cnfPath := filepath.Join(cfgDir, "mariadb.cnf")
+		linuxExtra := ""
+		if runtime.GOOS != "windows" {
+			linuxExtra = fmt.Sprintf("user=root\nsocket=%s\npid-file=%s\n",
+				filepath.ToSlash(filepath.Join(mariaData, "mysqld.sock")),
+				filepath.ToSlash(filepath.Join(mariaData, "mariadbd.pid")))
+		}
 		cnf := fmt.Sprintf(`[mysqld]
 basedir=%s
 datadir=%s
 port=3306
 bind-address=127.0.0.1
-character-set-server=utf8mb4
+%scharacter-set-server=utf8mb4
 collation-server=utf8mb4_unicode_ci
 innodb_buffer_pool_size=64M
 max_connections=100
 skip-name-resolve
-`, filepath.ToSlash(baseDir), filepath.ToSlash(mariaData))
+`, filepath.ToSlash(baseDir), filepath.ToSlash(mariaData), linuxExtra)
 		if err := os.WriteFile(cnfPath, []byte(cnf), 0o640); err != nil {
 			return res, err
 		}
@@ -206,7 +213,7 @@ skip-name-resolve
 				if runtime.GOOS == "windows" {
 					cmd = exec.CommandContext(iCtx, initBin, "--datadir="+mariaData, "--password="+rootPass)
 				} else {
-					cmd = exec.CommandContext(iCtx, initBin, "--no-defaults", "--basedir="+baseDir, "--datadir="+mariaData, "--auth-root-authentication-method=normal")
+					cmd = exec.CommandContext(iCtx, initBin, "--no-defaults", "--user=root", "--skip-test-db", "--basedir="+baseDir, "--datadir="+mariaData, "--auth-root-authentication-method=normal")
 				}
 				_ = cmd.Run()
 			}
@@ -340,6 +347,7 @@ secret = "%s"
 		res.BinaryPath = bin
 		sftpData := filepath.Join(dataDir, "sftpgo")
 		_ = os.MkdirAll(sftpData, 0o750)
+		sftpAdminPass := randomSecret(16)
 		cfgPath := filepath.Join(cfgDir, "sftpgo.json")
 		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
 			sftpCfg := map[string]any{
@@ -350,8 +358,9 @@ secret = "%s"
 					"bindings": []map[string]any{{"port": 8082, "address": "127.0.0.1"}},
 				},
 				"data_provider": map[string]any{
-					"driver": "sqlite",
-					"name":   filepath.ToSlash(filepath.Join(sftpData, "sftpgo.db")),
+					"driver":               "sqlite",
+					"name":                 filepath.ToSlash(filepath.Join(sftpData, "sftpgo.db")),
+					"create_default_admin": true,
 				},
 			}
 			b, _ := json.MarshalIndent(sftpCfg, "", "  ")
@@ -360,6 +369,9 @@ secret = "%s"
 			}
 		}
 		res.ConfigPath = cfgPath
+		_ = saveEncryptedSetting(ctx, rootDir, "sftp.admin.sftpgo", map[string]string{
+			"url": "http://127.0.0.1:8082", "username": "admin", "password": sftpAdminPass,
+		}, true)
 		if addFW {
 			m.addFWRule(ctx, manifest, "TulparOS-SFTP-2022", 2022, "tcp")
 			res.FirewallAdds = []string{"TulparOS-SFTP-2022"}
@@ -372,14 +384,18 @@ secret = "%s"
 				ExecPath:    bin,
 				Args:        []string{"serve", "--config-file", cfgPath},
 				WorkDir:     sftpData,
-				Category:    "sftp",
-				Port:        2022,
+				Env: map[string]string{
+					"SFTPGO_DEFAULT_ADMIN_USERNAME": "admin",
+					"SFTPGO_DEFAULT_ADMIN_PASSWORD": sftpAdminPass,
+				},
+				Category: "sftp",
+				Port:     2022,
 			}); err != nil {
 				return res, fmt.Errorf("register TulparOS-SFTPGo: %w", err)
 			}
 			res.ServiceName = "TulparOS-SFTPGo"
 		}
-		res.Detail = "SFTPGo config + port 2022 ready"
+		res.Detail = "SFTPGo config + encrypted admin API + port 2022 ready"
 		return res, nil
 
 	case "coredns":
@@ -387,17 +403,26 @@ secret = "%s"
 		res.BinaryPath = bin
 		zonesDir := filepath.Join(dataDir, "dns", "zones")
 		_ = os.MkdirAll(zonesDir, 0o750)
+		dnsPort := 53
+		if runInitExec {
+			if pc, pErr := net.ListenPacket("udp", ":53"); pErr != nil {
+				// Avoid crash loop on Ubuntu hosts where systemd-resolved binds :53
+				dnsPort = 5353
+			} else {
+				_ = pc.Close()
+			}
+		}
 		corefile := filepath.Join(cfgDir, "Corefile")
 		if _, err := os.Stat(corefile); os.IsNotExist(err) {
-			content := ".:53 {\n\tauto {\n\t\tdirectory " + filepath.ToSlash(zonesDir) + " (.*)\\.db {1}\n\t}\n\tforward . 1.1.1.1 8.8.8.8\n\tcache 30\n}\n"
+			content := fmt.Sprintf(".:%d {\n\tauto {\n\t\tdirectory %s (.*)\\.db {1}\n\t}\n\tforward . 1.1.1.1 8.8.8.8\n\tcache 30\n}\n", dnsPort, filepath.ToSlash(zonesDir))
 			if err := os.WriteFile(corefile, []byte(content), 0o640); err != nil {
 				return res, err
 			}
 		}
 		res.ConfigPath = corefile
 		if addFW {
-			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-UDP", 53, "udp")
-			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-TCP", 53, "tcp")
+			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-UDP", dnsPort, "udp")
+			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-TCP", dnsPort, "tcp")
 			res.FirewallAdds = []string{"TulparOS-DNS-53-UDP", "TulparOS-DNS-53-TCP"}
 		}
 		if registerSvc && bin != "" {
@@ -409,13 +434,13 @@ secret = "%s"
 				Args:        []string{"-conf", corefile},
 				WorkDir:     rootDir,
 				Category:    "dns",
-				Port:        53,
+				Port:        dnsPort,
 			}); err != nil {
 				return res, fmt.Errorf("register TulparOS-CoreDNS: %w", err)
 			}
 			res.ServiceName = "TulparOS-CoreDNS"
 		}
-		res.Detail = "CoreDNS Corefile + port 53 ready"
+		res.Detail = fmt.Sprintf("CoreDNS Corefile + port %d ready", dnsPort)
 		return res, nil
 
 	case "php":

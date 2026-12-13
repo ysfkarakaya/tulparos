@@ -138,9 +138,21 @@ func (h *HostingService) UpdateSFTPAccount(ctx context.Context, id string, quota
 			}
 		}
 		_, err := h.store.Writer.ExecContext(ctx, `UPDATE sftp_accounts SET quota_mb = ?, read_only = ?, password_enc = ? WHERE id = ?`, quotaMB, ro, enc, id)
+		if err == nil {
+			var uname, homeDir string
+			if h.store.Reader.QueryRowContext(ctx, `SELECT username, home_dir FROM sftp_accounts WHERE id = ?`, id).Scan(&uname, &homeDir) == nil && uname != "" {
+				_, _ = h.syncSFTPGoUpdateUser(ctx, uname, newPassword, homeDir, quotaMB, readOnly)
+			}
+		}
 		return err
 	}
 	_, err := h.store.Writer.ExecContext(ctx, `UPDATE sftp_accounts SET quota_mb = ?, read_only = ? WHERE id = ?`, quotaMB, ro, id)
+	if err == nil {
+		var uname, homeDir string
+		if h.store.Reader.QueryRowContext(ctx, `SELECT username, home_dir FROM sftp_accounts WHERE id = ?`, id).Scan(&uname, &homeDir) == nil && uname != "" {
+			_, _ = h.syncSFTPGoUpdateUser(ctx, uname, "", homeDir, quotaMB, readOnly)
+		}
+	}
 	return err
 }
 
