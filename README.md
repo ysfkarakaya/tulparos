@@ -1,23 +1,65 @@
 <p align="center">
-  <img src="./tulpar-logo.png" alt="TulparOS Logo" width="380" />
+  <img src="./docs/tulparos-linkedin-mockup.png" alt="TulparOS — Açık Kaynak Yerli Sunucu Kontrol Paneli" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/ysfkarakaya/tulparos/releases/latest"><img src="https://img.shields.io/github/v/release/ysfkarakaya/tulparos?style=flat-square&color=0ea5e9&label=S%C3%BCr%C3%BCm" alt="Latest Release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/Lisans-Apache--2.0-10b981?style=flat-square" alt="Apache-2.0 License" /></a>
+  <img src="https://img.shields.io/badge/Platform-Linux%20(amd64%2Farm64)%20%7C%20Windows-334155?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Stack-Go%20%2B%20React%20%2B%20SQLite%20WAL-0284c7?style=flat-square" alt="Stack" />
+  <img src="https://img.shields.io/badge/Telemetri-S%C4%B1f%C4%B1r-10b981?style=flat-square" alt="Zero Telemetry" />
 </p>
 
 # TulparOS
 
-**TulparOS**, Windows (10/11 & Server) ve Linux (Ubuntu/Debian) bilgisayarları/sunucuları tek tuşla hafif, güvenli, modüler ve **iz bırakmadan kaldırılabilen** modern bir hosting platformuna dönüştüren açık kaynak kontrol panelidir (*Hosting Operating Layer*).
+**TulparOS**, Linux (`Ubuntu/Debian/RHEL — amd64 & arm64`) ve Windows (`10/11 & Windows Server`) sunucuları tek komutla hafif, güvenli, modüler ve **iz bırakmadan kaldırılabilen (`Zero-Trace`)** modern bir hosting platformuna dönüştüren açık kaynak yerli sunucu kontrol panelidir.
 
-> **Durum:** Aktif geliştirme (Faz 0 — Çekirdek İskelet & Sandbox Modu)
+---
 
-## Temel İlkeler
-- **Tek Tuşla Kur / İz Bırakmadan Kaldır (`Zero-Trace`):** Tüm dış sistem değişiklikleri `install-manifest.json` ile izlenir; `tulpar uninstall` sistemi kurulum öncesi haline döndürür.
-- **Çift Platform (Windows + Linux/Ubuntu):** Tek Go çekirdeği, `OSAdapter` soyutlaması ve her iki işletim sisteminde çalışan modern taşınabilir servisler.
-- **İnce Çekirdek + WordPress Tarzı Eklenti Sistemi:** Hook/Filter motoru, Tier 1 (JS/WASM Sandbox) & Tier 2 (İzole RPC Süreç) eklentiler, dinamik Frontend UI Slotları.
-- **Sıfır Dış Bağımlılık:** Go + `go:embed` React/TypeScript arayüzü + CGO'suz SQLite (WAL) — hedef boşta RAM tüketimi ~20–35 MB.
+## Tek Satır Canlı Sunucu Kurulumu
+
+Kurulum scriptleri en son GitHub sürümünü indirir, **`SHA256SUMS.txt`** kriptografik doğrulaması yapar ve tam hosting yığınını otomatik olarak kurar.
+
+### Linux (`amd64` & `arm64`)
+```bash
+curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo bash
+```
+
+### Windows Server / 10 / 11 (Yönetici PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
+```
+
+### Güncelleme & Sıfır-İz (Zero-Trace) Kaldırma
+```bash
+# En son GitHub sürümüne SHA-256 doğrulamalı + otomatik yedekli güncelleme
+tulpar update --latest
+
+# Tüm servis, firewall kuralı ve dosyaları ters sırayla temizleme (isteğe bağlı --keep-data)
+tulpar uninstall --yes
+```
+
+---
+
+## Öne Çıkan Özellikler
+
+- **Tek Binary & Düşük Kaynak Tüketimi:** Go çekirdeği + `go:embed` React/TypeScript arayüzü + CGO'suz SQLite (WAL) ve AES-256-GCM kasa — hedef boşta RAM tüketimi **~20–35 MB**.
+- **Gelişmiş & Esnek Eklenti Mimarisi:** İnce çekirdek üzerine kurulu, WordPress tarzı 2 katmanlı eklenti yapısı (dahili Go driver'lar + izole `process-rpc` harici eklentiler, Hook/Filter olay sistemi, UI Slot'ları ve ZIP ile kurulum/kaldırma).
+- **Çok Kanallı Bildirim & Uyarı Sistemi:** Panel içi canlı bildirim merkezi, Watchdog / SSL / Uptime / yedekleme alarmları ve **Telegram, Discord, Slack, HMAC-SHA256 Webhook** entegrasyonu.
+- **Zero-Trace Kur & Kaldır:** Tüm dış sistem değişiklikleri (servisler, güvenlik duvarı, kullanıcılar, dizinler) `install-manifest.json` ile izlenir; `tulpar uninstall` sistemi kurulum öncesi haline döndürür.
+- **Tam Canlı Hosting Yığını:**
+  - **Web & SSL:** Caddy otomatik Let's Encrypt HTTPS, Panel Özel Alan Adı (`https://panel.domain.com`), Multi-PHP FastCGI havuzu, 10 sekmeli Domain Hub, Dosya Yöneticisi Pro & CodeMirror 6.
+  - **Veritabanı:** MariaDB, PostgreSQL, Valkey + dahili SQL Gezgini + tek tıkla `/phpmyadmin/`.
+  - **E-Posta:** Stalwart Mail (IMAP/SMTP/JMAP, otomatik TLS & DKIM) + bağımsız `/webmail` (dahili istemci, Roundcube, SnappyMail) + SMTP Relay.
+  - **DNS, SFTP & Yedekleme:** CoreDNS canlı BIND zone yazıcı, birleşik Cloudflare DNS/Tünel otomasyonu, SFTPGo REST Admin API senkronu, Restic & Google Drive otomatik yedekleme + 1-tıkla geri yükleme.
+  - **Güvenlik Kalkanı:** Gizli giriş yolu (Stealth Path), IP/CIDR whitelist, 2FA (TOTP), Aktif Oturumlar, Telegram'dan anlık geçici Cloudflare tüneli + şifresiz 2 dk Magic Login ve Çoklu-Rol RBAC (Admin / Bayi / Müşteri).
 - **Sıfır Telemetri (Privacy-First):** Varsayılan olarak dış sunuculara hiçbir veri gönderilmez.
+
+---
 
 ## Geliştirme (Güvenli Sandbox Modu)
 
-Geliştirme bilgisayarına (mevcut portlara, Windows servislerine veya Firewall'a) dokunmadan çalıştırmak için:
+Geliştirme bilgisayarına (mevcut portlara, sistem servislerine veya Firewall'a) dokunmadan çalıştırmak için:
 
 ```bash
 # 1. Frontend bağımlılıklarını kur ve derle
@@ -38,9 +80,9 @@ go run ./cmd/tulpar serve --dev --sandbox --port 9090 --vite-url http://localhos
 
 ## Dokümantasyon
 - [plan.md](./plan.md) — Mimari Anayasa, teknik spesifikasyon ve Faz 0–5 yol haritası
-- [design-system.md](./design-system.md) — UI/UX tasarım sistemi ve iş analisti ergonomi kuralları
+- [design-system.md](./design-system.md) — UI/UX tasarım sistemi ve ergonomi kuralları
 - [AGENTS.md](./AGENTS.md) — Yapay zeka ve geliştirici hızlı bağlam rehberi
-- [docs/STATE.md](./docs/STATE.md) — Güncel geliştirme durumu ve sıradaki adımlar
+- [docs/STATE.md](./docs/STATE.md) — Güncel geliştirme durumu ve sürüm notları
 
 ## Lisans
 Bu proje [Apache License 2.0](./LICENSE) ile lisanslanmıştır.
