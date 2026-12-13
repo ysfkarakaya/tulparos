@@ -534,6 +534,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/webstack/router/toggle", s.handleSiteRouterToggle)
 			r.Get("/webstack/router/logs", s.handleSiteRouterLogs)
 			r.Get("/system/about", s.handleSystemAbout)
+			r.Get("/system/stack", s.handleListStack)
+			r.Post("/system/stack/{component}/install", s.handleInstallStackComponent)
 			r.Post("/system/update/check", s.handleSystemUpdateCheck)
 			r.Post("/system/update/apply", s.handleSystemUpdateApply)
 			r.Get("/system/reconcile", s.handleSystemReconcile)

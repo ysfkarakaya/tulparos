@@ -754,6 +754,9 @@ func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBi
 	defer cancel()
 
 	args := []string{}
+	if isFrankenPHP(phpBin) {
+		args = append(args, "php-cli")
+	}
 	if validPHPSizeRe.MatchString(strings.TrimSpace(phpCfg.MemoryLimit)) {
 		args = append(args, "-d", "memory_limit="+strings.TrimSpace(phpCfg.MemoryLimit))
 	}

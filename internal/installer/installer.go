@@ -201,6 +201,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 				return nil, fmt.Errorf("install stack component %s: %w", comp, cErr)
 			}
 			manifest.RecordStackComponent(comp)
+			if _, bErr := m.BootstrapStackComponent(ctx, manifest, absRoot, comp, opts.RegisterService, opts.AddFirewall, m.adapter.Mode() != "sandbox"); bErr != nil {
+				return nil, fmt.Errorf("bootstrap stack component %s: %w", comp, bErr)
+			}
 			if opts.OnStackComponent != nil {
 				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
 			}

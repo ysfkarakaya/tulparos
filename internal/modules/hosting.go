@@ -307,6 +307,9 @@ func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain,
 		hourlyLimit = 100
 	}
 	addr := localPart + "@" + domain.Name
+	if _, sErr := h.syncStalwartCreateMailbox(ctx, domain.Name, addr, password, quotaMB); sErr != nil {
+		return nil, fmt.Errorf("stalwart mailbox sync failed: %w", sErr)
+	}
 	id := uuid.NewString()
 	_, err = h.store.Writer.ExecContext(ctx, `
 		INSERT INTO mailboxes (id, domain_id, address, password_hash, quota_mb, forward_to, hourly_limit, status)
@@ -323,6 +326,11 @@ func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain,
 }
 
 func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
+	var addr string
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr)
+	if addr != "" {
+		_, _ = h.syncStalwartDeleteMailbox(ctx, addr)
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
 	return err
 }

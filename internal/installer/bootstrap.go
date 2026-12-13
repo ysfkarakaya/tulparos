@@ -1,0 +1,431 @@
+package installer
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
+	"github.com/ysfkarakaya/tulparos/internal/secrets"
+)
+
+// BootstrapResult describes the configuration and OS service created for an installed stack component.
+type BootstrapResult struct {
+	Component    string   `json:"component"`
+	BinaryPath   string   `json:"binary_path,omitempty"`
+	ConfigPath   string   `json:"config_path,omitempty"`
+	ServiceName  string   `json:"service_name,omitempty"`
+	FirewallAdds []string `json:"firewall_rules,omitempty"`
+	Detail       string   `json:"detail"`
+}
+
+func randomSecret(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// FindBinaryInTree searches baseDir (up to depth 4) for any of the candidate executable basenames.
+func FindBinaryInTree(baseDir string, candidates ...string) string {
+	want := map[string]bool{}
+	for _, c := range candidates {
+		lc := strings.ToLower(c)
+		want[lc] = true
+		if runtime.GOOS == "windows" && !strings.HasSuffix(lc, ".exe") {
+			want[lc+".exe"] = true
+		}
+	}
+	var found string
+	_ = filepath.Walk(baseDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() || found != "" {
+			return nil
+		}
+		if want[strings.ToLower(info.Name())] {
+			_ = os.Chmod(path, 0o755)
+			found = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// saveEncryptedSetting writes an encrypted (or plaintext) setting into <rootDir>/data/tulpar.db
+// using TulparOS's standard SQLite WAL schema and AES-256-GCM vault.
+func saveEncryptedSetting(ctx context.Context, rootDir, key string, value any, encrypt bool) error {
+	dataDir := filepath.Join(rootDir, "data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return err
+	}
+	store, err := db.Open(filepath.Join(dataDir, "tulpar.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+
+	rawBytes, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	valStr := string(rawBytes)
+	encFlag := 0
+	if encrypt {
+		vault, vErr := secrets.OpenOrCreate(filepath.Join(dataDir, "master.key"))
+		if vErr != nil {
+			return vErr
+		}
+		encStr, eErr := vault.Encrypt(valStr)
+		if eErr != nil {
+			return eErr
+		}
+		valStr = encStr
+		encFlag = 1
+	}
+	_, err = store.Writer.ExecContext(ctx, `
+		INSERT INTO settings (key, value, encrypted) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted,
+			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+	`, key, valStr, encFlag)
+	return err
+}
+
+func (m *Manager) addFWRule(ctx context.Context, manifest *Manifest, name string, port int, proto string) {
+	if err := m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+		Name: name, Port: port, Protocol: proto, Action: "allow", Enabled: true,
+	}); err == nil && manifest != nil {
+		manifest.RecordFirewallRule(name)
+	}
+}
+
+func (m *Manager) registerService(ctx context.Context, manifest *Manifest, spec osadapter.ServiceSpec) error {
+	if err := m.adapter.InstallService(ctx, spec); err != nil {
+		return err
+	}
+	if manifest != nil {
+		manifest.RecordService(spec.Name)
+	}
+	return nil
+}
+
+// BootstrapStackComponent generates production config files, initializes data directories,
+// stores encrypted admin credentials in tulpar.db, opens firewall ports, and registers OS services
+// (all recorded in install-manifest.json for Zero-Trace uninstall).
+func (m *Manager) BootstrapStackComponent(ctx context.Context, manifest *Manifest, rootDir, name string, registerSvc, addFW, runInitExec bool) (*BootstrapResult, error) {
+	res := &BootstrapResult{Component: name}
+	compDir := ComponentTargetDir(rootDir, name)
+	cfgDir := filepath.Join(rootDir, "config")
+	dataDir := filepath.Join(rootDir, "data")
+	_ = os.MkdirAll(cfgDir, 0o750)
+	_ = os.MkdirAll(dataDir, 0o750)
+
+	switch name {
+	case "caddy":
+		bin := FindBinaryInTree(compDir, "caddy")
+		res.BinaryPath = bin
+		sitesDir := filepath.Join(dataDir, "caddy", "sites")
+		_ = os.MkdirAll(sitesDir, 0o750)
+		caddyfile := filepath.Join(cfgDir, "Caddyfile")
+		if _, err := os.Stat(caddyfile); os.IsNotExist(err) {
+			content := fmt.Sprintf("{\n\tadmin 127.0.0.1:2019\n}\n\nimport %s/*.caddy\n", filepath.ToSlash(sitesDir))
+			if err := os.WriteFile(caddyfile, []byte(content), 0o640); err != nil {
+				return res, err
+			}
+		}
+		res.ConfigPath = caddyfile
+		if addFW {
+			m.addFWRule(ctx, manifest, "TulparOS-HTTP-80", 80, "tcp")
+			m.addFWRule(ctx, manifest, "TulparOS-HTTPS-443", 443, "tcp")
+			res.FirewallAdds = []string{"TulparOS-HTTP-80", "TulparOS-HTTPS-443"}
+		}
+		if registerSvc && bin != "" {
+			if err := m.registerService(ctx, manifest, osadapter.ServiceSpec{
+				Name:        "TulparOS-Caddy",
+				DisplayName: "TulparOS Web Server (Caddy)",
+				Description: "TulparOS automatic HTTPS reverse proxy & web server",
+				ExecPath:    bin,
+				Args:        []string{"run", "--config", caddyfile, "--adapter", "caddyfile"},
+				WorkDir:     rootDir,
+				Category:    "web",
+				Port:        443,
+			}); err != nil {
+				return res, fmt.Errorf("register TulparOS-Caddy: %w", err)
+			}
+			res.ServiceName = "TulparOS-Caddy"
+		}
+		res.Detail = "Caddyfile + sites import + ports 80/443 ready"
+		return res, nil
+
+	case "mariadb":
+		bin := FindBinaryInTree(compDir, "mariadbd", "mysqld")
+		initBin := FindBinaryInTree(compDir, "mariadb-install-db", "mysql_install_db")
+		res.BinaryPath = bin
+		mariaData := filepath.Join(dataDir, "mariadb")
+		_ = os.MkdirAll(mariaData, 0o750)
+
+		baseDir := compDir
+		if bin != "" {
+			baseDir = filepath.Dir(filepath.Dir(bin))
+		}
+		rootPass := randomSecret(16)
+		initSQLPath := filepath.Join(dataDir, "mariadb-init.sql")
+		initSQL := fmt.Sprintf("ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\nCREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\nFLUSH PRIVILEGES;\n", rootPass, rootPass)
+		_ = os.WriteFile(initSQLPath, []byte(initSQL), 0o600)
+
+		cnfPath := filepath.Join(cfgDir, "mariadb.cnf")
+		cnf := fmt.Sprintf(`[mysqld]
+basedir=%s
+datadir=%s
+port=3306
+bind-address=127.0.0.1
+character-set-server=utf8mb4
+collation-server=utf8mb4_unicode_ci
+innodb_buffer_pool_size=64M
+max_connections=100
+skip-name-resolve
+`, filepath.ToSlash(baseDir), filepath.ToSlash(mariaData))
+		if err := os.WriteFile(cnfPath, []byte(cnf), 0o640); err != nil {
+			return res, err
+		}
+		res.ConfigPath = cnfPath
+
+		// Initialize MariaDB system tables if not initialized yet
+		if runInitExec && initBin != "" {
+			if _, err := os.Stat(filepath.Join(mariaData, "mysql")); os.IsNotExist(err) {
+				iCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+				defer cancel()
+				var cmd *exec.Cmd
+				if runtime.GOOS == "windows" {
+					cmd = exec.CommandContext(iCtx, initBin, "--datadir="+mariaData, "--password="+rootPass)
+				} else {
+					cmd = exec.CommandContext(iCtx, initBin, "--no-defaults", "--basedir="+baseDir, "--datadir="+mariaData, "--auth-root-authentication-method=normal")
+				}
+				_ = cmd.Run()
+			}
+		}
+
+		// Store encrypted admin credentials in tulpar.db so panel DB creation auto-provisions MariaDB!
+		_ = saveEncryptedSetting(ctx, rootDir, "db.admin.mariadb", map[string]string{
+			"host": "127.0.0.1", "port": "3306", "username": "root", "password": rootPass,
+		}, true)
+
+		if registerSvc && bin != "" {
+			args := []string{"--defaults-file=" + cnfPath}
+			if runtime.GOOS != "windows" {
+				args = append(args, "--init-file="+initSQLPath)
+			}
+			if err := m.registerService(ctx, manifest, osadapter.ServiceSpec{
+				Name:        "TulparOS-MariaDB",
+				DisplayName: "TulparOS MariaDB Server",
+				Description: "TulparOS managed MariaDB database engine",
+				ExecPath:    bin,
+				Args:        args,
+				WorkDir:     baseDir,
+				Category:    "database",
+				Port:        3306,
+			}); err != nil {
+				return res, fmt.Errorf("register TulparOS-MariaDB: %w", err)
+			}
+			res.ServiceName = "TulparOS-MariaDB"
+		}
+		res.Detail = "MariaDB config + encrypted vault root credentials ready"
+		return res, nil
+
+	case "stalwart":
+		bin := FindBinaryInTree(compDir, "stalwart", "stalwart-mail")
+		res.BinaryPath = bin
+		stData := filepath.Join(dataDir, "stalwart")
+		_ = os.MkdirAll(stData, 0o750)
+		adminPass := randomSecret(16)
+		tomlPath := filepath.Join(cfgDir, "stalwart.toml")
+		if _, err := os.Stat(tomlPath); os.IsNotExist(err) {
+			toml := fmt.Sprintf(`# Auto-generated by TulparOS
+[server.listener.smtp]
+bind = ["[::]:25"]
+protocol = "smtp"
+
+[server.listener.submissions]
+bind = ["[::]:465"]
+protocol = "smtp"
+tls.implicit = true
+
+[server.listener.submission]
+bind = ["[::]:587"]
+protocol = "smtp"
+
+[server.listener.imap]
+bind = ["127.0.0.1:143"]
+protocol = "imap"
+
+[server.listener.imaptls]
+bind = ["[::]:993"]
+protocol = "imap"
+tls.implicit = true
+
+[server.listener.http]
+bind = ["127.0.0.1:8080"]
+protocol = "http"
+
+[storage]
+data = "rocksdb"
+fts = "rocksdb"
+blob = "rocksdb"
+lookup = "rocksdb"
+directory = "internal"
+
+[store.rocksdb]
+type = "rocksdb"
+path = "%s"
+compression = "lz4"
+
+[directory.internal]
+type = "internal"
+store = "rocksdb"
+
+[authentication.fallback-admin]
+user = "admin"
+secret = "%s"
+`, filepath.ToSlash(filepath.Join(stData, "db")), adminPass)
+			if err := os.WriteFile(tomlPath, []byte(toml), 0o640); err != nil {
+				return res, err
+			}
+		}
+		res.ConfigPath = tomlPath
+
+		_ = saveEncryptedSetting(ctx, rootDir, "mail.admin.stalwart", map[string]string{
+			"url": "http://127.0.0.1:8080", "username": "admin", "password": adminPass,
+		}, true)
+		_ = saveEncryptedSetting(ctx, rootDir, "mail.webmail", map[string]any{
+			"enabled": true, "provider": "builtin", "transport": "auto",
+			"imap_host": "127.0.0.1", "imap_port": 143, "imap_tls": false,
+			"smtp_host": "127.0.0.1", "smtp_port": 587, "smtp_tls": false,
+			"auto_subdomain": true,
+		}, false)
+
+		if addFW {
+			m.addFWRule(ctx, manifest, "TulparOS-SMTP-25", 25, "tcp")
+			m.addFWRule(ctx, manifest, "TulparOS-SMTPS-465", 465, "tcp")
+			m.addFWRule(ctx, manifest, "TulparOS-Submission-587", 587, "tcp")
+			m.addFWRule(ctx, manifest, "TulparOS-IMAPS-993", 993, "tcp")
+			res.FirewallAdds = []string{"TulparOS-SMTP-25", "TulparOS-SMTPS-465", "TulparOS-Submission-587", "TulparOS-IMAPS-993"}
+		}
+		if registerSvc && bin != "" {
+			if err := m.registerService(ctx, manifest, osadapter.ServiceSpec{
+				Name:        "TulparOS-Stalwart",
+				DisplayName: "TulparOS Mail Server (Stalwart)",
+				Description: "TulparOS IMAP/SMTP/JMAP mail server",
+				ExecPath:    bin,
+				Args:        []string{"--config", tomlPath},
+				WorkDir:     stData,
+				Category:    "mail",
+				Port:        587,
+			}); err != nil {
+				return res, fmt.Errorf("register TulparOS-Stalwart: %w", err)
+			}
+			res.ServiceName = "TulparOS-Stalwart"
+		}
+		res.Detail = "Stalwart TOML + Admin API vault credentials + mail ports ready"
+		return res, nil
+
+	case "sftpgo":
+		bin := FindBinaryInTree(compDir, "sftpgo")
+		res.BinaryPath = bin
+		sftpData := filepath.Join(dataDir, "sftpgo")
+		_ = os.MkdirAll(sftpData, 0o750)
+		cfgPath := filepath.Join(cfgDir, "sftpgo.json")
+		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+			sftpCfg := map[string]any{
+				"sftpd": map[string]any{
+					"bindings": []map[string]any{{"port": 2022, "address": ""}},
+				},
+				"httpd": map[string]any{
+					"bindings": []map[string]any{{"port": 8082, "address": "127.0.0.1"}},
+				},
+				"data_provider": map[string]any{
+					"driver": "sqlite",
+					"name":   filepath.ToSlash(filepath.Join(sftpData, "sftpgo.db")),
+				},
+			}
+			b, _ := json.MarshalIndent(sftpCfg, "", "  ")
+			if err := os.WriteFile(cfgPath, b, 0o640); err != nil {
+				return res, err
+			}
+		}
+		res.ConfigPath = cfgPath
+		if addFW {
+			m.addFWRule(ctx, manifest, "TulparOS-SFTP-2022", 2022, "tcp")
+			res.FirewallAdds = []string{"TulparOS-SFTP-2022"}
+		}
+		if registerSvc && bin != "" {
+			if err := m.registerService(ctx, manifest, osadapter.ServiceSpec{
+				Name:        "TulparOS-SFTPGo",
+				DisplayName: "TulparOS SFTP Server (SFTPGo)",
+				Description: "TulparOS isolated chroot SFTP service",
+				ExecPath:    bin,
+				Args:        []string{"serve", "--config-file", cfgPath},
+				WorkDir:     sftpData,
+				Category:    "sftp",
+				Port:        2022,
+			}); err != nil {
+				return res, fmt.Errorf("register TulparOS-SFTPGo: %w", err)
+			}
+			res.ServiceName = "TulparOS-SFTPGo"
+		}
+		res.Detail = "SFTPGo config + port 2022 ready"
+		return res, nil
+
+	case "coredns":
+		bin := FindBinaryInTree(compDir, "coredns")
+		res.BinaryPath = bin
+		zonesDir := filepath.Join(dataDir, "dns", "zones")
+		_ = os.MkdirAll(zonesDir, 0o750)
+		corefile := filepath.Join(cfgDir, "Corefile")
+		if _, err := os.Stat(corefile); os.IsNotExist(err) {
+			content := ".:53 {\n\tauto {\n\t\tdirectory " + filepath.ToSlash(zonesDir) + " (.*)\\.db {1}\n\t}\n\tforward . 1.1.1.1 8.8.8.8\n\tcache 30\n}\n"
+			if err := os.WriteFile(corefile, []byte(content), 0o640); err != nil {
+				return res, err
+			}
+		}
+		res.ConfigPath = corefile
+		if addFW {
+			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-UDP", 53, "udp")
+			m.addFWRule(ctx, manifest, "TulparOS-DNS-53-TCP", 53, "tcp")
+			res.FirewallAdds = []string{"TulparOS-DNS-53-UDP", "TulparOS-DNS-53-TCP"}
+		}
+		if registerSvc && bin != "" {
+			if err := m.registerService(ctx, manifest, osadapter.ServiceSpec{
+				Name:        "TulparOS-CoreDNS",
+				DisplayName: "TulparOS DNS Server (CoreDNS)",
+				Description: "TulparOS authoritative DNS server",
+				ExecPath:    bin,
+				Args:        []string{"-conf", corefile},
+				WorkDir:     rootDir,
+				Category:    "dns",
+				Port:        53,
+			}); err != nil {
+				return res, fmt.Errorf("register TulparOS-CoreDNS: %w", err)
+			}
+			res.ServiceName = "TulparOS-CoreDNS"
+		}
+		res.Detail = "CoreDNS Corefile + port 53 ready"
+		return res, nil
+
+	case "php":
+		bin := FindBinaryInTree(compDir, "php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64")
+		res.BinaryPath = bin
+		res.Detail = "PHP 8.3 runtime ready (" + filepath.Base(bin) + ")"
+		return res, nil
+
+	default:
+		res.Detail = name + " extracted into " + compDir
+		return res, nil
+	}
+}

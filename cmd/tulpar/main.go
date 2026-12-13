@@ -361,6 +361,10 @@ func newStackCmd() *cobra.Command {
 			}
 			if m, mErr := installer.LoadManifest(rootDir); mErr == nil {
 				m.RecordStackComponent(name)
+				mgr := installer.NewManager(osadapter.NewNative())
+				if res, bErr := mgr.BootstrapStackComponent(context.Background(), m, rootDir, name, osadapter.NewNative().IsElevated(), osadapter.NewNative().IsElevated(), true); bErr == nil && res != nil {
+					fmt.Printf("Bootstrapped %s: %s\n", name, res.Detail)
+				}
 				_ = m.Save()
 			}
 			fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:16], installer.ComponentTargetDir(rootDir, name))

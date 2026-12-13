@@ -21,6 +21,10 @@ type binaryVersion struct {
 	channel string
 }
 
+func isFrankenPHP(path string) bool {
+	return strings.Contains(strings.ToLower(filepath.Base(path)), "frankenphp")
+}
+
 // Check the actual engine, including PATH and third-party installations. Never
 // silently run a different PHP version when a requested channel is missing.
 func verifyPHP(ctx context.Context, path, channel string) bool {
@@ -36,7 +40,12 @@ func verifyPHP(ctx context.Context, path, channel string) bool {
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probe, path, "-n", "-v")
+	var cmd *exec.Cmd
+	if isFrankenPHP(path) {
+		cmd = exec.CommandContext(probe, path, "php-cli", "-n", "-v")
+	} else {
+		cmd = exec.CommandContext(probe, path, "-n", "-v")
+	}
 	cmd.Env = minimalPHPEnv()
 	data, err := cmd.Output()
 	if err != nil {
@@ -57,7 +66,8 @@ func resolvePHP(ctx context.Context, root, channel string, cgiOnly bool) (string
 	if !phpChannel.MatchString(channel) {
 		return "", false, false
 	}
-	for _, name := range []string{"php-cgi", "php"} {
+	candidates := []string{"php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64"}
+	for _, name := range candidates {
 		cgi := name == "php-cgi"
 		if cgiOnly && !cgi {
 			break
@@ -74,10 +84,14 @@ func resolvePHP(ctx context.Context, root, channel string, cgiOnly bool) (string
 				paths = append(paths, matches...)
 			}
 		}
-		for _, n := range []string{name + channel, name} {
-			if p, err := exec.LookPath(n + suffix); err == nil {
-				paths = append(paths, p)
+		if !strings.HasPrefix(name, "frankenphp") {
+			for _, n := range []string{name + channel, name} {
+				if p, err := exec.LookPath(n + suffix); err == nil {
+					paths = append(paths, p)
+				}
 			}
+		} else if p, err := exec.LookPath(name + suffix); err == nil {
+			paths = append(paths, p)
 		}
 		if runtime.GOOS == "windows" {
 			matches, _ := filepath.Glob(filepath.Join(`C:\laragon\bin\php`, "php*"+channel+"*", name+suffix))

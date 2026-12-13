@@ -128,7 +128,7 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
   const { t } = useTranslation();
   const isAdmin = currentUser.role === 'admin';
 
-  const [aboutTab, setAboutTab] = useState<'updates' | 'reconcile' | 'jobs'>('updates');
+  const [aboutTab, setAboutTab] = useState<'updates' | 'stack' | 'reconcile' | 'jobs'>('updates');
   const [about, setAbout] = useState<SystemAboutInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -137,6 +137,45 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
   const [reconciling, setReconciling] = useState(false);
   const [jobs, setJobs] = useState<PersistentJob[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const [stackItems, setStackItems] = useState<
+    Array<{
+      name: string;
+      version: string;
+      license: string;
+      sha256: string;
+      supported: boolean;
+      installed: boolean;
+      target_dir: string;
+      service_name?: string;
+    }>
+  >([]);
+  const [loadingStack, setLoadingStack] = useState(false);
+  const [installingComp, setInstallingComp] = useState('');
+
+  const loadStack = useCallback(async () => {
+    setLoadingStack(true);
+    try {
+      const res = await api<{ components: typeof stackItems }>('/api/v1/system/stack');
+      setStackItems(res.components || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingStack(false);
+    }
+  }, []);
+
+  const installStackComp = async (name: string) => {
+    setInstallingComp(name);
+    try {
+      await api(`/api/v1/system/stack/${encodeURIComponent(name)}/install`, { method: 'POST' });
+      onToast(t('systemHealth.stackInstalled', { name }));
+      await loadStack();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : t('systemHealth.stackFailed'));
+    } finally {
+      setInstallingComp('');
+    }
+  };
 
   const loadReconcile = useCallback(async () => {
     setReconciling(true);
@@ -423,6 +462,19 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
           <ShieldCheck size={13} />
           <span>{t('systemHealth.tabUpdates')}</span>
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            className={`tab-btn ${aboutTab === 'stack' ? 'active' : ''}`}
+            onClick={() => {
+              setAboutTab('stack');
+              void loadStack();
+            }}
+          >
+            <Layers size={13} />
+            <span>{t('systemHealth.tabStack')}</span>
+          </button>
+        )}
         {isAdmin && (
           <button
             type="button"
@@ -772,6 +824,87 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
                     </td>
                   </tr>
                 )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {aboutTab === 'stack' && isAdmin && (
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="section-head" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 className="section-title">{t('systemHealth.stackTitle')}</h2>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('systemHealth.stackSub')}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="copy-chip mono"
+                onClick={() => copy('tulpar install --profile full')}
+              >
+                <span>tulpar install --profile full</span>
+                <Copy size={11} />
+              </button>
+              <button type="button" className="btn btn-icon" disabled={loadingStack} onClick={() => void loadStack()}>
+                <RefreshCw size={14} className={loadingStack ? 't-spin' : ''} />
+              </button>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{t('systemHealth.stackComp')}</th>
+                  <th>{t('systemHealth.stackVer')}</th>
+                  <th>SHA-256</th>
+                  <th>{t('systemHealth.stackStatus')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stackItems.map((it) => {
+                  const busyThis = installingComp === it.name;
+                  return (
+                    <tr key={it.name}>
+                      <td>
+                        <strong className="mono">{it.name}</strong>
+                        {it.service_name && (
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }} className="mono">
+                            {it.service_name}
+                          </div>
+                        )}
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        v{it.version} · {it.license}
+                      </td>
+                      <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        {it.sha256 ? it.sha256.slice(0, 14) + '…' : '—'}
+                      </td>
+                      <td>
+                        <span className={`badge mono ${it.installed ? 'badge-ok' : ''}`}>
+                          {it.installed ? t('common.installed') : t('common.available')}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className={it.installed ? 'btn' : 'btn btn-primary'}
+                          disabled={!it.supported || Boolean(installingComp)}
+                          onClick={() => void installStackComp(it.name)}
+                        >
+                          {busyThis ? <Loader2 size={13} className="t-spin" /> : <Download size={13} />}
+                          {busyThis
+                            ? t('wm.installing')
+                            : it.installed
+                              ? t('systemHealth.stackReinstall')
+                              : t('systemHealth.stackInstall')}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

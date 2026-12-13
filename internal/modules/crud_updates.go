@@ -56,6 +56,10 @@ func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, 
 		if n, _ := res.RowsAffected(); n == 0 {
 			return errors.New("mailbox not found")
 		}
+		var addr string
+		if h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr) == nil && addr != "" {
+			_, _ = h.syncStalwartUpdateMailbox(ctx, addr, newPassword, quotaMB)
+		}
 		return nil
 	}
 	res, err := h.store.Writer.ExecContext(ctx, `
@@ -66,6 +70,10 @@ func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, 
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("mailbox not found")
+	}
+	var addr string
+	if h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr) == nil && addr != "" {
+		_, _ = h.syncStalwartUpdateMailbox(ctx, addr, "", quotaMB)
 	}
 	return nil
 }

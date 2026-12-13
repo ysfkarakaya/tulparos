@@ -18,6 +18,7 @@ import (
 
 	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/filemgr"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
 	"github.com/ysfkarakaya/tulparos/internal/modules"
 	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
@@ -63,7 +64,10 @@ func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated
 	}
 	caddyBin := ""
 	if !s.cfg.Sandbox {
-		if p, lErr := exec.LookPath("caddy"); lErr == nil {
+		rootDir := filepath.Dir(s.cfg.DataDir)
+		if b := installer.FindBinaryInTree(filepath.Join(rootDir, "services", "caddy"), "caddy"); b != "" {
+			caddyBin = b
+		} else if p, lErr := exec.LookPath("caddy"); lErr == nil {
 			caddyBin = p
 		}
 	}

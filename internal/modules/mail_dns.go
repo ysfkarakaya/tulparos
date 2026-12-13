@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"github.com/google/uuid"
 	"github.com/ysfkarakaya/tulparos/internal/core"
@@ -29,6 +30,7 @@ func (h *HostingService) applyZone(ctx context.Context, d *core.Domain, template
 	if err != nil {
 		return err
 	}
+	var generatedKey *rsa.PrivateKey
 	if custom == 0 {
 		if h.vault == nil {
 			return errors.New("DKIM vault unavailable")
@@ -65,6 +67,7 @@ func (h *HostingService) applyZone(ctx context.Context, d *core.Domain, template
 				return err
 			}
 		}
+		generatedKey = key
 		der, e := x509.MarshalPKIXPublicKey(&key.PublicKey)
 		if e != nil {
 			return e
@@ -82,7 +85,17 @@ func (h *HostingService) applyZone(ctx context.Context, d *core.Domain, template
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if generatedKey != nil {
+		pemBytes := pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(generatedKey),
+		})
+		_, _ = h.SyncDKIMToStalwart(ctx, d.Name, "default", string(pemBytes))
+	}
+	return nil
 }
 
 func dkimKey(txt string) string {

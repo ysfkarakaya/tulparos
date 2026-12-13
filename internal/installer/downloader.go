@@ -84,6 +84,7 @@ func DownloadAndExtract(ctx context.Context, client *http.Client, downloadURL, e
 		if err := os.Rename(tmpPath, target); err != nil {
 			return actualSHA, 0, err
 		}
+		_ = os.Chmod(target, 0o755)
 		return actualSHA, 1, nil
 	}
 }
