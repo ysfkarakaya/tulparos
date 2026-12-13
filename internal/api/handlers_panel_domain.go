@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,17 +47,23 @@ func renderPanelCaddyConfig(domain string, panelPort int) string {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Frame-Options "DENY"
+		X-Frame-Options "SAMEORIGIN"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
+	}
+	handle /phpmyadmin* {
+		reverse_proxy 127.0.0.1:%d {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	reverse_proxy 127.0.0.1:%d {
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Real-IP {remote_host}
 	}
 }
-`, domain, panelPort)
+`, domain, panelPort, panelPort)
 }
 
 func (s *Server) resolveLiveCaddyBinary() string {
@@ -158,10 +166,7 @@ func (s *Server) handleDeletePanelDomain(w http.ResponseWriter, r *http.Request)
 	_ = os.Remove(caddyFile)
 
 	if caddyBin := s.resolveLiveCaddyBinary(); caddyBin != "" {
-		mainCaddyfile := filepath.Join(s.cfg.DataDir, "caddy", "Caddyfile")
-		if _, err := os.Stat(mainCaddyfile); err == nil {
-			_ = exec.CommandContext(r.Context(), caddyBin, "reload", "--config", mainCaddyfile).Run()
-		}
+		_ = webstack.ReloadCaddyMain(r.Context(), s.cfg.DataDir, caddyBin)
 	}
 
 	_, _ = s.store.Writer.ExecContext(r.Context(), `DELETE FROM settings WHERE key = ?`, settingPanelDomain)
@@ -191,9 +196,11 @@ func (s *Server) handleSystemChecklist(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM domains`).Scan(&domainCount)
 
 	var dbCount int
-	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM databases`).Scan(&dbCount)
+	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosted_databases`).Scan(&dbCount)
 	var pmaURL string
-	_ = s.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'db.phpmyadmin_url'`).Scan(&pmaURL)
+	_ = s.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'database.phpmyadmin'`).Scan(&pmaURL)
+	_, pmaInstalledErr := os.Stat(filepath.Join(s.cfg.DataDir, "apps", "phpmyadmin", "index.php"))
+	pmaReady := strings.TrimSpace(pmaURL) != "" || pmaInstalledErr == nil
 
 	var policyCount, backupCount int
 	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_policies WHERE enabled = 1`).Scan(&policyCount)
@@ -201,11 +208,9 @@ func (s *Server) handleSystemChecklist(w http.ResponseWriter, r *http.Request) {
 
 	var totpCount int
 	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = 'admin' AND totp_enabled = 1`).Scan(&totpCount)
-	var shieldVal string
-	_ = s.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'security.access_shield'`).Scan(&shieldVal)
-	shieldActive := strings.Contains(shieldVal, `"secret_path":"`) && !strings.Contains(shieldVal, `"secret_path":""`) ||
-		strings.Contains(shieldVal, `"ip_whitelist_enabled":true`) ||
-		strings.Contains(shieldVal, `"telegram_enabled":true`)
+	var shieldCount int
+	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_access_shield WHERE stealth_enabled = 1 OR ip_whitelist_enabled = 1 OR telegram_enabled = 1`).Scan(&shieldCount)
+	shieldActive := shieldCount > 0
 
 	var alertCount int
 	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_channels`).Scan(&alertCount)
@@ -231,7 +236,7 @@ func (s *Server) handleSystemChecklist(w http.ResponseWriter, r *http.Request) {
 			ID:        "database_ready",
 			TitleKey:  "about.checklist.databaseTitle",
 			DescKey:   "about.checklist.databaseDesc",
-			Done:      dbCount > 0 || strings.TrimSpace(pmaURL) != "",
+			Done:      dbCount > 0 || pmaReady,
 			NavTarget: "databases",
 			Detail:    fmt.Sprintf("%d DB", dbCount),
 		},
@@ -277,4 +282,33 @@ func (s *Server) handleSystemChecklist(w http.ResponseWriter, r *http.Request) {
 		"percent":   percent,
 		"items":     items,
 	})
+}
+
+// handleProxyPMA serves installed phpMyAdmin via TulparOS SiteRouter on /phpmyadmin/*
+// so both direct IP:Port and custom HTTPS panel domains work out-of-the-box without extra config.
+func (s *Server) handleProxyPMA(w http.ResponseWriter, r *http.Request) {
+	pmaIndex := filepath.Join(s.cfg.DataDir, "apps", "phpmyadmin", "index.php")
+	if _, err := os.Stat(pmaIndex); err != nil {
+		http.Error(w, "phpMyAdmin is not installed yet. Install it from Databases -> phpMyAdmin.", http.StatusNotFound)
+		return
+	}
+	if s.siteRouter == nil {
+		http.Error(w, "site router unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	st := s.siteRouter.Status()
+	if !st.Running {
+		if err := s.siteRouter.Start("127.0.0.1", 8088); err != nil {
+			http.Error(w, fmt.Sprintf("failed to start PHP router for phpMyAdmin: %v", err), http.StatusBadGateway)
+			return
+		}
+		st = s.siteRouter.Status()
+	}
+	target, err := url.Parse("http://" + st.ListenAddr)
+	if err != nil {
+		http.Error(w, "invalid router address", http.StatusInternalServerError)
+		return
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ServeHTTP(w, r)
 }

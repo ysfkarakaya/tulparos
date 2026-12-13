@@ -110,6 +110,11 @@ func (s *Server) handleUpdateDNS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if domID := s.hostingSvc.DomainIDForDNSRecord(r.Context(), id); domID != "" {
+		if d, err := s.coreSvc.GetDomain(r.Context(), domID); err == nil && d != nil {
+			_ = s.hostingSvc.SyncDomainZoneFile(r.Context(), s.cfg.DataDir, d)
+		}
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "dns.updated", req.RecordType+" "+req.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }

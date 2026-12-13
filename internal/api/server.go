@@ -27,6 +27,7 @@ import (
 	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/db"
 	"github.com/ysfkarakaya/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
 	"github.com/ysfkarakaya/tulparos/internal/metrics"
 	"github.com/ysfkarakaya/tulparos/internal/modules"
 	"github.com/ysfkarakaya/tulparos/internal/osadapter"
@@ -163,11 +164,57 @@ func NewServer(
 		s.coreSvc.RecordAudit(context.Background(), "watchdog", "", "service.alert", svcName, "127.0.0.1", msg)
 		s.hostingSvc.NotifyAlertChannels(context.Background(), "TulparOS Watchdog Alert", msg)
 	})
-	s.watchdog.Watch("tulpar-web-caddy")
+	if !cfg.Sandbox {
+		// Watch real installed stack services from install-manifest.json (not hardcoded placeholder names)
+		watchedAny := false
+		if mf, mErr := installer.LoadManifest(filepath.Dir(cfg.DataDir)); mErr == nil && mf != nil {
+			for _, svcName := range mf.Services {
+				if svcName != "" && svcName != "TulparOS-Core" {
+					s.watchdog.Watch(svcName)
+					watchedAny = true
+				}
+			}
+		}
+		if !watchedAny {
+			s.watchdog.Watch("TulparOS-Caddy")
+		}
+		// Auto-warm PHP FastCGI pools (or SiteRouter for FrankenPHP) on boot so rebooted servers serve PHP immediately
+		go s.warmActivePHPRuntimes(bgCtx)
+	}
 	go s.watchdog.Start(bgCtx)
 	s.seedInitialAudit()
 	s.router = s.buildRouter()
 	return s
+}
+
+func (s *Server) warmActivePHPRuntimes(ctx context.Context) {
+	domains, err := s.coreSvc.ListDomains(ctx, &core.User{Role: core.RoleAdmin})
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	needRouterFallback := false
+	for _, d := range domains {
+		if d.RuntimeType != "php" || d.Status != "active" {
+			continue
+		}
+		ch := d.RuntimeVersion
+		if ch == "" {
+			ch = "8.3"
+		}
+		if seen[ch] {
+			continue
+		}
+		seen[ch] = true
+		if s.fcgiMgr != nil {
+			if _, pErr := s.fcgiMgr.EnsurePool(ctx, ch); pErr != nil {
+				needRouterFallback = true
+			}
+		}
+	}
+	if needRouterFallback && s.siteRouter != nil && !s.siteRouter.Status().Running {
+		_ = s.siteRouter.Start("127.0.0.1", 8088)
+	}
 }
 
 func (s *Server) seedInitialAudit() {
@@ -557,6 +604,10 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/audit", s.handleAuditLogs)
 		})
 	})
+
+	// Proxy /phpmyadmin/* directly to TulparOS SiteRouter (auto-starting SiteRouter on demand if phpMyAdmin is installed)
+	r.HandleFunc("/phpmyadmin", s.handleProxyPMA)
+	r.HandleFunc("/phpmyadmin/*", s.handleProxyPMA)
 
 	if s.cfg.Dev && s.cfg.ViteURL != "" {
 		if target, err := url.Parse(s.cfg.ViteURL); err == nil {

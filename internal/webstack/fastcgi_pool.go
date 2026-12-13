@@ -206,8 +206,41 @@ func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string) {
 	}
 }
 
+// ResolveMainCaddyfile locates the root Caddyfile (<root>/config/Caddyfile) that imports all site blocks.
+func ResolveMainCaddyfile(dataDir string) string {
+	candidates := []string{
+		filepath.Join(filepath.Dir(dataDir), "config", "Caddyfile"),
+		filepath.Join(dataDir, "caddy", "Caddyfile"),
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// ReloadCaddyMain reloads the root Caddyfile so all active domains and panel routes stay live together.
+func ReloadCaddyMain(ctx context.Context, dataDir, caddyBin string) error {
+	if caddyBin == "" {
+		return nil
+	}
+	mainCfg := ResolveMainCaddyfile(dataDir)
+	if mainCfg == "" {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(rctx, caddyBin, "reload", "--config", mainCfg, "--adapter", "caddyfile").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("caddy reload %s: %w (%s)", mainCfg, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // WriteValidateAndReload implements Validate-Before-Reload for Caddy site configs (plan.md §11.1):
-// writes candidate config to a temp file, runs `caddy validate` when caddyBin exists, and atomically swaps.
+// writes candidate config to a temp file, runs `caddy validate` when caddyBin exists, atomically swaps,
+// and reloads the root Caddyfile (importing all sites) so other live domains are never dropped.
 func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName, content string) (validated bool, err error) {
 	if err := os.MkdirAll(sitesDir, 0o750); err != nil {
 		return false, err
@@ -238,9 +271,15 @@ func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName,
 		}
 	}
 	if validated && caddyBin != "" {
+		// Prefer root <root>/config/Caddyfile (imports sites/*.caddy) so all domains remain served!
+		dataDir := filepath.Dir(filepath.Dir(sitesDir))
+		reloadTarget := ResolveMainCaddyfile(dataDir)
+		if reloadTarget == "" {
+			reloadTarget = finalPath
+		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(rctx, caddyBin, "reload", "--config", finalPath, "--adapter", "caddyfile").Run()
+		_ = exec.CommandContext(rctx, caddyBin, "reload", "--config", reloadTarget, "--adapter", "caddyfile").Run()
 	}
 	return validated, nil
 }

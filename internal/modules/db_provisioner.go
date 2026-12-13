@@ -160,3 +160,126 @@ func (h *HostingService) provisionDatabaseEngine(ctx context.Context, engine, db
 		return false, "unsupported", nil
 	}
 }
+
+// dropDatabaseEngine removes the database and user from MariaDB/PostgreSQL when live mode is active.
+func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName, dbUser string) error {
+	if h.sandbox || !safeIdentRegex.MatchString(dbName) || !safeIdentRegex.MatchString(dbUser) {
+		return nil
+	}
+	creds, ok := h.resolveDBAdminCreds(ctx, engine)
+	if !ok {
+		return nil
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	switch engine {
+	case "mariadb":
+		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false", creds.Username, creds.Password, creds.Host, creds.Port)
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		if err := db.PingContext(pCtx); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(pCtx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName)); err != nil {
+			return fmt.Errorf("mariadb DROP DATABASE failed: %w", err)
+		}
+		_, _ = db.ExecContext(pCtx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'127.0.0.1'", dbUser))
+		_, _ = db.ExecContext(pCtx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%%'", dbUser))
+		_, _ = db.ExecContext(pCtx, "FLUSH PRIVILEGES")
+		return nil
+
+	case "postgresql":
+		u := &url.URL{
+			Scheme: "postgres",
+			User:   url.UserPassword(creds.Username, creds.Password),
+			Host:   creds.Host + ":" + creds.Port,
+			Path:   "postgres",
+		}
+		db, err := sql.Open("pgx", u.String())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		if err := db.PingContext(pCtx); err != nil {
+			return err
+		}
+		_, _ = db.ExecContext(pCtx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, dbName)
+		if _, err := db.ExecContext(pCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS "%s"`, dbName)); err != nil {
+			return fmt.Errorf("postgresql DROP DATABASE failed: %w", err)
+		}
+		_, _ = db.ExecContext(pCtx, fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, dbUser))
+		return nil
+	}
+	return nil
+}
+
+// syncDatabaseAccessEngine synchronizes remote_access grants and/or password updates to MariaDB/PostgreSQL.
+func (h *HostingService) syncDatabaseAccessEngine(ctx context.Context, engine, dbName, dbUser, password string, remoteAccess bool) error {
+	if h.sandbox || !safeIdentRegex.MatchString(dbName) || !safeIdentRegex.MatchString(dbUser) {
+		return nil
+	}
+	creds, ok := h.resolveDBAdminCreds(ctx, engine)
+	if !ok {
+		return nil
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	switch engine {
+	case "mariadb":
+		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false", creds.Username, creds.Password, creds.Host, creds.Port)
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		if err := db.PingContext(pCtx); err != nil {
+			return err
+		}
+		if password != "" {
+			_, _ = db.ExecContext(pCtx, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'127.0.0.1' IDENTIFIED BY ?", dbUser), password)
+			_, _ = db.ExecContext(pCtx, fmt.Sprintf("ALTER USER '%s'@'127.0.0.1' IDENTIFIED BY ?", dbUser), password)
+			_, _ = db.ExecContext(pCtx, fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'127.0.0.1'", dbName, dbUser))
+		}
+		if remoteAccess && password != "" {
+			if _, err := db.ExecContext(pCtx, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY ?", dbUser), password); err != nil {
+				return fmt.Errorf("mariadb create remote user: %w", err)
+			}
+			_, _ = db.ExecContext(pCtx, fmt.Sprintf("ALTER USER '%s'@'%%' IDENTIFIED BY ?", dbUser), password)
+			if _, err := db.ExecContext(pCtx, fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'", dbName, dbUser)); err != nil {
+				return fmt.Errorf("mariadb grant remote user: %w", err)
+			}
+		} else if !remoteAccess {
+			_, _ = db.ExecContext(pCtx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%%'", dbUser))
+		}
+		_, _ = db.ExecContext(pCtx, "FLUSH PRIVILEGES")
+		return nil
+
+	case "postgresql":
+		if password == "" {
+			return nil
+		}
+		u := &url.URL{
+			Scheme: "postgres",
+			User:   url.UserPassword(creds.Username, creds.Password),
+			Host:   creds.Host + ":" + creds.Port,
+			Path:   "postgres",
+		}
+		db, err := sql.Open("pgx", u.String())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		if err := db.PingContext(pCtx); err != nil {
+			return err
+		}
+		pgPass := "'" + strings.ReplaceAll(password, "'", "''") + "'"
+		_, err = db.ExecContext(pCtx, fmt.Sprintf(`ALTER ROLE "%s" WITH LOGIN PASSWORD %s`, dbUser, pgPass))
+		return err
+	}
+	return nil
+}

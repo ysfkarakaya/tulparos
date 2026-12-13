@@ -267,6 +267,52 @@ func (h *HostingService) ExportBINDZone(ctx context.Context, d *core.Domain) (st
 	return b.String(), nil
 }
 
+// SyncDomainZoneFile atomically writes an RFC 1035 BIND zone file to <dataDir>/dns/zones/<domain>.db
+// so CoreDNS `auto` reloads live authoritative DNS records automatically.
+func (h *HostingService) SyncDomainZoneFile(ctx context.Context, dataDir string, d *core.Domain) error {
+	if d == nil || strings.TrimSpace(d.Name) == "" || strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	zoneContent, err := h.ExportBINDZone(ctx, d)
+	if err != nil {
+		return err
+	}
+	zonesDir := filepath.Join(dataDir, "dns", "zones")
+	if err := os.MkdirAll(zonesDir, 0o750); err != nil {
+		return err
+	}
+	safeName := filepath.Base(strings.ToLower(strings.TrimSpace(d.Name)))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return nil
+	}
+	target := filepath.Join(zonesDir, safeName+".db")
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, []byte(zoneContent), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(target, []byte(zoneContent), 0o644)
+	}
+	return nil
+}
+
+// RemoveDomainZoneFile removes the CoreDNS BIND zone file when a domain is deleted.
+func (h *HostingService) RemoveDomainZoneFile(dataDir, domainName string) {
+	safeName := filepath.Base(strings.ToLower(strings.TrimSpace(domainName)))
+	if safeName == "" || safeName == "." || safeName == ".." || strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(dataDir, "dns", "zones", safeName+".db"))
+}
+
+// DomainIDForDNSRecord looks up the owning domain_id for a DNS record ID.
+func (h *HostingService) DomainIDForDNSRecord(ctx context.Context, recordID string) string {
+	var domID string
+	_ = h.store.Reader.QueryRowContext(ctx, `SELECT domain_id FROM dns_records WHERE id = ?`, recordID).Scan(&domID)
+	return domID
+}
+
 // --- 2. Mail Module (Stalwart Mail + DKIM/SPF/DMARC + SMTP Relay + Outbound Rate Limit) ---
 
 func (h *HostingService) ListMailboxes(ctx context.Context, domainID string) ([]Mailbox, error) {
@@ -509,6 +555,18 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 }
 
 func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error {
+	var engine, dbName, dbUser, passEnc string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user, password_enc FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser, &passEnc); err == nil {
+		plainPass := ""
+		if h.vault != nil && passEnc != "" {
+			if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
+				plainPass = dec
+			}
+		}
+		if err := h.syncDatabaseAccessEngine(ctx, engine, dbName, dbUser, plainPass, remote); err != nil {
+			return err
+		}
+	}
 	v := 0
 	if remote {
 		v = 1
@@ -518,6 +576,12 @@ func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, re
 }
 
 func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
+	var engine, dbName, dbUser string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser); err == nil {
+		if err := h.dropDatabaseEngine(ctx, engine, dbName, dbUser); err != nil {
+			return err
+		}
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id)
 	return err
 }

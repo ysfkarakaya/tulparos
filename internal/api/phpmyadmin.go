@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,7 +35,14 @@ func normalizePMA(raw string) (string, bool) {
 func (s *Server) currentPMAURL(ctx context.Context) string {
 	var raw string
 	_ = s.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'database.phpmyadmin'`).Scan(&raw)
-	return raw
+	if strings.TrimSpace(raw) != "" {
+		return raw
+	}
+	// If local phpMyAdmin is installed, expose the built-in /phpmyadmin/index.php route automatically!
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "apps", "phpmyadmin", "index.php")); err == nil {
+		return "/phpmyadmin/index.php"
+	}
+	return ""
 }
 
 func pmaDBHostPort() (string, string) {

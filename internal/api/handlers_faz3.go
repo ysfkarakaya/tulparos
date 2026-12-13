@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/filemgr"
-	"github.com/ysfkarakaya/tulparos/internal/installer"
 	"github.com/ysfkarakaya/tulparos/internal/modules"
 	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
@@ -58,23 +56,33 @@ func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated
 	if d == nil {
 		return false, nil
 	}
-	rendered, err := s.webDriver.RenderConfig(ctx, s.buildSiteConfig(ctx, d))
+	siteCfg := s.buildSiteConfig(ctx, d)
+	caddyBin := s.resolveLiveCaddyBinary()
+
+	if !s.cfg.Sandbox && d.RuntimeType == "php" {
+		fcgiReady := false
+		if s.fcgiMgr != nil {
+			if _, pErr := s.fcgiMgr.EnsurePool(s.bgCtx, d.RuntimeVersion); pErr == nil {
+				fcgiReady = true
+			}
+		}
+		// On Linux hosts using FrankenPHP (no php-cgi), route Caddy PHP traffic cleanly through TulparOS SiteRouter!
+		if !fcgiReady && s.siteRouter != nil {
+			st := s.siteRouter.Status()
+			if !st.Running {
+				if sErr := s.siteRouter.Start("127.0.0.1", 8088); sErr == nil {
+					st = s.siteRouter.Status()
+				}
+			}
+			if st.Running && st.ListenAddr != "" {
+				siteCfg.PHPProxyFallback = st.ListenAddr
+			}
+		}
+	}
+
+	rendered, err := s.webDriver.RenderConfig(ctx, siteCfg)
 	if err != nil {
 		return false, err
-	}
-	caddyBin := ""
-	if !s.cfg.Sandbox {
-		rootDir := filepath.Dir(s.cfg.DataDir)
-		if b := installer.FindBinaryInTree(filepath.Join(rootDir, "services", "caddy"), "caddy"); b != "" {
-			caddyBin = b
-		} else if p, lErr := exec.LookPath("caddy"); lErr == nil {
-			caddyBin = p
-		}
-	}
-	if !s.cfg.Sandbox && os.PathSeparator == '\\' && d.RuntimeType == "php" && s.fcgiMgr != nil {
-		if _, err := s.fcgiMgr.EnsurePool(s.bgCtx, d.RuntimeVersion); err != nil {
-			return false, err
-		}
 	}
 	sitesDir := filepath.Join(s.cfg.DataDir, "caddy", "sites")
 	return webstack.WriteValidateAndReload(ctx, sitesDir, caddyBin, d.Name, rendered)
@@ -404,6 +412,8 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Remove(filepath.Join(s.cfg.DataDir, "caddy", "sites", d.Name+".caddy"))
+	_ = webstack.ReloadCaddyMain(r.Context(), s.cfg.DataDir, s.resolveLiveCaddyBinary())
+	s.hostingSvc.RemoveDomainZoneFile(s.cfg.DataDir, d.Name)
 	if d.Type == "subdomain" {
 		s.hostingSvc.RemoveHostnameFromCloudflare(r.Context(), d.Name)
 	}

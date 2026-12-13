@@ -113,6 +113,20 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 	if n == 0 {
 		return errors.New("database_owner_mismatch")
 	}
+	// Sync updated remote_access / password to live MariaDB / PostgreSQL engine
+	if remoteAccess != nil || newPassword != "" {
+		var engine, dbName, dbUser, passEnc string
+		var rem int
+		if qErr := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user, password_enc, remote_access FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser, &passEnc, &rem); qErr == nil {
+			passPlain := newPassword
+			if passPlain == "" && h.vault != nil && passEnc != "" {
+				if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
+					passPlain = dec
+				}
+			}
+			_ = h.syncDatabaseAccessEngine(ctx, engine, dbName, dbUser, passPlain, rem == 1)
+		}
+	}
 	return nil
 }
 

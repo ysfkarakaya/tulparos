@@ -44,6 +44,7 @@ func (s *Server) handleAddDNS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	_ = s.hostingSvc.SyncDomainZoneFile(r.Context(), s.cfg.DataDir, d)
 	cfSynced := 0
 	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected && cfSt.AutoDNSSync {
 		if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), d.ID, nil); sErr == nil {
@@ -59,9 +60,15 @@ func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwnedRow(w, r, "dns_records", id) {
 		return
 	}
+	domID := s.hostingSvc.DomainIDForDNSRecord(r.Context(), id)
 	if err := s.hostingSvc.DeleteDNSRecord(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if domID != "" {
+		if d, err := s.coreSvc.GetDomain(r.Context(), domID); err == nil && d != nil {
+			_ = s.hostingSvc.SyncDomainZoneFile(r.Context(), s.cfg.DataDir, d)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
@@ -106,6 +113,7 @@ func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	_ = s.hostingSvc.SyncDomainZoneFile(r.Context(), s.cfg.DataDir, d)
 	cfSynced := 0
 	if cfSt, _ := s.hostingSvc.GetCloudflareStatus(r.Context()); cfSt != nil && cfSt.Connected && cfSt.AutoDNSSync {
 		if n, _, sErr := s.hostingSvc.PushDNSToCloudflare(r.Context(), d.ID, nil); sErr == nil {
@@ -222,9 +230,10 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	var configured string
-	_ = s.store.Reader.QueryRowContext(r.Context(), "SELECT value FROM settings WHERE key='database.phpmyadmin'").Scan(&configured)
-	pma, _ := normalizePMA(configured)
+	pma := s.currentPMAURL(r.Context())
+	if pma != "" && !strings.HasPrefix(pma, "/") {
+		pma, _ = normalizePMA(pma)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"databases": list, "phpmyadmin_url": pma})
 }
 

@@ -53,6 +53,7 @@ type SiteConfig struct {
 	DirectoryListing bool
 	NoIndex          bool
 	IPAddress        string
+	PHPProxyFallback string // optional localhost HTTP upstream (e.g. SiteRouter with FrankenPHP on Linux)
 	Redirects        []SiteRedirect
 }
 
@@ -149,15 +150,15 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 			if !phpChannel.MatchString(rtVer) {
 				return "", fmt.Errorf("invalid runtime_version for Caddyfile: %q", s.RuntimeVersion)
 			}
-			fmt.Fprintf(&b, "\troot * %q\n", docRoot)
-			if runtime.GOOS == "windows" {
-				// Windows uses TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (plan.md §11.5 #1)
-				basePort := FastCGIPortForChannel(rtVer)
-				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s Windows FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
+			if fallback, fErr := validateCaddyToken("php_proxy_fallback", s.PHPProxyFallback); fErr == nil && fallback != "" {
+				fmt.Fprintf(&b, "\treverse_proxy %s {\n\t\theader_up Host {host}\n\t\theader_up X-Real-IP {remote_host}\n\t\theader_up X-Forwarded-Proto {scheme}\n\t}\n", fallback)
 			} else {
-				fmt.Fprintf(&b, "\tphp_fastcgi unix//run/tulpar-php%s-%s.sock\n", rtVer, domain)
+				// Cross-platform TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (Windows & Linux)
+				basePort := FastCGIPortForChannel(rtVer)
+				fmt.Fprintf(&b, "\troot * %q\n", docRoot)
+				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
+				b.WriteString("\tfile_server\n")
 			}
-			b.WriteString("\tfile_server\n")
 		case "node", "python", "proxy":
 			target, err := validateCaddyToken("proxy_target", s.ProxyTarget)
 			if err != nil {

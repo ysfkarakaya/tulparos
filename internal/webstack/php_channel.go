@@ -78,10 +78,16 @@ func resolvePHP(ctx context.Context, root, channel string, cgiOnly bool) (string
 		}
 		var paths []string
 		if root != "" {
-			dir := filepath.Join(root, "php", channel)
-			for _, rel := range []string{"", "bin", "*", filepath.Join("*", "bin")} {
-				matches, _ := filepath.Glob(filepath.Join(dir, rel, name+suffix))
-				paths = append(paths, matches...)
+			searchDirs := []string{filepath.Join(root, "php", channel)}
+			// Also check legacy <rootDir>/runtimes/php/<channel> when root is <rootDir>/data/runtimes
+			if filepath.Base(root) == "runtimes" && filepath.Base(filepath.Dir(root)) == "data" {
+				searchDirs = append(searchDirs, filepath.Join(filepath.Dir(filepath.Dir(root)), "runtimes", "php", channel))
+			}
+			for _, dir := range searchDirs {
+				for _, rel := range []string{"", "bin", "*", filepath.Join("*", "bin")} {
+					matches, _ := filepath.Glob(filepath.Join(dir, rel, name+suffix))
+					paths = append(paths, matches...)
+				}
 			}
 		}
 		if !strings.HasPrefix(name, "frankenphp") {

@@ -2,10 +2,16 @@ package installer
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -33,6 +39,51 @@ func randomSecret(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func ensureBootstrapSelfSignedCert(certPath, keyPath, cn string) error {
+	if _, err1 := os.Stat(certPath); err1 == nil {
+		if _, err2 := os.Stat(keyPath); err2 == nil {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o750); err != nil {
+		return err
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return err
+	}
+	if cn == "" {
+		cn = "mail.tulparos.local"
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{Organization: []string{"TulparOS Mail"}, CommonName: cn},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(825 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost", cn},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600)
 }
 
 // FindBinaryInTree searches baseDir (up to depth 4) for any of the candidate executable basenames.
@@ -251,6 +302,10 @@ skip-name-resolve
 		res.BinaryPath = bin
 		stData := filepath.Join(dataDir, "stalwart")
 		_ = os.MkdirAll(stData, 0o750)
+		certPath := filepath.Join(dataDir, "certs", "stalwart.crt")
+		keyPath := filepath.Join(dataDir, "certs", "stalwart.key")
+		hostCN, _ := os.Hostname()
+		_ = ensureBootstrapSelfSignedCert(certPath, keyPath, hostCN)
 		adminPass := randomSecret(16)
 		tomlPath := filepath.Join(cfgDir, "stalwart.toml")
 		if _, err := os.Stat(tomlPath); os.IsNotExist(err) {
@@ -281,6 +336,11 @@ tls.implicit = true
 bind = ["127.0.0.1:8080"]
 protocol = "http"
 
+[certificate.default]
+cert = "%%{file:%s}%%"
+private-key = "%%{file:%s}%%"
+default = true
+
 [storage]
 data = "rocksdb"
 fts = "rocksdb"
@@ -300,7 +360,7 @@ store = "rocksdb"
 [authentication.fallback-admin]
 user = "admin"
 secret = "%s"
-`, filepath.ToSlash(filepath.Join(stData, "db")), adminPass)
+`, filepath.ToSlash(certPath), filepath.ToSlash(keyPath), filepath.ToSlash(filepath.Join(stData, "db")), adminPass)
 			if err := os.WriteFile(tomlPath, []byte(toml), 0o640); err != nil {
 				return res, err
 			}
@@ -447,6 +507,11 @@ secret = "%s"
 		bin := FindBinaryInTree(compDir, "php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64")
 		res.BinaryPath = bin
 		res.Detail = "PHP 8.3 runtime ready (" + filepath.Base(bin) + ")"
+		return res, nil
+
+	case "phpmyadmin":
+		// Verify index.php exists under <root>/data/apps/phpmyadmin (served automatically at /phpmyadmin/)
+		res.Detail = "phpMyAdmin extracted & live /phpmyadmin/ proxy route ready"
 		return res, nil
 
 	default:

@@ -30,7 +30,7 @@ func ProfileComponents(profile string) ([]string, error) {
 func ComponentTargetDir(rootDir, name string) string {
 	switch name {
 	case "php":
-		return filepath.Join(rootDir, "runtimes", "php", "8.3")
+		return filepath.Join(rootDir, "data", "runtimes", "php", "8.3")
 	case "phpmyadmin":
 		return filepath.Join(rootDir, "data", "apps", "phpmyadmin")
 	case "roundcube":

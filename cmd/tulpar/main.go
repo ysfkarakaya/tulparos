@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,7 @@ func main() {
 	rootCmd.AddCommand(newFirewallCmd())
 	rootCmd.AddCommand(newPluginCmd())
 	rootCmd.AddCommand(newAgentCmd())
+	rootCmd.AddCommand(newServiceProxyCmd())
 	rootCmd.AddCommand(newVersionCmd())
 
 	if err := rootCmd.Execute(); err != nil {
@@ -275,7 +277,7 @@ func newInstallCmd() *cobra.Command {
 						_ = phpmyadmin.Configure(dataDir, "127.0.0.1", "3306")
 					case "roundcube", "snappymail":
 						_ = webmail.ConfigureEngine(dataDir, name, webmail.EngineMailSettings{
-							IMAPHost: "127.0.0.1", IMAPPort: 993, IMAPTLS: true,
+							IMAPHost: "127.0.0.1", IMAPPort: 143, IMAPTLS: false,
 							SMTPHost: "127.0.0.1", SMTPPort: 587, SMTPTLS: false,
 						})
 					}
@@ -647,5 +649,86 @@ func newDoctorCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output report as JSON")
+	return cmd
+}
+
+func newServiceProxyCmd() *cobra.Command {
+	var (
+		svcName  string
+		specPath string
+	)
+	cmd := &cobra.Command{
+		Use:    "service-proxy",
+		Short:  "Internal Windows SCM wrapper for TulparOS managed stack services",
+		Hidden: true,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if specPath == "" {
+				return errors.New("--spec path is required")
+			}
+			spec, err := osadapter.LoadProxyServiceSpec(specPath)
+			if err != nil {
+				return fmt.Errorf("load service proxy spec: %w", err)
+			}
+			if svcName == "" {
+				svcName = spec.Name
+			}
+			runChild := func(ctx context.Context) error {
+				backoff := 500 * time.Millisecond
+				for {
+					select {
+					case <-ctx.Done():
+						return nil
+					default:
+					}
+					c := exec.CommandContext(ctx, spec.ExecPath, spec.Args...)
+					if spec.WorkDir != "" {
+						c.Dir = spec.WorkDir
+					}
+					env := os.Environ()
+					for k, v := range spec.Env {
+						env = append(env, k+"="+v)
+					}
+					c.Env = env
+					var logFile *os.File
+					if spec.LogPath != "" {
+						_ = os.MkdirAll(filepath.Dir(spec.LogPath), 0o750)
+						if f, fErr := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640); fErr == nil {
+							logFile = f
+							c.Stdout = f
+							c.Stderr = f
+						}
+					}
+					started := time.Now()
+					_ = c.Run()
+					if logFile != nil {
+						_ = logFile.Close()
+					}
+					if ctx.Err() != nil {
+						return nil
+					}
+					if time.Since(started) > 30*time.Second {
+						backoff = 500 * time.Millisecond
+					}
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-time.After(backoff):
+						if backoff < 5*time.Second {
+							backoff *= 2
+						}
+					}
+				}
+			}
+			handled, err := runMaybeAsService(svcName, runChild)
+			if handled {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runChild(ctx)
+		},
+	}
+	cmd.Flags().StringVar(&svcName, "name", "", "Windows service name")
+	cmd.Flags().StringVar(&specPath, "spec", "", "Path to JSON service proxy spec file")
 	return cmd
 }

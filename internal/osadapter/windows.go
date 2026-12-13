@@ -5,7 +5,9 @@ package osadapter
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,15 +77,53 @@ func (w *NativeAdapter) InstallService(_ context.Context, spec ServiceSpec) erro
 		desc = "Managed by TulparOS"
 	}
 
+	execPath := spec.ExecPath
+	execArgs := spec.Args
+
+	// Wrap 3rd-party console binaries (Caddy, MariaDB, Stalwart, SFTPGo, CoreDNS) in TulparOS's built-in
+	// Windows SCM proxy so they never fail with Error 1053 and always receive WorkDir + Env cleanly!
+	if !strings.EqualFold(spec.Name, "TulparOS-Core") {
+		rootDir := spec.WorkDir
+		if rootDir == "" {
+			rootDir = w.DefaultRootDir()
+		}
+		// Normalize rootDir when WorkDir points inside <root>/data/... or <root>/services/...
+		if _, err := os.Stat(filepath.Join(rootDir, "bin", "tulpar.exe")); err != nil {
+			if _, err2 := os.Stat(filepath.Join(w.DefaultRootDir(), "bin", "tulpar.exe")); err2 == nil {
+				rootDir = w.DefaultRootDir()
+			}
+		}
+		proxyBin := filepath.Join(rootDir, "bin", "tulpar.exe")
+		if _, err := os.Stat(proxyBin); err != nil {
+			if selfExe, sErr := os.Executable(); sErr == nil {
+				proxyBin = selfExe
+			}
+		}
+		specFile := filepath.Join(rootDir, "config", "services", spec.Name+".json")
+		logFile := filepath.Join(rootDir, "logs", spec.Name+".log")
+		if err := SaveProxyServiceSpec(specFile, ProxyServiceSpec{
+			Name:     spec.Name,
+			ExecPath: spec.ExecPath,
+			Args:     spec.Args,
+			WorkDir:  spec.WorkDir,
+			Env:      spec.Env,
+			LogPath:  logFile,
+		}); err != nil {
+			return fmt.Errorf("write proxy spec for %s: %w", spec.Name, err)
+		}
+		execPath = proxyBin
+		execArgs = []string{"service-proxy", "--name", spec.Name, "--spec", specFile}
+	}
+
 	s, err := m.CreateService(
 		spec.Name,
-		spec.ExecPath,
+		execPath,
 		mgr.Config{
 			DisplayName: disp,
 			Description: desc,
 			StartType:   mgr.StartAutomatic,
 		},
-		spec.Args...,
+		execArgs...,
 	)
 	if err != nil {
 		return fmt.Errorf("create windows service %s: %w", spec.Name, err)
