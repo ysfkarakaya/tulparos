@@ -74,6 +74,8 @@ type HostedDatabase struct {
 	Engine       string  `json:"engine"` // mariadb | postgresql | valkey
 	DBName       string  `json:"db_name"`
 	DBUser       string  `json:"db_user"`
+	Host         string  `json:"host"`
+	Port         string  `json:"port"`
 	RemoteAccess bool    `json:"remote_access"`
 	SizeMB       float64 `json:"size_mb"`
 	CreatedAt    string  `json:"created_at"`
@@ -407,6 +409,17 @@ func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig)
 
 // --- 3. Database Module (MariaDB / PostgreSQL / Valkey) ---
 
+func databaseAddress(engine string) (string, string) {
+	switch engine {
+	case "mariadb":
+		return dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1"), dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306")
+	case "postgresql":
+		return dumpSetting("PGHOST", "127.0.0.1"), dumpSetting("PGPORT", "5432")
+	default:
+		return "127.0.0.1", "6379"
+	}
+}
+
 func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([]HostedDatabase, error) {
 	var rows *sql.Rows
 	var err error
@@ -425,6 +438,7 @@ func (h *HostingService) ListDatabases(ctx context.Context, actor *core.User) ([
 		var d HostedDatabase
 		var rem int
 		if err := rows.Scan(&d.ID, &d.UserID, &d.DomainID, &d.Engine, &d.DBName, &d.DBUser, &rem, &d.SizeMB, &d.CreatedAt); err == nil {
+			d.Host, d.Port = databaseAddress(d.Engine)
 			d.RemoteAccess = rem == 1
 			out = append(out, d)
 		}
@@ -464,7 +478,9 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 	if err != nil {
 		return nil, err
 	}
+	host, port := databaseAddress(engine)
 	return &HostedDatabase{
+		Host: host, Port: port,
 		ID: id, UserID: ownerID, DomainID: domainID, Engine: engine, DBName: dbName, DBUser: dbUser,
 		RemoteAccess: remoteAccess, SizeMB: 0.2, CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil

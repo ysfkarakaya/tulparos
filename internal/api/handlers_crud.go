@@ -145,14 +145,20 @@ func (s *Server) handleUpdateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		RemoteAccess bool   `json:"remote_access"`
-		Password     string `json:"password"`
+		DomainID     *string `json:"domain_id"`
+		RemoteAccess *bool   `json:"remote_access"`
+		Password     string  `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	if err := s.hostingSvc.UpdateDatabase(r.Context(), id, req.RemoteAccess, req.Password); err != nil {
+	if req.DomainID != nil {
+		if _, ok := s.requireAuthorizedDomainID(w, r, *req.DomainID); !ok {
+			return
+		}
+	}
+	if err := s.hostingSvc.UpdateDatabaseRecord(r.Context(), id, req.DomainID, req.RemoteAccess, req.Password); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}

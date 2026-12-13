@@ -53,6 +53,7 @@ type Server struct {
 	siteRouter *webstack.SiteRouter
 	fcgiMgr    *webstack.FastCGIPoolManager
 	watchdog   *supervisor.Watchdog
+	bgCtx      context.Context
 	bgCancel   context.CancelFunc
 	bfGuard    *auth.BruteForceGuard
 	uiFS       fs.FS
@@ -93,6 +94,7 @@ func NewServer(
 		startedAt:  time.Now(),
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	s.bgCtx = bgCtx
 	s.bgCancel = bgCancel
 	s.drive = gdrive.New(store, vault, filepath.Join(cfg.DataDir, "backups"))
 	go s.drive.Run(bgCtx)
@@ -306,6 +308,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Put("/mail/relay", s.handleSaveSMTPRelay)
 
 			r.Get("/databases", s.handleListDatabases)
+			r.Put("/databases/phpmyadmin", s.handleSavePMA)
 			r.Post("/databases", s.handleCreateDatabase)
 			r.Patch("/databases/{id}", s.handleUpdateDatabase)
 			r.Delete("/databases/{id}", s.handleDeleteDatabase)

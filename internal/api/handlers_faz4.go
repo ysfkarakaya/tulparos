@@ -222,7 +222,10 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"databases": list})
+	var configured string
+	_ = s.store.Reader.QueryRowContext(r.Context(), "SELECT value FROM settings WHERE key='database.phpmyadmin'").Scan(&configured)
+	pma, _ := normalizePMA(configured)
+	writeJSON(w, http.StatusOK, map[string]any{"databases": list, "phpmyadmin_url": pma})
 }
 
 func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {

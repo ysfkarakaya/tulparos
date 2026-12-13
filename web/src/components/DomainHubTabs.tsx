@@ -40,9 +40,10 @@ import {
 import { api } from '../api';
 import type { DomainItem, DomainPHPSettings, DomainRedirectItem } from '../types';
 import { DomainSecurityAndLogs } from './DomainSecurityAndLogs';
-import { BackupPoliciesCard, DomainAppsAndProcesses, SQLExplorerModal } from './EnterpriseModalsAndCards';
+import { BackupPoliciesCard, DomainAppsAndProcesses } from './EnterpriseModalsAndCards';
 import { ConfirmModal, FieldLabel, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
+import { DatabaseWorkspace, type DatabaseRow } from './DatabaseWorkspace';
 import type { DomainHubTabId, HubRoute } from './HubHeader';
 
 // Only suggest a previously configured apex IPv4, never a local adapter address.
@@ -84,18 +85,6 @@ interface MailboxItem {
   forward_to: string;
   hourly_limit: number;
   status: string;
-}
-
-interface DBItem {
-  domain_id?: string;
-  id: string;
-  engine: 'mariadb' | 'postgresql' | 'valkey';
-  db_name: string;
-  db_user: string;
-  host: string;
-  port: number;
-  remote_access: boolean;
-  size_mb: number;
 }
 
 interface BackupItem {
@@ -177,6 +166,8 @@ interface CFStatus {
 }
 
 interface Props {
+  admin: boolean;
+  phpOptions: import('./UI').SelectOption[];
   domain: DomainItem;
   tab: DomainHubTabId;
   route?: string;
@@ -194,6 +185,7 @@ interface Props {
 }
 
 export function DomainHubTabs({
+  admin, phpOptions,
   domain,
   tab,
   route,
@@ -238,7 +230,7 @@ export function DomainHubTabs({
   const [dnsQuery, setDnsQuery] = useState('');
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
   const [mailboxes, setMailboxes] = useState<MailboxItem[]>([]);
-  const [databases, setDatabases] = useState<DBItem[]>([]);
+  const [databases, setDatabases] = useState<DatabaseRow[]>([]);
   const [backups, setBackups] = useState<BackupItem[]>([]);
   const [sftpUsers, setSftpUsers] = useState<SFTPItem[]>([]);
   const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
@@ -276,6 +268,7 @@ export function DomainHubTabs({
   const [subModal, setSubModal] = useState(false);
   const [subPrefix, setSubPrefix] = useState('');
   const [subType, setSubType] = useState<'subdomain' | 'alias'>('subdomain');
+  const [subVersion, setSubVersion] = useState('');
   const [subRuntime, setSubRuntime] = useState<'php' | 'static' | 'node' | 'python' | 'proxy'>('php');
   const [subProxy, setSubProxy] = useState('http://127.0.0.1:3000');
   const [subAutoDns, setSubAutoDns] = useState(true);
@@ -307,13 +300,6 @@ export function DomainHubTabs({
   const [mbQuota, setMbQuota] = useState(1024);
   const [mbForward, setMbForward] = useState('');
 
-  const [dbModal, setDbModal] = useState(false);
-  const [dbEngine, setDbEngine] = useState<'mariadb' | 'postgresql' | 'valkey'>('mariadb');
-  const [dbName, setDbName] = useState('');
-  const [dbUser, setDbUser] = useState('');
-  const [dbPass, setDbPass] = useState('');
-  const [dbRemote, setDbRemote] = useState(false);
-  const [sqlDb, setSqlDb] = useState<DBItem | null>(null);
   const [webmailURL, setWebmailURL] = useState('');
   const [testMailOpen, setTestMailOpen] = useState(false);
   const [testMailTo, setTestMailTo] = useState('');
@@ -412,7 +398,7 @@ export function DomainHubTabs({
       const domCrons = allCrons.filter((c) => c.domain_id === domain.id);
       const dRecs = ((dnsRes as { records?: DNSRecord[] } | null)?.records) || [];
       const mbs = ((mbRes as { mailboxes?: MailboxItem[] } | null)?.mailboxes) || [];
-      const dbs = ((dbRes as { databases?: DBItem[] } | null)?.databases) || [];
+      const dbs = ((dbRes as { databases?: DatabaseRow[] } | null)?.databases) || [];
       const allBks = ((bkRes as { backups?: BackupItem[] } | null)?.backups) || [];
       const domBks = allBks.filter((b) => b.domain_id === domain.id);
       const allSftp = ((sftpRes as { accounts?: SFTPItem[] } | null)?.accounts) || [];
@@ -1328,6 +1314,7 @@ export function DomainHubTabs({
                 setSubPrefix('');
                 setSubType('subdomain');
                 setSubRuntime('php');
+                setSubVersion(domain.runtime_type === 'php' && phpOptions.some(o => o.value === domain.runtime_version) ? domain.runtime_version : phpOptions[0]?.value || '');
                 setSubProxy('http://127.0.0.1:3000');
                 setSubAutoDns(true);
                 setSubAutoTunnel(Boolean(cfStatus?.connected));
@@ -1814,94 +1801,9 @@ export function DomainHubTabs({
       {/* 6. DEDICATED DATABASES TAB                                        */}
       {/* ================================================================= */}
       {tab === 'databases' && (
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <h3 className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-              <Database size={15} color="var(--accent-primary)" />
-              <span>{t('hub.tabDb')} ({databases.length})</span>
-            </h3>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setDbEngine('mariadb');
-                setDbName(`${safeSlug}_db`);
-                setDbUser(`${safeSlug}_usr`);
-                setDbPass('');
-                setDbRemote(false);
-                setDbModal(true);
-              }}
-            >
-              <Plus size={12} /> {t('modules.addDb')}
-            </button>
-          </div>
-
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Engine</th>
-                  <th>Database</th>
-                  <th>User</th>
-                  <th>Host : Port</th>
-                  <th>Uzak Erişim</th>
-                  <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {databases.map((d) => (
-                  <tr key={d.id}>
-                    <td><span className="badge badge-accent mono">{d.engine}</span></td>
-                    <td className="mono"><strong>{d.db_name}</strong></td>
-                    <td className="mono">{d.db_user}</td>
-                    <td className="mono">
-                      <button type="button" className="copy-chip mono" onClick={() => copy(`db-${d.id}`, `${d.host}:${d.port}/${d.db_name}`)}>
-                        <span>{d.host}:{d.port}</span>
-                        <Copy size={10} />
-                      </button>
-                    </td>
-                    <td><span className={`badge ${d.remote_access ? 'badge-ok' : ''}`}>{d.remote_access ? 'Açık' : 'Lokal'}</span></td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 5 }}>
-                        <button type="button" className="btn" onClick={() => setSqlDb(d)} title="Dahili SQL Gezgini">
-                          <Terminal size={11} /> SQL Gezgini
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-icon btn-danger-ghost"
-                          onClick={() =>
-                            setConfirmDel({
-                              label: d.db_name,
-                              run: async () => {
-                                await api(`/api/v1/databases/${d.id}`, { method: 'DELETE' });
-                                onToast(t('common.deletedOk'));
-                                await loadAll();
-                              },
-                            })
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {databases.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
-                      Henüz veritabanı oluşturulmamış.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <DatabaseWorkspace domains={[domain]} domain={domain} admin={admin} onToast={onToast} onChanged={loadAll} />
       )}
 
-      {/* ================================================================= */}
-      {/* 9. BACKUPS, CRON & PLUGINS TAB                                    */}
-      {/* ================================================================= */}
       {tab === 'backups' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -2083,7 +1985,6 @@ export function DomainHubTabs({
       )}
 
       {/* Built-in SQL Explorer Modal */}
-      <SQLExplorerModal db={sqlDb} onClose={() => setSqlDb(null)} onToast={onToast} />
 
       {/* Test Email Sender Modal */}
       <Modal
@@ -2345,68 +2246,6 @@ export function DomainHubTabs({
         </form>
       </Modal>
 
-      {/* Add Database */}
-      <Modal
-        open={dbModal}
-        onClose={() => setDbModal(false)}
-        title={t('modules.addDb')}
-        icon={<Database size={16} />}
-        footer={
-          <>
-            <button type="button" className="btn" onClick={() => setDbModal(false)}>{t('common.cancel')}</button>
-            <button type="submit" form="hub-db-form" className="btn btn-primary">{t('modules.addDb')}</button>
-          </>
-        }
-      >
-        <form
-          id="hub-db-form"
-          className="form-stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void runAction('add-db', async () => {
-              await api('/api/v1/databases', {
-                method: 'POST',
-                body: JSON.stringify({ domain_id: domain.id, engine: dbEngine, db_name: dbName, db_user: dbUser, password: dbPass, remote_access: dbRemote }),
-              });
-              setDbModal(false);
-              onToast(t('modules.dbCreated'));
-              await loadAll();
-            });
-          }}
-        >
-          <div className="field">
-            <FieldLabel label="Motor" />
-            <Select
-              value={dbEngine}
-              onChange={(v) => setDbEngine(v as 'mariadb' | 'postgresql' | 'valkey')}
-              options={[
-                { value: 'mariadb', label: 'MariaDB / MySQL', description: 'WordPress, Laravel, PHP' },
-                { value: 'postgresql', label: 'PostgreSQL', description: 'Modern SQL / JSONB' },
-                { value: 'valkey', label: 'Valkey (Redis)', description: 'Cache / Queue' },
-              ]}
-            />
-          </div>
-          <div className="form-grid-2">
-            <label className="field">
-              <FieldLabel label="Veritabanı Adı" />
-              <input className="input mono" value={dbName} onChange={(e) => setDbName(e.target.value)} required />
-            </label>
-            <label className="field">
-              <FieldLabel label="Kullanıcı" />
-              <input className="input mono" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required />
-            </label>
-          </div>
-          <label className="field">
-            <FieldLabel label="Şifre" />
-            <PasswordInput value={dbPass} onChange={(e) => setDbPass(e.target.value)} required />
-          </label>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <FieldLabel label="Harici Uzak Erişim" tip={t('tips.remoteDb')} />
-            <ToggleSwitch checked={dbRemote} onChange={setDbRemote} />
-          </div>
-        </form>
-      </Modal>
-
       {/* 1-Click Tunnel */}
       <Modal
         open={tunModal}
@@ -2607,7 +2446,7 @@ export function DomainHubTabs({
         footer={
           <>
             <button type="button" className="btn" onClick={() => setSubModal(false)}>{t('common.cancel')}</button>
-            <button type="submit" form="hub-sub-form" className="btn btn-primary">{t('hub.addSubdomain')}</button>
+            <button type="submit" form="hub-sub-form" className="btn btn-primary" disabled={subRuntime === 'php' && !subVersion}>{t('hub.addSubdomain')}</button>
           </>
         }
       >
@@ -2627,6 +2466,7 @@ export function DomainHubTabs({
                   prefix: subPrefix,
                   type: subType,
                   runtime_type: subRuntime,
+                  runtime_version: subRuntime === 'php' ? subVersion : undefined,
                   proxy_target: subProxy,
                   auto_dns: subAutoDns,
                   auto_cloudflare_tunnel: subAutoTunnel,
@@ -2681,6 +2521,11 @@ export function DomainHubTabs({
                 ]}
               />
             </div>
+            {subRuntime === 'php' && <div className="field">
+              <FieldLabel label={t('dbPanel.php')} />
+              <Select value={subVersion} onChange={setSubVersion} options={phpOptions} placeholder={t('domains.noInstalledVersions')}/>
+              <small>{t('dbPanel.phpHint')}</small>
+            </div>}
             {(subRuntime === 'proxy' || subRuntime === 'node' || subRuntime === 'python') && (
               <label className="field">
                 <FieldLabel label="Proxy Hedefi" />

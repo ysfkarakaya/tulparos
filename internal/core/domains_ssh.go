@@ -439,7 +439,7 @@ func (s *Service) CreateSubdomain(ctx context.Context, owner *User, parent *Doma
 	if runtimeType == "" {
 		runtimeType = parent.RuntimeType
 	}
-	if runtimeVersion == "" {
+	if runtimeVersion == "" && runtimeType == parent.RuntimeType {
 		runtimeVersion = parent.RuntimeVersion
 	}
 	return s.CreateDomain(ctx, owner, sitesBaseDir, Domain{

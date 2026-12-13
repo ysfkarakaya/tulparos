@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -408,7 +407,10 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var matched *core.Domain
 	for i := range domains {
 		dn := strings.ToLower(strings.TrimSpace(domains[i].Name))
-		if dn == host || dn == hostNoWWW {
+		if dn == hostNoWWW {
+			matched = &domains[i]
+		}
+		if dn == host {
 			matched = &domains[i]
 			break
 		}
@@ -612,51 +614,15 @@ func (r *SiteRouter) serveDocumentRoot(w http.ResponseWriter, req *http.Request,
 			http.Error(w, "403 Forbidden — PHP execution via built-in SiteRouter is restricted to admin-owned domains until per-tenant OS user / PHP-FPM isolation is enabled", http.StatusForbidden)
 			return
 		}
-		if phpBin, isCGI, ok := r.findPHPBinary(); ok {
+		if phpBin, isCGI, ok := resolvePHP(req.Context(), r.runtimesDir, dom.RuntimeVersion, false); ok {
 			r.execPHPFile(w, req, phpBin, isCGI, rootAbs, target, dom.PHPSettings)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:system-ui;background:#0b0d11;color:#e2e8f0;padding:32px"><h2>PHP Binary Bulunamadı</h2><p><strong>%s</strong> çalıştırmak için PHP &amp; Runtimes bölümünden PHP kurun veya sistem PATH'ine ekleyin.</p></body></html>`,
-			html.EscapeString(filepath.Base(target)))
+		http.Error(w, "Selected PHP runtime is not available", http.StatusServiceUnavailable)
 		return
 	}
 
 	http.ServeFile(w, req, target)
-}
-
-func (r *SiteRouter) findPHPBinary() (binPath string, isCGI bool, ok bool) {
-	cgiName, cliName := "php-cgi", "php"
-	if runtime.GOOS == "windows" {
-		cgiName, cliName = "php-cgi.exe", "php.exe"
-	}
-	// Prefer php-cgi for proper HTTP headers, cookies, and POST body support
-	if p, err := exec.LookPath(cgiName); err == nil {
-		return p, true, true
-	}
-	if r.runtimesDir != "" {
-		if matches, _ := filepath.Glob(filepath.Join(r.runtimesDir, "php*", "*", cgiName)); len(matches) > 0 {
-			return matches[0], true, true
-		}
-	}
-	if p, err := exec.LookPath(cliName); err == nil {
-		return p, false, true
-	}
-	// Check TulparOS runtimes directory & Laragon PHP installations on Windows
-	if r.runtimesDir != "" {
-		if matches, _ := filepath.Glob(filepath.Join(r.runtimesDir, "php*", "*", cliName)); len(matches) > 0 {
-			return matches[0], false, true
-		}
-	}
-	if runtime.GOOS == "windows" {
-		if matches, _ := filepath.Glob(`C:\laragon\bin\php\php*\php-cgi.exe`); len(matches) > 0 {
-			return matches[len(matches)-1], true, true
-		}
-		if matches, _ := filepath.Glob(`C:\laragon\bin\php\php*\php.exe`); len(matches) > 0 {
-			return matches[len(matches)-1], false, true
-		}
-	}
-	return "", false, false
 }
 
 var (

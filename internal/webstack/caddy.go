@@ -14,8 +14,7 @@ import (
 )
 
 var (
-	validCaddyDomainRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,253}$`)
-	validCaddyVersionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,24}$`)
+	validCaddyDomainRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,253}$`)
 )
 
 func hasUnsafeCaddyChars(v string) bool {
@@ -147,7 +146,7 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 			if rtVer == "" {
 				rtVer = "8.3"
 			}
-			if !validCaddyVersionRe.MatchString(rtVer) {
+			if !phpChannel.MatchString(rtVer) {
 				return "", fmt.Errorf("invalid runtime_version for Caddyfile: %q", s.RuntimeVersion)
 			}
 			fmt.Fprintf(&b, "\troot * %q\n", docRoot)

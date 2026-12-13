@@ -81,7 +81,7 @@ export function DomainsView({
   const [newName, setNewName] = useState('');
   const [newBlueprint, setNewBlueprint] = useState<'blank' | 'laravel' | 'coming_soon' | 'static_spa'>('blank');
   const [newRuntime, setNewRuntime] = useState<'static' | 'php' | 'node' | 'python' | 'proxy'>('php');
-  const [newVersion, setNewVersion] = useState('8.3');
+  const [newVersion, setNewVersion] = useState('');
   const [newProxy, setNewProxy] = useState('http://127.0.0.1:3000');
   const [newAutoSSL, setNewAutoSSL] = useState(true);
   const [newForceHTTPS, setNewForceHTTPS] = useState(true);
@@ -109,8 +109,8 @@ export function DomainsView({
     if (res.ok) {
       const list = ((await res.json()) as { runtimes: RuntimeVersion[] }).runtimes || [];
       setRuntimes(list);
-      const defPhp = list.find((r) => r.engine === 'php' && r.status !== 'available' && r.is_default)
-        || list.find((r) => r.engine === 'php' && r.status !== 'available');
+      const defPhp = list.find((r) => r.engine === 'php' && (r.status === 'installed' || r.status === 'update_available') && r.is_default)
+        || list.find((r) => r.engine === 'php' && (r.status === 'installed' || r.status === 'update_available'));
       if (defPhp) {
         setNewVersion((prev) => prev || defPhp.channel);
       }
@@ -118,7 +118,7 @@ export function DomainsView({
   }, []);
 
   const installedForEngine = (engine: string) =>
-    runtimes.filter((r) => r.engine === engine && r.status !== 'available');
+    runtimes.filter((r) => r.engine === engine && (r.status === 'installed' || r.status === 'update_available'));
 
   const runtimeEngineOptions: SelectOption[] = [
     { value: 'php', label: 'PHP', description: 'WordPress, Laravel, Symfony' },
@@ -422,7 +422,7 @@ export function DomainsView({
                   const def = inst.find((r) => r.is_default) || inst[0];
                   void patchDomain({
                     runtime_type: nextEng,
-                    runtime_version: def ? def.channel : selected.runtime_version,
+                    runtime_version: def ? def.channel : nextEng === 'php' ? '8.3' : selected.runtime_version,
                   });
                 }}
               />
@@ -646,6 +646,8 @@ export function DomainsView({
         />
 
         <DomainHubTabs
+          admin={isAdmin}
+          phpOptions={versionOptionsFor('php')}
           domain={selected}
           tab={hubTab}
           route={routeTab}

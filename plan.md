@@ -607,6 +607,8 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Sürüm denetimli kayıt, yeni dosya çakışması ve kaydedilmemiş sekme uyarıları
 
 ## Panel tasarımı
+- [x] Veritabanları ve Domain Hub için ortak arama, filtre, domain eşleştirme, SQL Gezgini ve harici phpMyAdmin bağlantısı
+- [x] Alt domain için bağımsız PHP seçimi, sürüm doğrulaması ve ayrı Windows FastCGI portları
 - [x] Domain Hub genel bakışı, 10 bölüm, adreslenebilir alt sekmeler ve dar ekranlarda bölüm seçimi
 - [x] DNS arama, değer kopyalama, IPv4 doğrulamalı şablon ve mobil DNS ile yedek listeleri
 - [x] Güvenlik Merkezi ve TulparOS güncellemelerinde ortak açık ve koyu tema sekmeleri

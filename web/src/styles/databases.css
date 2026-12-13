@@ -1,0 +1,241 @@
+.db-workspace {
+  container: db / inline-size;
+}
+.db-workspace .db-catalog.card {
+  padding: 0;
+  overflow: hidden;
+}
+.db-head,
+.db-tools,
+.db-filters,
+.db-actions,
+.db-ident,
+.db-login,
+.db-details button,
+.db-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.db-catalog .db-head,
+.db-tools {
+  padding: 20px;
+}
+.db-head,
+.db-tools {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.db-catalog .section-title {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.db-catalog p,
+.db-details p,
+#db-form :is(p, small) {
+  font-size: 12px;
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.db-tools {
+  padding-top: 0;
+}
+.db-filters {
+  flex: 1 1 325px;
+  max-width: 510px;
+}
+.db-filters > div {
+  min-width: 0;
+  flex: 1;
+}
+.db-filters .t-input-wrap {
+  flex: 1.35;
+}
+.db-actions {
+  flex-wrap: wrap;
+}
+.db-actions a {
+  text-decoration: none;
+}
+.db-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.85fr) minmax(108px, 0.6fr) minmax(310px, 1fr);
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border-subtle);
+  padding: 17px 20px;
+}
+.db-grid > :last-child {
+  justify-self: end;
+}
+.db-caption {
+  background: var(--wash);
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--text-muted);
+  padding-block: 11px;
+}
+.db-row:hover {
+  background: var(--wash);
+}
+.db-row > .badge {
+  justify-self: start;
+}
+.db-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--ink-accent);
+  flex: none;
+}
+.db-valkey {
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+.db-postgresql {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.db-ident {
+  gap: 12px;
+}
+.db-ident > div {
+  min-width: 0;
+}
+.db-ident button,
+.db-login,
+.db-details button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.db-ident .db-name {
+  font-weight: 650;
+  font-size: 14px;
+  display: block;
+}
+.db-ident small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.db-ident small button {
+  font-size: inherit;
+}
+.db-row :is(.db-login, .db-ident button):hover,
+.db-details button:hover {
+  color: var(--ink-accent);
+}
+.db-login {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.db-login svg {
+  flex: none;
+}
+.db-empty {
+  padding: 52px 16px;
+  flex-direction: column;
+  color: var(--text-muted);
+  font-size: 13px;
+  gap: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.db-details button {
+  width: 100%;
+  gap: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 14px 0;
+}
+.db-details code {
+  margin-left: auto;
+}
+#db-form [role='alert'] {
+  color: var(--status-danger);
+}
+@container db (max-width:920px) {
+  .db-tools .tabs {
+    flex-wrap: wrap;
+  }
+  .db-caption {
+    display: none;
+  }
+  .db-grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 14px;
+  }
+  .db-grid > .badge {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+  }
+  .db-filters {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+@container db (max-width:565px) {
+  .db-catalog :is(.db-head, .db-tools, .db-row) {
+    padding: 14px;
+  }
+  .db-catalog .db-tools {
+    padding-top: 0;
+  }
+  .db-actions,
+  .db-tools .tabs {
+    width: 100%;
+  }
+  .db-actions .btn:not(.btn-icon),
+  .db-tools .tab-btn {
+    flex: auto;
+    white-space: normal;
+    padding-inline: 7px;
+  }
+  .db-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .db-grid > .db-actions,
+  .db-login {
+    grid-column: 1/-1;
+  }
+  .db-grid .db-actions {
+    justify-content: flex-end;
+  }
+  .db-icon {
+    width: 30px;
+    height: 32px;
+  }
+  .db-ident {
+    gap: 7px;
+  }
+  .db-row {
+    gap: 12px 5px;
+  }
+}
+@container db (max-width:440px) {
+  .db-tools .tabs.filter-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .db-tools .tabs.filter-tabs .tab-btn {
+    justify-content: center;
+    padding-inline: 3px;
+  }
+}

@@ -342,6 +342,40 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 		}
 	}
 
+	t.Run("Database links and domain ownership", func(t *testing.T) {
+		const target = "/api/v1/databases/phpmyadmin"
+		cfg := map[string]any{"url": "https://db.example.test/pma/"}
+		for _, tok := range []string{custATok, resellerTok} {
+			if r := doReq(srv, "PUT", target, tok, cfg, nil); r.Code != http.StatusForbidden {
+				t.Fatalf("non-admin PMA setup: %d", r.Code)
+			}
+		}
+		if r := doReq(srv, "PUT", target, adminTok, cfg, nil); r.Code != http.StatusOK {
+			t.Fatalf("admin PMA setup: %d %s", r.Code, r.Body)
+		}
+		if r := doReq(srv, "GET", "/api/v1/databases", custATok, nil, nil); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "https://db.example.test/pma/index.php") {
+			t.Fatalf("missing PMA link: %d", r.Code)
+		}
+		const dbPath = "/api/v1/databases/"
+		for _, tc := range []struct {
+			token, db, domain string
+			code              int
+		}{
+			{custBTok, custBDB, admDom, http.StatusForbidden},
+			{adminTok, admDB, custBDom, http.StatusBadRequest},
+			{adminTok, admDB, admDom, http.StatusOK},
+		} {
+			r := doReq(srv, "PATCH", dbPath+tc.db, tc.token, map[string]any{"domain_id": tc.domain}, nil)
+			if r.Code != tc.code {
+				t.Fatalf("database binding: got %d, want %d (%s)", r.Code, tc.code, r.Body)
+			}
+		}
+		var bound string
+		if err := srv.store.Reader.QueryRow("SELECT domain_id FROM hosted_databases WHERE id=?", admDB).Scan(&bound); err != nil || bound != admDom {
+			t.Fatalf("saved domain: %q, %v", bound, err)
+		}
+	})
+
 	// Reseller CAN inspect/manage their own customerA's domain, but CANNOT touch customerB's domain!
 	if r := doReq(srv, "GET", "/api/v1/domains/"+custADom+"/dns", resellerTok, nil, nil); r.Code != http.StatusOK {
 		t.Fatalf("expected reseller to access own customerA domain, got %d", r.Code)

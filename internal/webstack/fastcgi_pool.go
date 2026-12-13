@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,26 +32,15 @@ type FastCGIPool struct {
 }
 
 // FastCGIPortForChannel returns a deterministic non-overlapping base port per PHP version channel.
-// e.g. "7.4" -> 9174, "8.1" -> 9181, "8.2" -> 9182, "8.3" -> 9183, "8.4" -> 9184.
+// Each version needs two consecutive ports. Leave room for additional workers.
 func FastCGIPortForChannel(channel string) int {
-	switch channel {
-	case "7.4":
-		return 9174
-	case "8.0":
-		return 9180
-	case "8.1":
-		return 9181
-	case "8.2":
-		return 9182
-	case "8.3":
-		return 9183
-	case "8.4":
-		return 9184
-	case "8.5":
-		return 9185
-	default:
-		return 9100
+	if !phpChannel.MatchString(channel) {
+		return 0
 	}
+	a, b, _ := strings.Cut(channel, ".")
+	major, _ := strconv.Atoi(a)
+	minor, _ := strconv.Atoi(b)
+	return 19000 + (major*100+minor)*4
 }
 
 // FastCGIPoolManager manages multiple PHP version FastCGI pools dynamically on-demand,
@@ -63,7 +54,7 @@ type FastCGIPoolManager struct {
 
 // NewFastCGIPoolManager constructs an on-demand multi-PHP FastCGI pool manager.
 func NewFastCGIPoolManager(runtimesDir string, workersPerPool int) *FastCGIPoolManager {
-	if workersPerPool <= 0 {
+	if workersPerPool <= 0 || workersPerPool > 4 {
 		workersPerPool = 2
 	}
 	return &FastCGIPoolManager{
@@ -74,7 +65,7 @@ func NewFastCGIPoolManager(runtimesDir string, workersPerPool int) *FastCGIPoolM
 }
 
 // EnsurePool lazily starts a FastCGI pool for the given PHP channel if its php-cgi binary exists.
-func (m *FastCGIPoolManager) EnsurePool(ctx context.Context, channel, binName string) (*FastCGIPool, error) {
+func (m *FastCGIPoolManager) EnsurePool(ctx context.Context, channel string) (*FastCGIPool, error) {
 	if channel == "" {
 		channel = "8.3"
 	}
@@ -83,9 +74,14 @@ func (m *FastCGIPoolManager) EnsurePool(ctx context.Context, channel, binName st
 		m.mu.Unlock()
 		return existing, nil
 	}
+	binary, _, ok := resolvePHP(ctx, m.runtimesDir, channel, true)
+	if !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("PHP CGI %s unavailable", channel)
+	}
 	pool := NewFastCGIPool(FastCGIPoolConfig{
 		Channel:    channel,
-		BinaryPath: filepath.Join(m.runtimesDir, "php", channel, binName),
+		BinaryPath: binary,
 		BasePort:   FastCGIPortForChannel(channel),
 		Workers:    m.workers,
 	})

@@ -72,27 +72,40 @@ func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, 
 
 // UpdateDatabase updates remote_access flag and optionally rotates the database password.
 func (h *HostingService) UpdateDatabase(ctx context.Context, id string, remoteAccess bool, newPassword string) error {
-	rem := 0
-	if remoteAccess {
-		rem = 1
-	}
-	if strings.TrimSpace(newPassword) != "" {
+	return h.UpdateDatabaseRecord(ctx, id, nil, &remoteAccess, newPassword)
+}
+
+// Omitted PATCH fields stay unchanged. Reassignment cannot transfer ownership.
+func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, domainID *string, remoteAccess *bool, newPassword string) error {
+	var encrypted *string
+	if newPassword != "" {
 		if len(newPassword) < 8 {
 			return errors.New("password must be at least 8 characters")
 		}
-		enc := newPassword
-		if h.vault != nil {
-			var err error
-			enc, err = h.vault.Encrypt(newPassword)
-			if err != nil {
-				return err
-			}
+		if h.vault == nil {
+			return errors.New("vault unavailable")
 		}
-		_, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET remote_access = ?, password_enc = ? WHERE id = ?`, rem, enc, id)
+		secret, err := h.vault.Encrypt(newPassword)
+		if err != nil {
+			return err
+		}
+		encrypted = &secret
+	}
+	res, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET
+  remote_access=COALESCE(?,remote_access),password_enc=COALESCE(?,password_enc),
+  domain_id=CASE WHEN ? IS NULL THEN domain_id ELSE NULLIF(?,'') END
+  WHERE id=? AND (COALESCE(?,'')='' OR EXISTS(SELECT 1 FROM domains d WHERE d.id=? AND d.user_id=hosted_databases.user_id))`, remoteAccess, encrypted, domainID, domainID, id, domainID, domainID)
+	if err != nil {
 		return err
 	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET remote_access = ? WHERE id = ?`, rem, id)
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("database_owner_mismatch")
+	}
+	return nil
 }
 
 // UpdateSFTPAccount updates quota, read_only mode, and optional password for an SFTPGo account.

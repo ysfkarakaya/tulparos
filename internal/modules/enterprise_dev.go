@@ -58,8 +58,7 @@ func (h *HostingService) loadDBCreds(ctx context.Context, dbID string) (engine, 
 func openHostedSQLDB(engine, dbName, dbUser, pass string, multiStatements bool, timeout time.Duration) (*sql.DB, error) {
 	switch engine {
 	case "mariadb":
-		host := dumpSetting("TULPAR_MYSQL_ADMIN_HOST", "127.0.0.1")
-		port := dumpSetting("TULPAR_MYSQL_ADMIN_PORT", "3306")
+		host, port := databaseAddress(engine)
 		cfg := mysql.NewConfig()
 		cfg.User = dbUser
 		cfg.Passwd = pass
@@ -73,8 +72,7 @@ func openHostedSQLDB(engine, dbName, dbUser, pass string, multiStatements bool, 
 		cfg.ParseTime = false
 		return sql.Open("mysql", cfg.FormatDSN())
 	case "postgresql":
-		host := dumpSetting("PGHOST", "127.0.0.1")
-		portStr := dumpSetting("PGPORT", "5432")
+		host, portStr := databaseAddress(engine)
 		portNum, pErr := strconv.Atoi(portStr)
 		if pErr != nil || portNum <= 0 || portNum > 65535 {
 			portNum = 5432

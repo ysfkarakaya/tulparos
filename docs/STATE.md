@@ -40,7 +40,7 @@
 - Yayın almak için: `git tag v0.1.0 && git push origin v0.1.0` → `.github/workflows/release.yml` otomatik çalışır.
 
 ## Yedek ve göç düzeltmeleri
-- Domain Hub üzerinden açılan yeni veritabanları domaine bağlanır. Eski bağlantısız kayıtları otomatik eşleştirmiyoruz. Yedek yalnızca aynı kullanıcıya ve domaine bağlı veritabanlarını içerir.
+- DatabaseWorkspace genel liste ve Domain Hub için ortaktır. Eski kayıtlar elle bağlanır. Yönetici phpMyAdmin HTTPS adresini kaydedebilir. Yedek yalnızca aynı kullanıcıya ve domaine bağlı veritabanlarını içerir.
 - MariaDB için TULPAR_MYSQL_ADMIN_HOST / TULPAR_MYSQL_ADMIN_PORT, PostgreSQL için PGHOST / PGPORT kullanılır. Varsayılan bağlantı yerel sunucu ve standart porttur.
 - Uzak hedeflerde RESTIC_REPOSITORY_S3, RESTIC_REPOSITORY_R2 veya RESTIC_REPOSITORY_SFTP gerekir. Yerel snapshot için RESTIC_REPOSITORY kullanılabilir. Yeni snapshot içindeki /backup.zip geri okunarak doğrulanır. Geçici disk alanı gerekir.
 - SQL aktarılamadan dosya taşıma tamamlanırsa durum pending_import olur. Otomatik tekrar yoktur.
@@ -53,7 +53,7 @@
 ## Panel görünümü
 - Ortak içerik stilleri web/src/styles/panel.css içinde. Header ve ana navigasyon tokens.css kullanıyor.
 - RowActions satır menüsü hesap, domain ve servis listelerinde kullanılır. Hesap ve domain listeleri 880 px, paketler 940 px kapsayıcı genişliğinde kart düzenine geçer.
-- Sandbox görüntüleri ve karşılaştırma docs/panel-preview/README.md içinde.
+- SiteRouter seçilen PHP kanalını doğrular. Alt domain sürümü bağımsızdır. Windows FastCGI portları değişti. Testler ve ekranlar docs/panel-preview/README.md içinde.
 - Üst menüde 640 px ve altında konsol, yenileme, dil ve tema profil menüsündedir. Hızlı oluşturma dar ekranda artı simgesiyle açılır.
 - Domain ve genel yedek ekranları RestoreBackup kullanır. Panel arşivleri tek bir domaine yüklenemez.
 - Google Drive eklentisi internal/plugin/gdrive, 018_google_drive.sql ve DriveSettings ile çalışır. Kurulum ve test görüntüleri docs/google-drive/README.md içinde. Canlı Google hesabı denenmedi.

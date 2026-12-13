@@ -47,6 +47,8 @@ export function SQLExplorerModal({
   onClose: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation();
+  const [failure, setFailure] = useState('');
   const [tables, setTables] = useState<string[]>([]);
   const [query, setQuery] = useState('SHOW TABLES;');
   const [result, setResult] = useState<DBQueryResult | null>(null);
@@ -56,18 +58,20 @@ export function SQLExplorerModal({
 
   const loadTables = useCallback(async () => {
     if (!db) return;
+    setFailure('');
     setBusy(true);
     try {
       const res = await fetch(`/api/v1/databases/${db.id}/tables`);
-      if (res.ok) {
-        const d = (await res.json()) as { result: DBQueryResult };
-        setResult(d.result);
-        setTables((d.result.rows || []).map((r) => r[0]).filter(Boolean));
-      }
+      if (!res.ok) throw new Error();
+      const d = (await res.json()) as { result: DBQueryResult };
+      setResult(d.result);
+      setTables((d.result.rows || []).map((r) => r[0]).filter(Boolean));
+    } catch {
+      setFailure(t('dbPanel.sqlError'));
     } finally {
       setBusy(false);
     }
-  }, [db]);
+  }, [db, t]);
 
   useEffect(() => {
     if (db) {
@@ -80,7 +84,9 @@ export function SQLExplorerModal({
   const runQuery = async (sqlText?: string) => {
     if (!db) return;
     const q = (sqlText ?? query).trim();
-    if (!q) return;
+    if (busy || !q || showImport) return;
+    setResult(null);
+    setFailure('');
     setBusy(true);
     try {
       const res = await fetch(`/api/v1/databases/${db.id}/query`, {
@@ -90,10 +96,12 @@ export function SQLExplorerModal({
       });
       const d = (await res.json()) as { result?: DBQueryResult; error?: string };
       if (!res.ok) {
-        onToast(d.error || 'Sorgu başarısız');
+        setFailure(d.error || t('dbPanel.sqlError'));
         return;
       }
       if (d.result) setResult(d.result);
+    } catch {
+      setFailure(t('dbPanel.sqlError'));
     } finally {
       setBusy(false);
     }
@@ -101,6 +109,7 @@ export function SQLExplorerModal({
 
   const runImport = async () => {
     if (!db || !importSQL.trim()) return;
+    setFailure('');
     setBusy(true);
     try {
       const res = await fetch(`/api/v1/databases/${db.id}/import`, {
@@ -110,13 +119,15 @@ export function SQLExplorerModal({
       });
       const d = (await res.json()) as { error?: string };
       if (!res.ok) {
-        onToast(d.error || 'SQL içe aktarma başarısız');
+        setFailure(d.error || t('dbPanel.sqlError'));
         return;
       }
-      onToast('SQL başarıyla içe aktarıldı!');
+      onToast(t('dbPanel.imported'));
       setImportSQL('');
       setShowImport(false);
-      void loadTables();
+      await loadTables();
+    } catch {
+      setFailure(t('dbPanel.sqlError'));
     } finally {
       setBusy(false);
     }
@@ -126,22 +137,22 @@ export function SQLExplorerModal({
     <Modal
       open={Boolean(db)}
       onClose={onClose}
-      title={db ? `SQL Gezgini — ${db.db_name} (${db.engine})` : ''}
-      subtitle="Tabloları incele, canlı SQL sorgusu çalıştır, .sql dışa/içe aktar."
+      title={db ? `${t('dbPanel.sql')} — ${db.db_name} (${db.engine})` : ''}
+      subtitle={t('dbPanel.sqlNote')}
       icon={<Database size={16} />}
       size="lg"
       footer={
         db && (
           <>
             <a href={`/api/v1/databases/${db.id}/export`} className="btn" style={{ textDecoration: 'none' }}>
-              <Download size={12} /> .sql Dışa Aktar
+              <Download size={12} /> {t('dbPanel.exportSQL')}
             </a>
             <button type="button" className="btn" onClick={() => setShowImport((v) => !v)}>
-              <Upload size={12} /> .sql İçe Aktar
+              <Upload size={12} /> {t('dbPanel.importSQL')}
             </button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void runQuery()}>
+            <button type="button" className="btn btn-primary" disabled={busy || showImport || !query.trim()} onClick={() => void runQuery()}>
               {busy ? <Loader2 size={12} className="t-spin" /> : <Play size={12} />}
-              <span>Sorguyu Çalıştır</span>
+              <span>{t('dbPanel.run')}</span>
             </button>
           </>
         )
@@ -151,15 +162,17 @@ export function SQLExplorerModal({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {tables.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tablolar ({tables.length}):</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('dbPanel.tables')} ({tables.length}):</span>
               {tables.map((tb) => (
                 <button
-                  key={tb}
+                  key={tb} disabled={busy || showImport}
                   type="button"
                   className="btn mono"
                   style={{ padding: '2px 8px', fontSize: 11.5 }}
                   onClick={() => {
-                    const q = `SELECT * FROM ${tb} LIMIT 50;`;
+                    const quote = db.engine === 'postgresql' ? '"' : '`';
+                    const name = quote + tb.replaceAll(quote, quote + quote) + quote;
+                    const q = `SELECT * FROM ${name} LIMIT 50;`;
                     setQuery(q);
                     void runQuery(q);
                   }}
@@ -172,7 +185,7 @@ export function SQLExplorerModal({
 
           {showImport ? (
             <div className="form-stack">
-              <FieldLabel label="İçe Aktarılacak SQL İçeriği" />
+              <FieldLabel label={t('dbPanel.importSQL')} />
               <textarea
                 className="input mono"
                 rows={6}
@@ -181,15 +194,15 @@ export function SQLExplorerModal({
                 onChange={(e) => setImportSQL(e.target.value)}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn" onClick={() => setShowImport(false)}>Vazgeç</button>
-                <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void runImport()}>
-                  SQL'i Uygula
+                <button type="button" className="btn" onClick={() => setShowImport(false)}>{t('common.cancel')}</button>
+                <button type="button" className="btn btn-primary" disabled={busy || !importSQL.trim()} onClick={() => void runImport()}>
+                  {t('dbPanel.applySQL')}
                 </button>
               </div>
             </div>
           ) : (
             <label className="field">
-              <FieldLabel label="SQL Sorgusu (Ctrl+Enter ile çalıştır)" />
+              <FieldLabel label={t('dbPanel.query')} />
               <textarea
                 className="input mono"
                 rows={3}
@@ -205,9 +218,10 @@ export function SQLExplorerModal({
             </label>
           )}
 
+          {failure && <div role="alert">{failure}</div>}
           {result?.message && (
-            <div className="card" style={{ padding: '10px 12px', background: 'var(--bg-canvas)', fontSize: 12, color: 'var(--brand-spark)' }}>
-              {result.message}
+            <div className="card" style={{ padding: '10px 12px', background: 'var(--bg-canvas)', fontSize: 12, overflowWrap: 'anywhere', color: 'var(--text-secondary)' }}>
+              {!result.connected && <strong>{t('dbPanel.disconnected')} · </strong>}{result.message}
             </div>
           )}
 
@@ -234,7 +248,7 @@ export function SQLExplorerModal({
                   {result.rows.length === 0 && (
                     <tr>
                       <td colSpan={result.columns.length} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
-                        0 satır döndü ({result.duration_ms} ms)
+                        {t('dbPanel.noRows')} ({result.duration_ms} ms)
                       </td>
                     </tr>
                   )}

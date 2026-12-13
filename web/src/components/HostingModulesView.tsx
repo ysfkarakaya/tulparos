@@ -1,3 +1,4 @@
+import { DatabaseWorkspace } from './DatabaseWorkspace';
 import { DriveSettings } from './DriveSettings';
 import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useState } from 'react';
@@ -8,7 +9,6 @@ import {
   Clock,
   Cloud,
   Code2,
-  Database,
   Loader2,
   Mail,
   Network,
@@ -55,15 +55,6 @@ interface MailHealth {
   smtp_relay_active: boolean;
   queue_pending: number | null;
   rbl_status: string;
-}
-
-interface HostedDB {
-  id: string;
-  engine: string;
-  db_name: string;
-  db_user: string;
-  remote_access: boolean;
-  size_mb: number;
 }
 
 interface SFTPAcc {
@@ -158,14 +149,6 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
   const [relayOpen, setRelayOpen] = useState(false);
   const [relay, setRelay] = useState({ enabled: false, host: '', port: 587, username: '', password: '' });
 
-  // Databases
-  const [dbs, setDbs] = useState<HostedDB[]>([]);
-  const [editDb, setEditDb] = useState<(HostedDB & { password: string }) | null>(null);
-  const [dbEngine, setDbEngine] = useState<'mariadb' | 'postgresql' | 'valkey'>('mariadb');
-  const [dbName, setDbName] = useState('');
-  const [dbUser, setDbUser] = useState('');
-  const [dbPass, setDbPass] = useState('');
-
   // Backups & SFTP
   const [driveActive, setDriveActive] = useState(false);
   const [driveOpen, setDriveOpen] = useState(false);
@@ -239,9 +222,6 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
         setRelay({ ...rd, password: '' });
       }
       if (qRes && qRes.ok) setMailQueue(((await qRes.json()) as { queue: typeof mailQueue }).queue || []);
-    } else if (page === 'databases') {
-      const r = await fetch('/api/v1/databases');
-      if (r.ok) setDbs(((await r.json()) as { databases: HostedDB[] }).databases || []);
     } else if (page === 'backups') {
       const [bRes, sRes] = await Promise.all([fetch('/api/v1/backups'), fetch('/api/v1/sftp')]);
       if (bRes.ok) setBackups(((await bRes.json()) as { backups: BackupRec[] }).backups || []);
@@ -918,156 +898,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
     );
   }
 
-  // --- DATABASES VIEW ---
   if (page === 'databases') {
-    const createDB = async (e: React.FormEvent) => {
-      e.preventDefault();
-      const res = await fetch('/api/v1/databases', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine: dbEngine, db_name: dbName, db_user: dbUser, password: dbPass, remote_access: false }),
-      });
-      if (res.ok) {
-        setDbName('');
-        setDbUser('');
-        setDbPass('');
-        onToast(t('modules.dbCreated'));
-        void loadModuleData();
-      } else {
-        onToast(((await res.json()) as { error?: string }).error || 'Error');
-      }
-    };
-
-    return (
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div className="section-head" style={{ marginBottom: 0 }}>
-          <div>
-            <h2 className="section-title">{t('modules.dbTitle')}</h2>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Portable MariaDB · PostgreSQL · Valkey (Redis)</div>
-          </div>
-          <span className="badge badge-ok mono"><Database size={11} /> {dbs.length}</span>
-        </div>
-
-        <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createDB}>
-          <Select
-            mono
-            size="sm"
-            width={150}
-            value={dbEngine}
-            onChange={(val) => setDbEngine(val as 'mariadb' | 'postgresql' | 'valkey')}
-            options={[
-              { value: 'mariadb', label: 'MariaDB', description: 'MySQL compatible' },
-              { value: 'postgresql', label: 'PostgreSQL', description: 'Relational SQL' },
-              { value: 'valkey', label: 'Valkey Cache', description: 'Redis compatible' },
-            ]}
-          />
-          <input className="input mono" style={{ width: 170 }} placeholder="app_prod" value={dbName} onChange={(e) => setDbName(e.target.value)} required />
-          <input className="input mono" style={{ width: 160 }} placeholder="app_user" value={dbUser} onChange={(e) => setDbUser(e.target.value)} required />
-          <PasswordInput style={{ width: 180 }} minLength={8} placeholder="Password (8+)" value={dbPass} onChange={(e) => setDbPass(e.target.value)} required />
-          <button type="submit" className="btn btn-primary"><Plus size={13} /> {t('modules.addDb')}</button>
-        </form>
-
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Engine</th>
-                <th>Database</th>
-                <th>User</th>
-                <th>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    Remote DB <InfoTip text={t('tips.remoteDb')} />
-                  </span>
-                </th>
-                <th>Size</th>
-                <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {dbs.map((d) => (
-                <tr key={d.id}>
-                  <td><span className="badge badge-accent mono">{d.engine}</span></td>
-                  <td className="mono"><strong>{d.db_name}</strong></td>
-                  <td className="mono">{d.db_user}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className={`btn mono ${d.remote_access ? 'btn-primary' : ''}`}
-                      style={{ padding: '2px 8px', fontSize: 11 }}
-                      onClick={async () => {
-                        await fetch(`/api/v1/databases/${d.id}`, {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ remote_access: !d.remote_access }),
-                        });
-                        void loadModuleData();
-                      }}
-                    >
-                      {d.remote_access ? 'REMOTE ON' : 'LOCAL ONLY'}
-                    </button>
-                  </td>
-                  <td className="mono tabular">{d.size_mb.toFixed(1)} MB</td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: 5 }}>
-                      <button type="button" className="btn" onClick={() => setEditDb({ ...d, password: '' })} title={t('common.edit')}>
-                        <Pencil size={12} />
-                      </button>
-                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/databases/${d.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <Modal
-          open={Boolean(editDb)}
-          onClose={() => setEditDb(null)}
-          title={editDb ? `${t('common.edit')} DB: ${editDb.db_name}` : ''}
-          icon={<Database size={16} />}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setEditDb(null)}>{t('common.cancel')}</button>
-              <button type="submit" form="edit-db-form" className="btn btn-primary">{t('common.save')}</button>
-            </>
-          }
-        >
-          {editDb && (
-            <form
-              id="edit-db-form"
-              className="form-stack"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const res = await fetch(`/api/v1/databases/${editDb.id}`, {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ remote_access: editDb.remote_access, password: editDb.password }),
-                });
-                if (res.ok) {
-                  setEditDb(null);
-                  onToast(t('common.updatedOk'));
-                  void loadModuleData();
-                } else {
-                  onToast(((await res.json()) as { error?: string }).error || 'Error');
-                }
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-canvas)' }}>
-                <FieldLabel label="Remote Database Access" tip={t('tips.remoteDb')} />
-                <ToggleSwitch checked={editDb.remote_access} onChange={(v) => setEditDb({ ...editDb, remote_access: v })} />
-              </div>
-              <label className="field">
-                <FieldLabel label="Rotate Password (optional)" />
-                <PasswordInput minLength={8} placeholder="Boş bırakırsanız değişmez" value={editDb.password} onChange={(e) => setEditDb({ ...editDb, password: e.target.value })} />
-              </label>
-            </form>
-          )}
-        </Modal>
-      </section>
-    );
+    return <DatabaseWorkspace domains={domains} admin={currentUser.role === 'admin'} onToast={onToast} onHub={onOpenDomainHub} />;
   }
 
   // --- BACKUPS (RESTIC) & SFTPGO VIEW ---
