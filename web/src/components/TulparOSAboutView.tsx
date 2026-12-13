@@ -414,7 +414,7 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus }: Prop
       </section>
 
       {/* Section Tabs: Updates | Reality Audit & Capabilities | Persistent Jobs */}
-      <div className="tabs-bar" style={{ marginBottom: 0 }}>
+      <div className="tabs about-tabs">
         <button
           type="button"
           className={`tab-btn ${aboutTab === 'updates' ? 'active' : ''}`}

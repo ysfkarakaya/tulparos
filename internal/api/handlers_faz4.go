@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/netip"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -64,13 +66,42 @@ func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+func validTemplateIPv4(addr netip.Addr) bool {
+	if !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	octets := addr.As4()
+	shared := octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127
+	return octets[0] > 0 && octets[0] < 224 && !shared
+}
+
 func (s *Server) handleApplyDNSTemplate(w http.ResponseWriter, r *http.Request) {
 	d, ac, ok := s.loadAuthorizedDomain(w, r)
 	if !ok {
 		return
 	}
 	_, latest := s.collector.Snapshot()
-	recs, err := s.hostingSvc.ApplyDefaultDNSTemplate(r.Context(), d, latest.LocalIP)
+	// Older clients post without a body. Domain Hub lets administrators
+	// supply the external IPv4 when the server is behind NAT.
+	ip := latest.LocalIP
+	if r.ContentLength != 0 {
+		var req struct {
+			Address *string `json:"ip_address"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid DNS template"})
+			return
+		}
+		if req.Address != nil {
+			addr, err := netip.ParseAddr(strings.TrimSpace(*req.Address))
+			if err != nil || !validTemplateIPv4(addr) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid DNS IPv4 address"})
+				return
+			}
+			ip = addr.String()
+		}
+	}
+	recs, err := s.hostingSvc.ApplyDefaultDNSTemplate(r.Context(), d, ip)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
@@ -461,6 +462,7 @@ export function CreatePreviewSiteModal({
 }
 
 export function DomainPreviewBanner({
+  compact = false,
   domain,
   cfConnected,
   isAdmin,
@@ -471,8 +473,10 @@ export function DomainPreviewBanner({
   cfConnected: boolean;
   isAdmin: boolean;
   onToast: (msg: string) => void;
+  compact?: boolean;
   onSwapped: (updated: DomainItem) => void;
 }) {
+  const { t } = useTranslation();
   const [tunnel, setTunnel] = useState<SitePreviewTunnelState | null>(null);
   const [busyTunnel, setBusyTunnel] = useState(false);
   const [swapOpen, setSwapOpen] = useState(false);
@@ -554,6 +558,8 @@ export function DomainPreviewBanner({
     }
   };
 
+  if (compact && !domain.is_preview && !tunnel?.active && !busyTunnel) return null;
+
   return (
     <>
       <section
@@ -581,7 +587,7 @@ export function DomainPreviewBanner({
           ) : (
             <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Link2 size={13} color="var(--accent-primary)" />
-              <span>Anlık Önizleme &amp; Müşteri Demo Tüneli:</span>
+              <span>{t('workspace.demo')}</span>
             </span>
           )}
           {tunnel?.active && tunnel.public_url && (
@@ -615,12 +621,12 @@ export function DomainPreviewBanner({
           {tunnel?.active ? (
             <button type="button" className="btn" disabled={busyTunnel} onClick={() => void closeDemo()}>
               {busyTunnel ? <Loader2 size={12} className="t-spin" /> : <Power size={12} />}
-              <span>Demo Linkini Kapat</span>
+              <span>{t('workspace.closeDemo')}</span>
             </button>
           ) : (
             <button type="button" className="btn" disabled={busyTunnel} onClick={() => void openDemo()}>
               {busyTunnel ? <Loader2 size={12} className="t-spin" /> : <Link2 size={12} />}
-              <span>30 dk HTTPS Demo Linki Aç</span>
+              <span>{t('workspace.openDemo')}</span>
             </button>
           )}
 

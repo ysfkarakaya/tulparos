@@ -813,3 +813,28 @@
 }
 .restore-drill { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .restore-drill small { flex: 1 1 175px; color: var(--text-muted); line-height: 1.45; }
+
+/* Page navigation uses the same tab controls as panel filters. */
+.security-heading .section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.security-heading .section-title svg { color: var(--ink-accent); }
+.content-scroll .security-heading .section-head { margin-bottom: 12px; }
+.content-scroll :is(.security-tabs, .about-tabs) {
+  display: flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
+}
+.content-scroll :is(.security-tabs, .about-tabs) .tab-btn {
+  flex: 1 1 auto;
+  white-space: normal;
+  min-height: 36px;
+}
+@media (max-width: 720px) {
+  .content-scroll .security-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .content-scroll .security-tabs .tab-btn { height: 100%; padding: 8px 5px; }
+  .content-scroll .security-tabs svg { flex: none; }
+  .content-scroll .about-tabs .tab-btn { flex-basis: 100%; }
+}

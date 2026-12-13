@@ -1,12 +1,14 @@
 import { GitRollback } from './GitRollback';
 import { RestoreBackup } from './RestoreBackup';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
   ArrowRightLeft,
   Check,
   CheckCircle2,
+  ChevronRight,
+  CircleDashed,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -15,12 +17,10 @@ import {
   Copy,
   Database,
   ExternalLink,
-  FolderOpen,
   GitBranch,
   Globe,
   HardDrive,
   Loader2,
-  Lock,
   Mail,
   Network,
   Pencil,
@@ -43,16 +43,17 @@ import { DomainSecurityAndLogs } from './DomainSecurityAndLogs';
 import { BackupPoliciesCard, DomainAppsAndProcesses, SQLExplorerModal } from './EnterpriseModalsAndCards';
 import { ConfirmModal, FieldLabel, Modal, PasswordInput, Select, ToggleSwitch } from './UI';
 
-export type DomainHubTabId =
-  | 'overview'
-  | 'subdomains'
-  | 'files'
-  | 'web'
-  | 'dns'
-  | 'databases'
-  | 'mail'
-  | 'apps'
-  | 'backups';
+import type { DomainHubTabId, HubRoute } from './HubHeader';
+
+// Only suggest a previously configured apex IPv4, never a local adapter address.
+function isPublicCandidate(value: string) {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false;
+  const parts = value.split('.').map(Number);
+  const [a, b] = parts;
+  return parts.every(n => n <= 255) && a > 0 && a < 224 && a !== 10 && a !== 127 &&
+    !(a === 169 && b === 254) && !(a === 192 && b === 168) &&
+    !(a === 172 && b >= 16 && b <= 31) && !(a === 100 && b >= 64 && b <= 127);
+}
 
 interface CronItem {
   id: string;
@@ -103,6 +104,7 @@ interface BackupItem {
   target: string;
   scope: string;
   snapshot_id: string;
+  engine: string;
   size_mb: number;
   status: string;
   created_at: string;
@@ -174,42 +176,27 @@ interface CFStatus {
   live_connector?: boolean;
 }
 
-export interface DomainHubCounts {
-  subdomains: number;
-  dns: number;
-  mail: number;
-  databases: number;
-  tunnels: number;
-  backups: number;
-  sftp: number;
-  wp: number;
-  git: number;
-  redirects: number;
-  crons: number;
-}
-
 interface Props {
   domain: DomainItem;
   tab: DomainHubTabId;
-  filesCount: number;
+  route?: string;
   sshCount: number;
   pluginSlotsCount: number;
-  renderFilesSlot: () => ReactNode;
+  renderFilesSlot: (refresh: () => void) => ReactNode;
   renderSshSlot: () => ReactNode;
   renderWebSlot: () => ReactNode;
   renderPluginsSlot?: () => ReactNode;
-  onChangeTab: (tab: DomainHubTabId) => void;
+  onChangeTab: (tab: HubRoute) => void;
   onPatchDomain: (patch: Partial<DomainItem>) => Promise<void>;
   onOpenDomain?: (dom: DomainItem) => void;
   onReloadDomains?: () => Promise<void>;
   onToast: (msg: string) => void;
-  onCountsChange?: (counts: DomainHubCounts) => void;
 }
 
 export function DomainHubTabs({
   domain,
   tab,
-  filesCount,
+  route,
   sshCount,
   pluginSlotsCount,
   renderFilesSlot,
@@ -221,24 +208,34 @@ export function DomainHubTabs({
   onOpenDomain,
   onReloadDomains,
   onToast,
-  onCountsChange,
 }: Props) {
-  const { t } = useTranslation();
-
-  // Sub-tab pills per section (keeps each view super focused & calm)
-  const [filesSub, setFilesSub] = useState<'files' | 'sftp' | 'ssh'>('files');
-  const [dnsSub, setDnsSub] = useState<'tunnel' | 'records'>('tunnel');
-  const [appsSub, setAppsSub] = useState<'wp' | 'git'>('wp');
-  const [bkSub, setBkSub] = useState<'backups' | 'crons' | 'plugins'>('backups');
+  const { t, i18n } = useTranslation();
+  const filesSub = route === 'ssh' || route === 'sftp' ? route : 'files';
+  const dnsSub = route === 'tunnel' ? 'tunnel' : 'records';
+  const appsSub = route === 'git' || route === 'deploy' ? 'git' : 'wp';
+  const bkSub = route === 'crons' || (route === 'plugins' && pluginSlotsCount > 0) ? route : 'backups';
+  const [templateIP, setTemplateIP] = useState<string | null>(null);
+  const [disk, setDisk] = useState<{ size_mb: number; file_count: number } | null>(null);
+  const diskRequest = useRef(0);
+  const refreshDisk = useCallback(async () => {
+    const request = ++diskRequest.current;
+    const data = await api<{ size_mb: number; file_count: number }>(`/api/v1/domains/${domain.id}/disk`).catch(() => null);
+    if (request === diskRequest.current) setDisk(data);
+  }, [domain.id]);
+  useEffect(() => { void refreshDisk(); }, [refreshDisk]);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const requestId = useRef(0);
   const [showClassicDNS, setShowClassicDNS] = useState(false);
 
   // Domain-scoped live data
-  const [serverIP, setServerIP] = useState('127.0.0.1');
+  const [serverIP, setServerIP] = useState('');
   const [cfStatus, setCfStatus] = useState<CFStatus | null>(null);
   const [cfZones, setCfZones] = useState<CFZone[]>([]);
   const [subdomains, setSubdomains] = useState<DomainItem[]>([]);
   const [redirects, setRedirects] = useState<DomainRedirectItem[]>([]);
   const [crons, setCrons] = useState<CronItem[]>([]);
+  const [dnsQuery, setDnsQuery] = useState('');
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
   const [mailboxes, setMailboxes] = useState<MailboxItem[]>([]);
   const [databases, setDatabases] = useState<DBItem[]>([]);
@@ -343,14 +340,31 @@ export function DomainHubTabs({
 
   const [confirmDel, setConfirmDel] = useState<{ label: string; run: () => Promise<void> } | null>(null);
 
-  const copy = (key: string, val: string) => {
-    void navigator.clipboard?.writeText(val);
-    setCopiedKey(key);
-    onToast(t('topbar.copied'));
-    window.setTimeout(() => setCopiedKey(null), 1400);
+  const copy = async (key: string, val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedKey(key);
+      onToast(t('topbar.copied'));
+      window.setTimeout(() => setCopiedKey(null), 1400);
+    } catch {
+      onToast(t('workspace.copyError'));
+    }
   };
 
   const loadAll = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    const missing: string[] = [];
+    const read = async (path: string, section: string) => {
+      try {
+        const response = await fetch(path);
+        if (!response.ok) throw new Error();
+        return await response.json() as unknown;
+      } catch {
+        missing.push(section);
+        return null;
+      }
+    };
     try {
       const [
         mRes,
@@ -367,49 +381,47 @@ export function DomainHubTabs({
         wpRes,
         gitRes,
       ] = await Promise.all([
-        fetch('/api/v1/system/metrics').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/cloudflare/status').then((r) => (r.ok ? r.json() : null)),
-        fetch(`/api/v1/domains/${domain.id}/subdomains`).then((r) => (r.ok ? r.json() : null)),
-        fetch(`/api/v1/domains/${domain.id}/redirects`).then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/crons').then((r) => (r.ok ? r.json() : null)),
-        fetch(`/api/v1/domains/${domain.id}/dns`).then((r) => (r.ok ? r.json() : null)),
-        fetch(`/api/v1/domains/${domain.id}/mailboxes`).then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/databases').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/backups').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/sftp').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/tunnels').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/wordpress').then((r) => (r.ok ? r.json() : null)),
-        fetch('/api/v1/git-deploys').then((r) => (r.ok ? r.json() : null)),
+        read('/api/v1/system/metrics', 'workspace.address'),
+        read('/api/v1/cloudflare/status', 'workspace.cloud'),
+        read(`/api/v1/domains/${domain.id}/subdomains`, 'hub.tabSubdomains'),
+        read(`/api/v1/domains/${domain.id}/redirects`, 'hub.redirectsTitle'),
+        read('/api/v1/crons', 'hub.cronTitle'),
+        read(`/api/v1/domains/${domain.id}/dns`, 'hub.subDnsRecords'),
+        read(`/api/v1/domains/${domain.id}/mailboxes`, 'hub.tabMail'),
+        read('/api/v1/databases', 'hub.tabDb'),
+        read('/api/v1/backups', 'hub.subBackups'),
+        read('/api/v1/sftp', 'hub.subSftp'),
+        read('/api/v1/tunnels', 'hub.subTunnels'),
+        read('/api/v1/wordpress', 'eco.tabWp'),
+        read('/api/v1/git-deploys', 'eco.tabGit'),
       ]);
 
-      const ip = (mRes as { local_ip?: string } | null)?.local_ip;
-      if (ip) setServerIP(ip);
-
+      if (id !== requestId.current) return;
       const cf = (cfRes as { cloudflare?: CFStatus } | null)?.cloudflare || null;
+      const zones = cf?.connected ? await read('/api/v1/cloudflare/zones', 'workspace.cloud') : null;
+      if (id !== requestId.current) return;
+      const ip = domain.ip_address && domain.ip_address !== '0.0.0.0'
+        ? domain.ip_address : (mRes as { local_ip?: string } | null)?.local_ip;
+      setServerIP(ip && !/^(127\.|0\.|::1$|::$)/.test(ip) ? ip : '');
       setCfStatus(cf);
-      if (cf?.connected) {
-        const zRes = await fetch('/api/v1/cloudflare/zones').then((r) => (r.ok ? r.json() : null));
-        setCfZones(((zRes as { zones?: CFZone[] } | null)?.zones) || []);
-      } else {
-        setCfZones([]);
-      }
+      setCfZones((zones as { zones?: CFZone[] } | null)?.zones || []);
 
       const subs = ((subRes as { subdomains?: DomainItem[] } | null)?.subdomains) || [];
       const rds = ((rdRes as { redirects?: DomainRedirectItem[] } | null)?.redirects) || [];
       const allCrons = ((cronRes as { crons?: CronItem[]; jobs?: CronItem[] } | null)?.crons) || ((cronRes as { jobs?: CronItem[] } | null)?.jobs) || [];
-      const domCrons = allCrons.filter((c) => !c.domain_id || c.domain_id === domain.id);
+      const domCrons = allCrons.filter((c) => c.domain_id === domain.id);
       const dRecs = ((dnsRes as { records?: DNSRecord[] } | null)?.records) || [];
       const mbs = ((mbRes as { mailboxes?: MailboxItem[] } | null)?.mailboxes) || [];
       const dbs = ((dbRes as { databases?: DBItem[] } | null)?.databases) || [];
       const allBks = ((bkRes as { backups?: BackupItem[] } | null)?.backups) || [];
       const domBks = allBks.filter((b) => b.domain_id === domain.id);
       const allSftp = ((sftpRes as { accounts?: SFTPItem[] } | null)?.accounts) || [];
-      const domSftp = allSftp.filter((s) => !s.domain_id || s.domain_id === domain.id);
+      const domSftp = allSftp.filter((s) => s.domain_id === domain.id);
       const allTuns = ((tunRes as { tunnels?: TunnelItem[] } | null)?.tunnels) || [];
       const domTuns = allTuns.filter(
         (tu) =>
           tu.domain_id === domain.id ||
-          tu.public_hostname.toLowerCase() === domain.name.toLowerCase(),
+          (!tu.domain_id && tu.public_hostname.toLowerCase() === domain.name.toLowerCase()),
       );
       const allWp = ((wpRes as { sites?: WPSite[] } | null)?.sites) || [];
       const domWp = allWp.filter((w) => w.domain_id === domain.id);
@@ -428,23 +440,13 @@ export function DomainHubTabs({
       setWpSites(domWp);
       setGitDeploys(domGit);
 
-      onCountsChange?.({
-        subdomains: subs.length,
-        dns: dRecs.length,
-        mail: mbs.length,
-        databases: dbs.length,
-        tunnels: domTuns.length,
-        backups: domBks.length,
-        sftp: domSftp.length,
-        wp: domWp.length,
-        git: domGit.length,
-        redirects: rds.length,
-        crons: domCrons.length,
-      });
+      setFailed([...new Set(missing)]);
     } catch {
-      // ignore
+      if (id === requestId.current) setFailed(['workspace.sections']);
+    } finally {
+      if (id === requestId.current) setLoading(false);
     }
-  }, [domain.id, domain.name, onCountsChange]);
+  }, [domain.id, domain.name, domain.ip_address]);
 
   useEffect(() => {
     void loadAll();
@@ -468,11 +470,27 @@ export function DomainHubTabs({
     return best;
   }, [cfZones, domain.name]);
 
-  const activeTunnel = tunnels.find((tu) => tu.status === 'running') || tunnels[0] || null;
+  const siteTunnels = tunnels.filter(tu => tu.public_hostname.toLowerCase() === domain.name.toLowerCase());
+  const activeTunnel = siteTunnels.find(tu => tu.status === 'running') || null;
   const hasSPF = dnsRecords.some((r) => r.record_type === 'TXT' && r.value.toLowerCase().includes('v=spf1'));
   const hasDKIM = dnsRecords.some((r) => r.record_type === 'TXT' && r.name.toLowerCase().includes('domainkey'));
   const hasDMARC = dnsRecords.some((r) => r.record_type === 'TXT' && r.name.toLowerCase().includes('_dmarc'));
-  const hasWebDNS = dnsRecords.some((r) => r.record_type === 'A' || r.record_type === 'AAAA' || r.record_type === 'CNAME');
+  const visibleDNS = useMemo(() => {
+    const query = dnsQuery.trim().toLowerCase();
+    return query ? dnsRecords.filter(r => [r.record_type, r.name, r.value].some(v => v.toLowerCase().includes(query))) : dnsRecords;
+  }, [dnsQuery, dnsRecords]);
+  const apex = dnsRecords.filter(r => ['@', domain.name.toLowerCase()].includes(r.name.toLowerCase().replace(/\.$/, '')));
+  const hasWebDNS = apex.some(r => ['A', 'AAAA', 'CNAME'].includes(r.record_type));
+  const dnsIP = apex.find(r => r.record_type === 'A' && isPublicCandidate(r.value))?.value || '';
+  const latest = useMemo(() => backups.filter(b => b.status === 'completed')
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0], [backups]);
+  const backupDate = (value: string) => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime())
+      ? date.toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }) : value;
+  };
+  const backupLabel = latest && backupDate(latest.created_at);
+  const unavailable = (key: string) => loading || failed.includes(key) || failed.includes('workspace.sections');
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     if (actionBusy) return;
@@ -490,8 +508,10 @@ export function DomainHubTabs({
     runAction('dns-tpl', async () => {
       await api(`/api/v1/domains/${domain.id}/dns/apply-template`, {
         method: 'POST',
-        body: JSON.stringify({ ip_address: serverIP }),
+        body: JSON.stringify({ ip_address: templateIP?.trim() }),
       });
+      setDnsQuery('');
+      setTemplateIP(null);
       onToast(t('modules.dnsTemplateOk'));
       await loadAll();
     });
@@ -546,176 +566,101 @@ export function DomainHubTabs({
 
   return (
     <>
-      {/* ================================================================= */}
-      {/* 1. OVERVIEW TAB — CALM, SCANNABLE COCKPIT                         */}
-      {/* ================================================================= */}
+      <Modal open={templateIP !== null} title={t('workspace.template')} onClose={() => setTemplateIP(null)}
+        subtitle={domain.name} size="sm" footer={<>
+          <button type="button" className="btn" onClick={() => setTemplateIP(null)}>{t('common.cancel')}</button>
+          <button type="submit" form="domain-template" className="btn btn-primary" disabled={actionBusy !== null || !templateIP || !isPublicCandidate(templateIP.trim())}>
+            {t('common.save')}
+          </button>
+        </>}>
+        <form className="form-stack" id="domain-template" onSubmit={e => { e.preventDefault(); void applyDNSTemplate(); }}>
+          <p>{t('workspace.templateHint')}</p>
+          <label className="field">{t('workspace.publicIP')}
+            <input required className="input mono" aria-invalid={Boolean(templateIP && !isPublicCandidate(templateIP.trim()))} value={templateIP ?? ''} onChange={e => setTemplateIP(e.target.value)} />
+          </label>
+          {templateIP && !isPublicCandidate(templateIP.trim()) && <span role="alert">{t('workspace.invalidIP')}</span>}
+        </form>
+      </Modal>
+      {failed.length > 0 && (
+        <div className="hub-error" role="status">
+          <span>{t('workspace.failed')} {failed.map(key => t(key)).join(', ')}</span>
+          <button type="button" className="btn" disabled={loading} onClick={() => void loadAll()}>{t('ide.refresh')}</button>
+        </div>
+      )}
       {tab === 'overview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* 4 Clean Clickable Summary Tiles */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('dns')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabDns')}</span>
-                <Zap size={14} color={activeTunnel ? 'var(--status-ok)' : '#f59e0b'} />
-              </div>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>
-                {activeTunnel
-                  ? activeTunnel.connector_status === 'connected'
-                    ? t('cf.stateLive')
-                    : t('cf.stateSim')
-                  : matchedZone
-                    ? `Cloudflare (${matchedZone.status})`
-                    : `${dnsRecords.length} DNS`}
-              </div>
-              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {activeTunnel ? activeTunnel.local_target : `${dnsRecords.length} kayıt · ${tunnels.length} tünel`}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('web')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabWebPhp')}</span>
-                <Lock size={14} color={domain.ssl_enabled ? 'var(--status-ok)' : 'var(--text-muted)'} />
-              </div>
-              <div className="mono" style={{ fontWeight: 600, fontSize: 14 }}>
-                {domain.runtime_type.toUpperCase()} {domain.runtime_version || ''}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                RAM {phpIni.memory_limit} · Upload {phpIni.upload_max_filesize} · {redirects.length} Yönlendirme
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('subdomains')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabSubdomains')}</span>
-                <Globe size={14} color="var(--accent-primary)" />
-              </div>
-              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
-                {subdomains.length} Alt Domain
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                *.{domain.name}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('databases')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabDb')}</span>
-                <Database size={14} color="var(--accent-primary)" />
-              </div>
-              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
-                {databases.length} Veritabanı
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                MariaDB · PostgreSQL · Valkey
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('mail')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabMail')}</span>
-                <Mail size={14} color="var(--accent-primary)" />
-              </div>
-              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
-                {mailboxes.length} Posta Kutusu
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                SPF/DKIM: {hasSPF && hasDKIM ? 'Hazır ✓' : 'Yapılandırılabilir'}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              className="card"
-              onClick={() => onChangeTab('files')}
-              style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 16px' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-                <span>{t('hub.tabFilesSftp')}</span>
-                <FolderOpen size={14} color="var(--accent-primary)" />
-              </div>
-              <div className="mono tabular" style={{ fontWeight: 600, fontSize: 14 }}>
-                {filesCount} Dosya · {backups.length} Yedek
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {sftpUsers.length} SFTP · {sshCount} SSH Key
-              </div>
-            </button>
+        <div className="hub-overview">
+          <div className="hub-stats">
+            {([
+              ['files', HardDrive, 'workspace.disk', disk ? (disk.size_mb > 0 && disk.size_mb < .1 ? '<0.1' : disk.size_mb.toFixed(1)) + ' MB' : '—'],
+              ['subdomains', Globe, 'hub.tabSubdomains', subdomains.length],
+              ['mail', Mail, 'hub.tabMail', mailboxes.length],
+              ['databases', Database, 'hub.tabDb', databases.length],
+            ] as const).map(([target, Icon, key, value]) => (
+              <button type="button" key={target} className="card hub-stat" onClick={() => onChangeTab(target)}>
+                <span className="hub-symbol"><Icon size={20} /></span>
+                <span>{t(key)}<strong className="tabular">{unavailable(key) ? '—' : value}</strong></span>
+                <ChevronRight size={15} />
+              </button>
+            ))}
           </div>
-
-          {/* Smart, Calm Domain Setup & DNS Direction Card */}
-          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Rocket size={15} color="var(--accent-primary)" />
-                <h3 className="section-title" style={{ margin: 0 }}>{t('hub.guideTitle')}</h3>
-                <span className={`badge ${activeTunnel || (matchedZone?.status === 'active' && hasWebDNS) ? 'badge-ok' : 'badge-spark'}`}>
-                  {activeTunnel || (matchedZone?.status === 'active' && hasWebDNS) ? t('hub.readyBadge') : t('hub.actionBadge')}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {cfStatus?.connected && !activeTunnel && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={actionBusy !== null}
-                    onClick={() => void publishOneClickTunnel()}
-                  >
-                    {actionBusy === 'cf-tunnel' ? <Loader2 size={12} className="t-spin" /> : <Zap size={12} />}
-                    {actionBusy === 'cf-tunnel' ? t('common.cfWorking') : t('hub.publishViaTunnel')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setShowClassicDNS((v) => !v)}
-                >
-                  {showClassicDNS ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                  {showClassicDNS ? t('hub.hideDnsRecords') : t('hub.showDnsRecords')}
+          <div className="hub-columns">
+            <section className="card hub-panel">
+              <div className="section-head">
+                <h2 className="section-title">{t('workspace.checks')}</h2>
+                <button type="button" className="btn btn-icon" title={t('ide.refresh')} disabled={loading}
+                  onClick={() => { void refreshDisk(); void loadAll(); void onReloadDomains?.(); }}>
+                  <RefreshCw size={14} className={loading ? 't-spin' : ''} />
                 </button>
               </div>
+              {([
+                ['dns', 'hub.subDnsRecords', unavailable('hub.subDnsRecords') ? null : hasWebDNS, hasWebDNS ? t('workspace.apex') : t('workspace.noApex')],
+                ['tunnel', 'hub.subTunnels', unavailable('hub.subTunnels') ? null : Boolean(activeTunnel),
+                  activeTunnel ? t('workspace.running') : siteTunnels.length ? t('workspace.stopped') : t('workspace.optional')],
+                ['web', 'workspace.https', domain.ssl_enabled && domain.force_https,
+                  !domain.ssl_enabled ? t('workspace.sslOff') : domain.force_https ? t('workspace.forced') : t('workspace.noForce')],
+                ['backups', 'workspace.backup', unavailable('hub.subBackups') ? null : Boolean(latest), backupLabel || t('workspace.noBackup')],
+              ] as const).map(([target, key, ok, detail]) => (
+                <button type="button" className="hub-check" key={target} onClick={() => onChangeTab(target)}>
+                  {ok ? <CheckCircle2 size={17} /> : <CircleDashed size={17} className="hub-pending" />}
+                  <span>{t(key)}</span><small>{ok === null ? '—' : detail}</small><ChevronRight size={15} />
+                </button>
+              ))}
+            </section>
+            <section className="card hub-panel">
+              <div className="section-head"><h2 className="section-title">{t('workspace.access')}</h2></div>
+              {([
+                ['workspace.url', (domain.ssl_enabled ? 'https://' : 'http://') + domain.name],
+                ['workspace.address', serverIP],
+                ['workspace.root', domain.document_root],
+              ] as const).map(([key, value]) => (
+                <button className="hub-copy" key={key} type="button" disabled={!value}
+                  title={value} onClick={() => void copy(key, value)}>
+                  <span>{t(key)}<code>{value || '—'}</code></span>
+                  {value && (copiedKey === key ? <Check size={15} /> : <Copy size={15} />)}
+                </button>
+              ))}
+              <div className="hub-links">
+                <button type="button" className="btn" onClick={() => onChangeTab('sftp')}>SFTP · {unavailable('hub.subSftp') ? '—' : sftpUsers.length}</button>
+                <button type="button" className="btn" onClick={() => onChangeTab('ssh')}>SSH · {sshCount}</button>
+                <button type="button" className="btn" onClick={() => onChangeTab('crons')}>Cron · {unavailable('hub.cronTitle') ? '—' : crons.length}</button>
+              </div>
+            </section>
+          </div>
+          <section className="card hub-setup">
+            <div className="hub-guide-head">
+              <button type="button" aria-expanded={showClassicDNS} aria-controls="hub-dns-guide"
+                onClick={() => setShowClassicDNS(v => !v)}>
+                <Rocket size={16} />{t('hub.guideTitle')}
+                {showClassicDNS ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+              {cfStatus?.connected && !tunnels.length && !unavailable('hub.subTunnels') && (
+                <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void publishOneClickTunnel()}>
+                  <Zap size={13} />{t('hub.publishViaTunnel')}
+                </button>
+              )}
             </div>
-
-            {/* 3-Step Visual Progress Chips */}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <span className={`badge ${activeTunnel || hasWebDNS ? 'badge-ok' : 'badge-spark'}`}>
-                1. DNS & Yayın {activeTunnel || hasWebDNS ? '✓' : ''}
-              </span>
-              <span className={`badge ${filesCount > 0 || wpSites.length > 0 ? 'badge-ok' : ''}`}>
-                2. İçerik / Uygulama {filesCount > 0 || wpSites.length > 0 ? '✓' : ''}
-              </span>
-              <span className={`badge ${domain.ssl_enabled ? 'badge-ok' : 'badge-spark'}`}>
-                3. SSL & HTTPS {domain.ssl_enabled ? '✓' : ''}
-              </span>
-            </div>
-
-            {/* Active Tunnel Crisp Strip */}
+            {showClassicDNS && (
+              <div className="hub-guide" id="hub-dns-guide">
             {activeTunnel ? (
               <div
                 style={{
@@ -756,8 +701,7 @@ export function DomainHubTabs({
               </div>
             )}
 
-            {/* Collapsible DNS / NS Guide Table (Auto-expanded if no tunnel, collapsed if Tunnel is already active!) */}
-            {(showClassicDNS || !activeTunnel) && (
+
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {matchedZone && (
                   <div
@@ -796,9 +740,9 @@ export function DomainHubTabs({
                   <table className="table">
                     <thead>
                       <tr>
-                        <th>Type</th>
-                        <th>Host</th>
-                        <th>Value</th>
+                        <th>{t('workspace.kind')}</th>
+                        <th>{t('workspace.name')}</th>
+                        <th>{t('workspace.value')}</th>
                         <th>{t('hub.purposeCol')}</th>
                       </tr>
                     </thead>
@@ -807,10 +751,10 @@ export function DomainHubTabs({
                         <td><span className="badge badge-accent mono">A</span></td>
                         <td className="mono">@</td>
                         <td>
-                          <button type="button" className="copy-chip mono" onClick={() => copy('ip-a', serverIP)}>
-                            <span>{serverIP}</span>
+                          {dnsIP ? <button type="button" className="copy-chip mono" onClick={() => copy('ip-a', dnsIP)}>
+                            <span>{dnsIP}</span>
                             {copiedKey === 'ip-a' ? <Check size={10} /> : <Copy size={10} />}
-                          </button>
+                          </button> : t('workspace.publicIP')}
                         </td>
                         <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('hub.dnsRootPurpose')}</td>
                       </tr>
@@ -840,25 +784,12 @@ export function DomainHubTabs({
                   </table>
                 </div>
               </div>
+              </div>
             )}
-
-            {/* Quick Action Bar */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 10,
-                borderTop: '1px solid var(--border-subtle)',
-              }}
-            >
-              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>{t('hub.quickActions')}</span>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <button type="button" className="btn" onClick={() => { setFilesSub('files'); onChangeTab('files'); }}>
-                  <FolderOpen size={12} /> {t('hub.subFiles')}
-                </button>
+          </section>
+          <section className="card hub-quick">
+              <h3 className="section-title">{t('hub.quickActions')}</h3>
+              <div>
                 <button
                   type="button"
                   className="btn"
@@ -870,7 +801,7 @@ export function DomainHubTabs({
                 >
                   <Globe size={12} /> {t('eco.installWp')}
                 </button>
-                <button type="button" className="btn" onClick={() => { setAppsSub('git'); onChangeTab('apps'); }}>
+                <button type="button" className="btn" onClick={() => onChangeTab('git')}>
                   <GitBranch size={12} /> {t('eco.tabGit')}
                 </button>
                 <button
@@ -901,7 +832,6 @@ export function DomainHubTabs({
                   </button>
                 )}
               </div>
-            </div>
           </section>
         </div>
       )}
@@ -913,13 +843,13 @@ export function DomainHubTabs({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div className="tabs">
-              <button type="button" className={`tab-btn ${filesSub === 'files' ? 'active' : ''}`} onClick={() => setFilesSub('files')}>
-                {t('hub.subFiles')} ({filesCount})
+              <button type="button" className={`tab-btn ${filesSub === 'files' ? 'active' : ''}`} onClick={() => onChangeTab('files')}>
+                {t('hub.subFiles')} ({disk?.file_count ?? '—'})
               </button>
-              <button type="button" className={`tab-btn ${filesSub === 'sftp' ? 'active' : ''}`} onClick={() => setFilesSub('sftp')}>
+              <button type="button" className={`tab-btn ${filesSub === 'sftp' ? 'active' : ''}`} onClick={() => onChangeTab('sftp')}>
                 {t('hub.subSftp')} ({sftpUsers.length})
               </button>
-              <button type="button" className={`tab-btn ${filesSub === 'ssh' ? 'active' : ''}`} onClick={() => setFilesSub('ssh')}>
+              <button type="button" className={`tab-btn ${filesSub === 'ssh' ? 'active' : ''}`} onClick={() => onChangeTab('ssh')}>
                 {t('hub.subSsh')} ({sshCount})
               </button>
             </div>
@@ -939,7 +869,7 @@ export function DomainHubTabs({
             )}
           </div>
 
-          {filesSub === 'files' && renderFilesSlot()}
+          {filesSub === 'files' && renderFilesSlot(refreshDisk)}
           {filesSub === 'ssh' && renderSshSlot()}
           {filesSub === 'sftp' && (
             <section className="card">
@@ -961,8 +891,8 @@ export function DomainHubTabs({
                         <td className="mono" style={{ color: 'var(--text-muted)' }}>{s.home_dir}</td>
                         <td><span className="badge">{s.read_only ? 'Read-Only' : 'Read/Write'}</span></td>
                         <td>
-                          <button type="button" className="copy-chip mono" onClick={() => copy(`sftp-${s.id}`, `sftp ${s.username}@${serverIP}`)}>
-                            <span>sftp {s.username}@{serverIP}</span>
+                          <button type="button" className="copy-chip mono" onClick={() => copy(`sftp-${s.id}`, `sftp ${s.username}@${serverIP || domain.name}`)}>
+                            <span>sftp {s.username}@{serverIP || domain.name}</span>
                             <Copy size={10} />
                           </button>
                         </td>
@@ -1008,10 +938,10 @@ export function DomainHubTabs({
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <div className="tabs">
-              <button type="button" className={`tab-btn ${dnsSub === 'tunnel' ? 'active' : ''}`} onClick={() => setDnsSub('tunnel')}>
+              <button type="button" className={`tab-btn ${dnsSub === 'tunnel' ? 'active' : ''}`} onClick={() => onChangeTab('tunnel')}>
                 {t('hub.subTunnels')} ({tunnels.length})
               </button>
-              <button type="button" className={`tab-btn ${dnsSub === 'records' ? 'active' : ''}`} onClick={() => setDnsSub('records')}>
+              <button type="button" className={`tab-btn ${dnsSub === 'records' ? 'active' : ''}`} onClick={() => onChangeTab('dns')}>
                 {t('hub.subDnsRecords')} ({dnsRecords.length})
               </button>
             </div>
@@ -1025,11 +955,11 @@ export function DomainHubTabs({
                 )
               ) : (
                 <>
-                  <button type="button" className="btn btn-primary" onClick={() => { setDnsType('A'); setDnsName('@'); setDnsVal(serverIP); setDnsTTL(300); setDnsPrio(10); setDnsModal(true); }}>
-                    <Plus size={12} /> Kayıt Ekle
+                  <button type="button" className="btn btn-primary" onClick={() => { setDnsType('A'); setDnsName('@'); setDnsVal(dnsIP); setDnsTTL(300); setDnsPrio(10); setDnsModal(true); }}>
+                    <Plus size={12} /> {t('workspace.addRecord')}
                   </button>
-                  <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => void applyDNSTemplate()}>
-                    <Wand2 size={12} /> Şablon
+                  <button type="button" className="btn" disabled={actionBusy !== null} onClick={() => setTemplateIP(dnsIP)}>
+                    <Wand2 size={12} /> {t('workspace.template')}
                   </button>
                   {cfStatus?.connected && (
                     <>
@@ -1150,19 +1080,25 @@ export function DomainHubTabs({
               </div>
             </>
           ) : (
+            <>
+            <div className="hub-dns-search">
+              <input type="search" className="input" value={dnsQuery} onChange={e => setDnsQuery(e.target.value)}
+                aria-label={t('workspace.search')} placeholder={t('workspace.search')} />
+              <span className="badge tabular" aria-live="polite">{visibleDNS.length} / {dnsRecords.length}</span>
+            </div>
             <div className="table-wrap">
-              <table className="table">
+              <table className="table hub-records">
                 <thead>
                   <tr>
-                    <th>Type</th>
-                    <th>Name</th>
-                    <th>Value</th>
+                    <th>{t('workspace.kind')}</th>
+                    <th>{t('workspace.name')}</th>
+                    <th>{t('workspace.value')}</th>
                     <th>TTL</th>
                     <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {dnsRecords.map((r) => (
+                  {visibleDNS.map((r) => (
                     <tr key={r.id}>
                       <td><span className="badge badge-accent mono">{r.record_type}</span></td>
                       <td className="mono">{r.name}</td>
@@ -1170,12 +1106,15 @@ export function DomainHubTabs({
                       <td className="mono tabular" style={{ color: 'var(--text-muted)' }}>{r.ttl}s</td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button type="button" className="btn" onClick={() => setEditDns(r)} title={t('common.edit')}>
+                          <button type="button" className="btn btn-icon" onClick={() => void copy(r.id, r.value)} title={t('workspace.copy')}>
+                            {copiedKey === r.id ? <Check size={13} /> : <Copy size={13} />}
+                          </button>
+                          <button type="button" className="btn btn-icon" onClick={() => setEditDns(r)} title={t('common.edit')}>
                             <Pencil size={12} />
                           </button>
                           <button
                             type="button"
-                            className="btn btn-icon btn-danger-ghost"
+                            className="btn btn-icon btn-danger-ghost" title={t('common.delete')}
                             onClick={() =>
                               setConfirmDel({
                                 label: `${r.record_type} ${r.name}`,
@@ -1193,16 +1132,17 @@ export function DomainHubTabs({
                       </td>
                     </tr>
                   ))}
-                  {dnsRecords.length === 0 && (
+                  {visibleDNS.length === 0 && (
                     <tr>
                       <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>
-                        {t('hub.emptyDns')}
+                        {unavailable('hub.subDnsRecords') ? '—' : dnsRecords.length ? t('workspace.noMatch') : t('hub.emptyDns')}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
       )}
@@ -1215,10 +1155,10 @@ export function DomainHubTabs({
         <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <div className="tabs">
-              <button type="button" className={`tab-btn ${appsSub === 'wp' ? 'active' : ''}`} onClick={() => setAppsSub('wp')}>
+              <button type="button" className={`tab-btn ${appsSub === 'wp' ? 'active' : ''}`} onClick={() => onChangeTab('apps')}>
                 WordPress ({wpSites.length})
               </button>
-              <button type="button" className={`tab-btn ${appsSub === 'git' ? 'active' : ''}`} onClick={() => setAppsSub('git')}>
+              <button type="button" className={`tab-btn ${appsSub === 'git' ? 'active' : ''}`} onClick={() => onChangeTab('git')}>
                 Git Auto-Deploy ({gitDeploys.length})
               </button>
             </div>
@@ -1241,7 +1181,7 @@ export function DomainHubTabs({
                     <th>Site</th>
                     <th>Version</th>
                     <th>Admin / DB</th>
-                    <th>Type</th>
+                    <th>{t('workspace.kind')}</th>
                     <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                   </tr>
                 </thead>
@@ -1675,7 +1615,7 @@ export function DomainHubTabs({
                   />
                   <span className="mono">display_errors = {phpIni.display_errors ? 'On' : 'Off'}</span>
                 </label>
-                <span className="badge mono">.user.ini → {domain.document_root}</span>
+                <span className="badge mono hub-path">.user.ini → {domain.document_root}</span>
               </div>
             </section>
           )}
@@ -1748,8 +1688,11 @@ export function DomainHubTabs({
             </div>
           </section>
 
-          <DomainSecurityAndLogs domain={domain} onPatchDomain={onPatchDomain} onToast={onToast} />
         </div>
+      )}
+
+      {tab === 'logs' && (
+        <DomainSecurityAndLogs domain={domain} onPatchDomain={onPatchDomain} onToast={onToast} />
       )}
 
       {/* ================================================================= */}
@@ -1808,23 +1751,9 @@ export function DomainHubTabs({
                   className="btn"
                   style={{ padding: '3px 9px', fontSize: 11.5 }}
                   disabled={actionBusy !== null}
-                  onClick={() =>
-                    void runAction('mail-dns-setup', async () => {
-                      const res = await api<{ cloudflare_synced?: number }>(
-                        `/api/v1/domains/${domain.id}/dns/apply-template`,
-                        { method: 'POST' },
-                      );
-                      onToast(
-                        res.cloudflare_synced
-                          ? `MX/SPF/DKIM/DMARC eklendi ve Cloudflare'e (${res.cloudflare_synced} kayıt) senkronlandı!`
-                          : 'MX/SPF/DKIM/DMARC DNS şablonu eklendi.',
-                      );
-                      await loadAll();
-                    })
-                  }
+                  onClick={() => setTemplateIP(dnsIP)}
                 >
-                  {actionBusy === 'mail-dns-setup' ? <Loader2 size={11} className="t-spin" /> : <Wand2 size={11} />}
-                  <span>1-Tık Mail DNS Kur</span>
+                  <Wand2 size={11} /> {t('workspace.template')}
                 </button>
               )}
             </div>
@@ -1977,14 +1906,14 @@ export function DomainHubTabs({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div className="tabs">
-              <button type="button" className={`tab-btn ${bkSub === 'backups' ? 'active' : ''}`} onClick={() => setBkSub('backups')}>
+              <button type="button" className={`tab-btn ${bkSub === 'backups' ? 'active' : ''}`} onClick={() => onChangeTab('backups')}>
                 {t('hub.subBackups')} ({backups.length})
               </button>
-              <button type="button" className={`tab-btn ${bkSub === 'crons' ? 'active' : ''}`} onClick={() => setBkSub('crons')}>
+              <button type="button" className={`tab-btn ${bkSub === 'crons' ? 'active' : ''}`} onClick={() => onChangeTab('crons')}>
                 Cron ({crons.length})
               </button>
               {pluginSlotsCount > 0 && (
-                <button type="button" className={`tab-btn ${bkSub === 'plugins' ? 'active' : ''}`} onClick={() => setBkSub('plugins')}>
+                <button type="button" className={`tab-btn ${bkSub === 'plugins' ? 'active' : ''}`} onClick={() => onChangeTab('plugins')}>
                   {t('nav.plugins')} ({pluginSlotsCount})
                 </button>
               )}
@@ -2097,13 +2026,13 @@ export function DomainHubTabs({
           {bkSub === 'backups' && (
             <section className="card">
               <div className="table-wrap">
-                <table className="table">
+                <table className="table hub-snapshots">
                   <thead>
                     <tr>
                       <th>Snapshot</th>
-                      <th>Scope / Target</th>
-                      <th>Size</th>
-                      <th>Date</th>
+                      <th>{t('workspace.scope')}</th>
+                      <th>{t('workspace.size')}</th>
+                      <th>{t('workspace.date')}</th>
                       <th style={{ textAlign: 'right' }}>{t('services.actions')}</th>
                     </tr>
                   </thead>
@@ -2111,9 +2040,9 @@ export function DomainHubTabs({
                     {backups.map((b) => (
                       <tr key={b.id}>
                         <td className="mono"><strong>{b.snapshot_id}</strong></td>
-                        <td className="mono">{b.scope} · {b.target}</td>
+                        <td className="mono">{b.scope} · {b.target} · {b.engine}</td>
                         <td className="mono tabular">{b.size_mb.toFixed(1)} MB</td>
-                        <td className="mono" style={{ color: 'var(--text-muted)' }}>{b.created_at}</td>
+                        <td className="mono" style={{ color: 'var(--text-muted)' }}>{backupDate(b.created_at)}</td>
                         <td style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
                             <RestoreBackup backup={b} domain={domain} refresh={loadAll} disabled={actionBusy !== null} />
@@ -2226,6 +2155,7 @@ export function DomainHubTabs({
                 method: 'POST',
                 body: JSON.stringify({ record_type: dnsType, name: dnsName, value: dnsVal, ttl: dnsTTL, priority: dnsPrio }),
               });
+              setDnsQuery('');
               setDnsModal(false);
               onToast(t('modules.dnsAdded'));
               await loadAll();
@@ -2244,7 +2174,7 @@ export function DomainHubTabs({
           </div>
           <label className="field">
             <FieldLabel label="Value" />
-            <input className="input mono" placeholder={serverIP} value={dnsVal} onChange={(e) => setDnsVal(e.target.value)} required />
+            <input className="input mono" placeholder={dnsType === 'A' ? t('workspace.publicIP') : ''} value={dnsVal} onChange={(e) => setDnsVal(e.target.value)} required />
           </label>
           <div className="form-grid-2">
             <label className="field">

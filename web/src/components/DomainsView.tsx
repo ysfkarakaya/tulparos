@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Archive,
-  ArrowLeft,
   Code2,
   Copy,
   CornerDownRight,
@@ -11,12 +10,10 @@ import {
   FolderOpen,
   GitFork,
   Globe,
-  HardDrive,
   KeyRound,
   Layers,
   List,
   Loader2,
-  Lock,
   Network,
   Plus,
   Search,
@@ -24,11 +21,11 @@ import {
   Sliders,
   Sparkles,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import type { ActiveSlotItem, DomainItem, PreviewConfig, RuntimeVersion, SSHKeyItem } from '../types';
 import { DomainFileManager } from './DomainFileManager';
-import { DomainHubTabs, type DomainHubCounts, type DomainHubTabId } from './DomainHubTabs';
+import { HubHeader, hubSection, type HubRoute } from './HubHeader';
+import { DomainHubTabs } from './DomainHubTabs';
 import { PluginSlotList } from './PluginSlot';
 import { CreatePreviewSiteModal, DomainPreviewBanner, PreviewSettingsModal } from './PreviewPublishingKit';
 import { SiteRouterControl } from './SiteRouterControl';
@@ -59,33 +56,7 @@ export function DomainsView({
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeVersion[]>([]);
   const [selected, setSelected] = useState<DomainItem | null>(null);
-  const normalizeHubTab = (raw?: string): DomainHubTabId => {
-    switch (raw) {
-      case 'overview':
-      case 'subdomains':
-      case 'files':
-      case 'web':
-      case 'dns':
-      case 'databases':
-      case 'mail':
-      case 'apps':
-      case 'backups':
-        return raw;
-      case 'ssh':
-        return 'files';
-      case 'deploy':
-        return 'apps';
-      case 'services':
-        return 'mail';
-      case 'settings':
-        return 'web';
-      case 'plugins':
-        return 'backups';
-      default:
-        return 'overview';
-    }
-  };
-  const [hubTab, setHubTab] = useState<DomainHubTabId>(() => normalizeHubTab(routeTab));
+  const hubTab = hubSection(routeTab);
   const [domainQuery, setDomainQuery] = useState('');
   const [listFilter, setListFilter] = useState<'all' | 'primary' | 'sub' | 'php' | 'proxy' | 'maint'>('all');
   const [groupedView, setGroupedView] = useState(true);
@@ -93,11 +64,6 @@ export function DomainsView({
   const [bulkPhpVer, setBulkPhpVer] = useState('8.3');
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  const [hubCounts, setHubCounts] = useState<DomainHubCounts>({
-    subdomains: 0, dns: 0, mail: 0, databases: 0, tunnels: 0, backups: 0, sftp: 0, wp: 0, git: 0, redirects: 0, crons: 0,
-  });
-  const [filesCount, setFilesCount] = useState(0);
-  const [diskInfo, setDiskInfo] = useState<{ size_mb: number; file_count: number } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [previewCreateOpen, setPreviewCreateOpen] = useState(false);
   const [previewSettingsOpen, setPreviewSettingsOpen] = useState(false);
@@ -134,12 +100,9 @@ export function DomainsView({
     if (res.ok) {
       const list = ((await res.json()) as { domains: DomainItem[] }).domains || [];
       setDomains(list);
-      if (selected) {
-        const fresh = list.find((d) => d.id === selected.id) || null;
-        setSelected(fresh);
-      }
+      setSelected(current => current && (list.find(d => d.id === current.id) ?? null));
     }
-  }, [selected]);
+  }, []);
 
   const loadRuntimes = useCallback(async () => {
     const res = await fetch('/api/v1/runtimes');
@@ -213,17 +176,14 @@ export function DomainsView({
   useEffect(() => {
     if (!routeSub) {
       setSelected(null);
-    } else if (domains.length > 0) {
+    } else {
       const match = domains.find((d) => d.name.toLowerCase() === routeSub.toLowerCase() || d.id === routeSub) || null;
       setSelected(match);
     }
-    setHubTab(normalizeHubTab(routeTab));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeSub, routeTab, domains]);
+  }, [routeSub, domains]);
 
-  const openDomain = (d: DomainItem, tab: DomainHubTabId = 'overview') => {
+  const openDomain = (d: DomainItem, tab: HubRoute = 'overview') => {
     setSelected(d);
-    setHubTab(tab);
     onRouteChange?.(d.name, tab === 'overview' ? undefined : tab);
   };
 
@@ -232,26 +192,11 @@ export function DomainsView({
     onRouteChange?.(undefined, undefined);
   };
 
-  const changeHubTab = (tab: DomainHubTabId) => {
-    setHubTab(tab);
+  const changeHubTab = (tab: HubRoute) => {
     if (selected) {
       onRouteChange?.(selected.name, tab === 'overview' ? undefined : tab);
     }
   };
-
-  const loadCaddyfile = useCallback(async (domainId: string) => {
-    const res = await fetch(`/api/v1/domains/${domainId}/caddyfile`);
-    if (res.ok) setCaddyfile(((await res.json()) as { caddyfile: string }).caddyfile);
-  }, []);
-
-  const loadDiskInfo = useCallback(async (domainId: string) => {
-    const res = await fetch(`/api/v1/domains/${domainId}/disk`);
-    if (res.ok) {
-      const d = (await res.json()) as { size_mb: number; file_count: number };
-      setDiskInfo(d);
-      setFilesCount(d.file_count || 0);
-    }
-  }, []);
 
   const loadSSHKeys = useCallback(async () => {
     const res = await fetch('/api/v1/ssh-keys');
@@ -260,10 +205,15 @@ export function DomainsView({
 
   useEffect(() => {
     if (!selected) return;
-    void loadCaddyfile(selected.id);
-    void loadDiskInfo(selected.id);
+    const controller = new AbortController();
+    setCaddyfile('');
+    void fetch(`/api/v1/domains/${selected.id}/caddyfile`, { signal: controller.signal })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (!controller.signal.aborted) setCaddyfile(data?.caddyfile || ''); })
+      .catch(() => {});
     void loadSSHKeys();
-  }, [selected, loadCaddyfile, loadDiskInfo, loadSSHKeys]);
+    return () => controller.abort();
+  }, [selected, loadSSHKeys]);
 
   const handleCreate = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -353,18 +303,19 @@ export function DomainsView({
 
   const patchDomain = async (patch: Partial<DomainItem>) => {
     if (!selected) return;
-    const merged = { ...selected, ...patch };
-    const res = await fetch(`/api/v1/domains/${selected.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(merged),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/v1/domains/${selected.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...selected, ...patch }),
+      });
+      if (!res.ok) throw new Error();
       const data = (await res.json()) as { domain: DomainItem };
-      setSelected(data.domain);
-      void loadCaddyfile(data.domain.id);
+      setSelected(current => current?.id === data.domain.id ? data.domain : current);
       void loadDomains();
       onToast(t('domains.updatedOk'));
+    } catch {
+      onToast(t('workspace.updateError'));
     }
   };
 
@@ -608,15 +559,8 @@ export function DomainsView({
       </section>
     );
 
-    const renderFilesSlot = () => (
-      <DomainFileManager
-        domain={selected}
-        onToast={onToast}
-        onFilesCountChange={(n) => {
-          setFilesCount(n);
-          void loadDiskInfo(selected.id);
-        }}
-      />
+    const renderFilesSlot = (refreshDisk: () => void) => (
+      <DomainFileManager domain={selected} onToast={onToast} onFilesCountChange={refreshDisk} />
     );
 
     const renderSshSlot = () => (
@@ -674,148 +618,37 @@ export function DomainsView({
     );
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Modern Domain Identity Bar with Instant Domain Switcher + Persistent Status Strip */}
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '14px 16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn" style={{ padding: '5px 9px' }} onClick={closeDomain} title={t('nav.domains')}>
-                <ArrowLeft size={13} />
-              </button>
-              <span className={`dot ${selected.maintenance_mode ? 'dot-warn' : 'dot-ok dot-pulse'}`} />
-              {domains.length > 1 ? (
-                <Select
-                  mono
-                  size="sm"
-                  width={235}
-                  value={selected.id}
-                  onChange={(nextId) => {
-                    const target = domains.find((d) => d.id === nextId);
-                    if (target) openDomain(target, hubTab);
-                  }}
-                  options={domains.map((d) => ({
-                    value: d.id,
-                    label: d.name,
-                    badge: `${d.runtime_type.toUpperCase()} ${d.runtime_version || ''}`.trim(),
-                  }))}
-                />
-              ) : (
-                <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700 }} className="mono">{selected.name}</h1>
-              )}
-              <a
-                href={`https://${selected.name}`}
-                target="_blank"
-                rel="noreferrer"
-                className="badge badge-accent mono"
-                style={{ textDecoration: 'none', padding: '4px 9px' }}
-              >
-                <span>https://{selected.name}</span>
-                <ExternalLink size={10} />
-              </a>
-              <button
-                type="button"
-                className="badge mono"
-                style={{ fontSize: 11, cursor: 'pointer', border: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)' }}
-                onClick={() => changeHubTab('web')}
-                title="Runtime / PHP ayarlarına git"
-              >
-                {selected.runtime_type.toUpperCase()} {selected.runtime_version}
-              </button>
-              {selected.ssl_enabled && (
-                <span className="badge badge-ok" style={{ fontSize: 11 }}>
-                  <Lock size={10} /> SSL
-                </span>
-              )}
-              {diskInfo && (
-                <span className="badge mono tabular" style={{ fontSize: 11 }} title="Site disk kullanımı ve dosya sayısı">
-                  <HardDrive size={10} /> {diskInfo.size_mb < 0.1 ? '<0.1' : diskInfo.size_mb.toFixed(1)} MB · {diskInfo.file_count} dosya
-                </span>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setClonePrefix('staging');
-                  setCloneCopyFiles(true);
-                  setCloneAutoPub(cfConnected);
-                  setCloneOpen(true);
-                }}
-                title="Bu siteyi dosya ve ayarlarıyla yeni bir alt domaine klonla (Staging)"
-              >
-                <GitFork size={12} />
-                <span>Klonla (Staging)</span>
-              </button>
-              <button
-                type="button"
-                className={`btn ${selected.maintenance_mode ? 'btn-primary' : ''}`}
-                onClick={() => void patchDomain({ maintenance_mode: !selected.maintenance_mode })}
-                title={t('tips.maintenanceMode')}
-              >
-                <Wrench size={12} />
-                {selected.maintenance_mode ? t('hub.maintStatus') : t('hub.liveStatus')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-icon btn-danger-ghost"
-                onClick={() => setConfirmDelDom(selected)}
-                title={t('common.delete')}
-              >
-                <Trash2 size={12} />
-              </button>
-            </div>
-          </div>
-
-          <div className="tabs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
-            <button type="button" className={`tab-btn ${hubTab === 'overview' ? 'active' : ''}`} onClick={() => changeHubTab('overview')}>
-              {t('hub.tabOverview')}
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'subdomains' ? 'active' : ''}`} onClick={() => changeHubTab('subdomains')}>
-              {t('hub.tabSubdomains')} ({hubCounts.subdomains})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'files' ? 'active' : ''}`} onClick={() => changeHubTab('files')}>
-              {t('hub.tabFilesSftp')} ({filesCount})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'web' ? 'active' : ''}`} onClick={() => changeHubTab('web')}>
-              {t('hub.tabWebPhp')}
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'dns' ? 'active' : ''}`} onClick={() => changeHubTab('dns')}>
-              {t('hub.tabDns')} ({hubCounts.dns})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'databases' ? 'active' : ''}`} onClick={() => changeHubTab('databases')}>
-              {t('hub.tabDb')} ({hubCounts.databases})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'mail' ? 'active' : ''}`} onClick={() => changeHubTab('mail')}>
-              {t('hub.tabMail')} ({hubCounts.mail})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'apps' ? 'active' : ''}`} onClick={() => changeHubTab('apps')}>
-              {t('hub.tabApps')} ({hubCounts.wp + hubCounts.git})
-            </button>
-            <button type="button" className={`tab-btn ${hubTab === 'backups' ? 'active' : ''}`} onClick={() => changeHubTab('backups')}>
-              {t('hub.tabBackupsCron')} ({hubCounts.backups + hubCounts.crons})
-            </button>
-          </div>
-        </section>
+      <div className="domain-hub" key={selected.id}>
+        <HubHeader domain={selected} domains={domains} tab={hubTab}
+          onClose={closeDomain} onTab={changeHubTab}
+          onSwitch={target => onRouteChange?.(target.name, routeTab)}
+          onClone={() => {
+            setClonePrefix('staging');
+            setCloneCopyFiles(true);
+            setCloneAutoPub(cfConnected);
+            setCloneOpen(true);
+          }}
+          onMaintenance={() => patchDomain({ maintenance_mode: !selected.maintenance_mode })}
+          onDelete={() => setConfirmDelDom(selected)}
+        />
 
         <DomainPreviewBanner
+          compact={hubTab !== 'overview'}
           domain={selected}
           cfConnected={cfConnected}
           isAdmin={isAdmin}
           onToast={onToast}
           onSwapped={(updated) => {
             setSelected(updated);
-            onRouteChange?.(updated.name, hubTab === 'overview' ? undefined : hubTab);
+            onRouteChange?.(updated.name, routeTab);
             void loadDomains();
-            void loadCaddyfile(updated.id);
           }}
         />
 
         <DomainHubTabs
           domain={selected}
           tab={hubTab}
-          filesCount={filesCount}
+          route={routeTab}
           sshCount={sshKeys.length}
           pluginSlotsCount={domainPluginSlots.length}
           renderFilesSlot={renderFilesSlot}
@@ -827,7 +660,6 @@ export function DomainsView({
           onOpenDomain={(sub) => openDomain(sub)}
           onReloadDomains={loadDomains}
           onToast={onToast}
-          onCountsChange={setHubCounts}
         />
 
         {/* Clone to Subdomain (Staging) Modal */}

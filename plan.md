@@ -607,6 +607,9 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Sürüm denetimli kayıt, yeni dosya çakışması ve kaydedilmemiş sekme uyarıları
 
 ## Panel tasarımı
+- [x] Domain Hub genel bakışı, 10 bölüm, adreslenebilir alt sekmeler ve dar ekranlarda bölüm seçimi
+- [x] DNS arama, değer kopyalama, IPv4 doğrulamalı şablon ve mobil DNS ile yedek listeleri
+- [x] Güvenlik Merkezi ve TulparOS güncellemelerinde ortak açık ve koyu tema sekmeleri
 - [x] İçerik kartları, tablolar, sekmeler, form kontrolleri ve işlem menüleri
 - [x] Dar ekranlarda hesap, domain ve paket kartları
 - [x] Mobil üst menü, ekran içinde kalan açılır listeler ve kısa Hızlı etiketi

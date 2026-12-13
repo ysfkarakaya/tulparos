@@ -567,44 +567,24 @@ export function EcosystemView({ page, currentUser, routeTab, onTabChange, onToas
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Unified Security Center Header & Tabs */}
-        <section className="card" style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <ShieldCheck size={18} color="var(--status-ok)" />
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 14.5 }}>{t('eco.secTitle')}</div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                {isAdmin
-                  ? 'Güvenlik Skoru, Giriş Kalkanı & Telegram Bot, Güvenlik Duvarı, Uyarılar ve Aktif Oturumlar tek merkezde.'
-                  : t('eco.secSub')}
-              </div>
-            </div>
+        <section className="card security-heading">
+          <div className="section-head">
+            <h2 className="section-title"><ShieldCheck size={18} /> {t('nav.security')}</h2>
+            {advisor && <span className="badge badge-accent mono tabular">{advisor.score} / 100 · {advisor.grade}</span>}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="tabs">
-              <button type="button" className={`tab ${secTab === 'advisor' ? 'active' : ''}`} onClick={() => setSecurityTab('advisor')}>
-                <ShieldCheck size={12} /> Skor &amp; Öneriler
-              </button>
-              {isAdmin && (
-                <button type="button" className={`tab ${secTab === 'shield' ? 'active' : ''}`} onClick={() => setSecurityTab('shield')}>
-                  <KeyRound size={12} /> Giriş Kalkanı &amp; Telegram
+          <nav className="tabs security-tabs" aria-label={t('nav.security')}>
+            {([
+              ['advisor', ShieldCheck], ['shield', KeyRound], ['firewall', Flame], ['alerts', Bell],
+            ] as const).map(([id, Icon]) => {
+              if (!isAdmin && (id === 'shield' || id === 'firewall')) return null;
+              return (
+                <button type="button" key={id} className={`tab-btn ${secTab === id ? 'active' : ''}`}
+                  aria-current={secTab === id ? 'page' : undefined} onClick={() => setSecurityTab(id)}>
+                  <Icon size={15} />{t('workspace.' + id)}
                 </button>
-              )}
-              {isAdmin && (
-                <button type="button" className={`tab ${secTab === 'firewall' ? 'active' : ''}`} onClick={() => setSecurityTab('firewall')}>
-                  <Flame size={12} /> Güvenlik Duvarı
-                </button>
-              )}
-              <button type="button" className={`tab ${secTab === 'alerts' ? 'active' : ''}`} onClick={() => setSecurityTab('alerts')}>
-                <Bell size={12} /> Uyarılar &amp; Oturumlar
-              </button>
-            </div>
-            {advisor && (
-              <span className="badge badge-ok mono tabular" style={{ fontSize: 12.5, padding: '4px 9px' }}>
-                {advisor.score} / 100 · {advisor.grade}
-              </span>
-            )}
-          </div>
+              );
+            })}
+          </nav>
         </section>
 
         {secTab === 'shield' && isAdmin && <AccessShieldPanel onToast={onToast} />}
