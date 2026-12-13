@@ -66,7 +66,7 @@ func resolvePHP(ctx context.Context, root, channel string, cgiOnly bool) (string
 	if !phpChannel.MatchString(channel) {
 		return "", false, false
 	}
-	candidates := []string{"php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64"}
+	candidates := []string{"php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64", "frankenphp-linux-aarch64"}
 	for _, name := range candidates {
 		cgi := name == "php-cgi"
 		if cgiOnly && !cgi {

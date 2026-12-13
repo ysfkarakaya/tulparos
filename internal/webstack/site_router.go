@@ -496,6 +496,42 @@ func (r *SiteRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	if matched == nil && (req.URL.Path == "/phpmyadmin" || strings.HasPrefix(req.URL.Path, "/phpmyadmin/")) {
+		r.mu.Lock()
+		pLookup := r.pmaLookup
+		r.mu.Unlock()
+		if pLookup != nil {
+			if pmaRoot, ok := pLookup(req.Context()); ok && pmaRoot != "" {
+				if req.URL.Path == "/phpmyadmin" {
+					target := "/phpmyadmin/"
+					if req.URL.RawQuery != "" {
+						target += "?" + req.URL.RawQuery
+					}
+					http.Redirect(rec, req, target, http.StatusMovedPermanently)
+					return
+				}
+				cloned := req.Clone(req.Context())
+				u2 := *req.URL
+				u2.Path = strings.TrimPrefix(req.URL.Path, "/phpmyadmin")
+				if u2.Path == "" {
+					u2.Path = "/"
+				}
+				cloned.URL = &u2
+				pmaDom := &core.Domain{
+					ID:              "pma-local",
+					UserID:          "admin",
+					Name:            host,
+					RuntimeType:     "php",
+					RuntimeVersion:  "8.3",
+					DocumentRoot:    pmaRoot,
+					SecurityHeaders: true,
+				}
+				r.serveDocumentRoot(rec, cloned, pmaDom, true)
+				return
+			}
+		}
+	}
+
 	if matched == nil && (strings.HasPrefix(host, "pma.") || strings.HasPrefix(host, "phpmyadmin.")) {
 		baseDomain := strings.TrimPrefix(strings.TrimPrefix(host, "phpmyadmin."), "pma.")
 		r.mu.Lock()
@@ -700,7 +736,21 @@ func (r *SiteRouter) serveDocumentRoot(w http.ResponseWriter, req *http.Request,
 		}
 		target = found
 	} else if err != nil {
-		// SPA fallback if static index.html exists (symlink-checked)
+		// Front-controller fallback: index.php for PHP apps (WordPress/Laravel pretty URLs) or index.html for SPAs
+		if dom.RuntimeType == "php" {
+			if idx, idxErr := filemgr.SafeJoin(rootAbs, "index.php"); idxErr == nil {
+				if st, iErr := os.Stat(idx); iErr == nil && !st.IsDir() {
+					if !isAdminOwner {
+						http.Error(w, "403 Forbidden — PHP execution via built-in SiteRouter is restricted to admin-owned domains until per-tenant OS user / PHP-FPM isolation is enabled", http.StatusForbidden)
+						return
+					}
+					if phpBin, isCGI, ok := resolvePHP(req.Context(), r.runtimesDir, dom.RuntimeVersion, false); ok {
+						r.execPHPFile(w, req, phpBin, isCGI, rootAbs, idx, dom.PHPSettings)
+						return
+					}
+				}
+			}
+		}
 		if dom.RuntimeType == "static" {
 			if idx, idxErr := filemgr.SafeJoin(rootAbs, "index.html"); idxErr == nil {
 				if st, iErr := os.Stat(idx); iErr == nil && !st.IsDir() {

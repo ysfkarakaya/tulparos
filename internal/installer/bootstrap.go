@@ -219,6 +219,19 @@ func (m *Manager) BootstrapStackComponent(ctx context.Context, manifest *Manifes
 	case "mariadb":
 		bin := FindBinaryInTree(compDir, "mariadbd", "mysqld")
 		initBin := FindBinaryInTree(compDir, "mariadb-install-db", "mysql_install_db")
+		// On linux/arm64 where MariaDB Foundation doesn't ship bintar, fall back to system mariadbd
+		if bin == "" && runtime.GOOS == "linux" {
+			if p, err := exec.LookPath("mariadbd"); err == nil {
+				bin = p
+			} else if p, err := exec.LookPath("mysqld"); err == nil {
+				bin = p
+			}
+		}
+		if initBin == "" && runtime.GOOS == "linux" {
+			if p, err := exec.LookPath("mariadb-install-db"); err == nil {
+				initBin = p
+			}
+		}
 		res.BinaryPath = bin
 		mariaData := filepath.Join(dataDir, "mariadb")
 		_ = os.MkdirAll(mariaData, 0o750)
@@ -504,9 +517,38 @@ secret = "%s"
 		return res, nil
 
 	case "php":
-		bin := FindBinaryInTree(compDir, "php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64")
+		bin := FindBinaryInTree(compDir, "php-cgi", "php", "frankenphp", "frankenphp-linux-x86_64", "frankenphp-linux-aarch64")
 		res.BinaryPath = bin
 		res.Detail = "PHP 8.3 runtime ready (" + filepath.Base(bin) + ")"
+		return res, nil
+
+	case "restic":
+		// Restic archives extract as `restic_X.Y.Z_linux_amd64` or `restic_X.Y.Z_windows_amd64.exe`;
+		// normalize into <root>/bin/restic(.exe) so backup jobs always find `restic` directly.
+		var found string
+		_ = filepath.Walk(compDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info == nil || info.IsDir() || found != "" {
+				return nil
+			}
+			base := strings.ToLower(info.Name())
+			if strings.HasPrefix(base, "restic") && !strings.HasSuffix(base, ".bz2") && !strings.HasSuffix(base, ".zip") {
+				found = path
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		res.BinaryPath = found
+		if found != "" {
+			binName := "restic"
+			if runtime.GOOS == "windows" {
+				binName = "restic.exe"
+			}
+			target := filepath.Join(rootDir, "bin", binName)
+			if err := copyFile(found, target, 0o755); err == nil {
+				res.BinaryPath = target
+			}
+		}
+		res.Detail = "Restic backup binary normalized into bin/restic"
 		return res, nil
 
 	case "phpmyadmin":

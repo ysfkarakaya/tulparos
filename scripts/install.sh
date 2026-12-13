@@ -42,13 +42,23 @@ log "Checking system prerequisites (${OS}/${ARCH})..."
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq >/dev/null 2>&1 || true
-  apt-get install -y -qq curl tar ca-certificates libncurses6 >/dev/null 2>&1 || true
+  apt-get install -y -qq curl tar xz-utils ca-certificates libncurses6 >/dev/null 2>&1 || true
   # MariaDB binary requires libaio1t64 (Ubuntu 24.04+) or libaio1 (older Debian/Ubuntu)
   apt-get install -y -qq libaio1t64 >/dev/null 2>&1 || apt-get install -y -qq libaio1 >/dev/null 2>&1 || true
+  # Install php-cgi + standard extensions so Caddy FastCGI serves WordPress, phpMyAdmin & Roundcube with full HTTP/POST/Cookie SAPI
+  apt-get install -y -qq php-cgi php-mysql php-mbstring php-xml php-curl php-zip php-gd php-intl >/dev/null 2>&1 || true
+  if [[ "$ARCH" == "arm64" ]]; then
+    apt-get install -y -qq mariadb-server >/dev/null 2>&1 || true
+    systemctl disable --now mariadb >/dev/null 2>&1 || true
+  fi
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q curl tar ca-certificates libaio ncurses-compat-libs >/dev/null 2>&1 || true
+  dnf install -y -q curl tar xz ca-certificates libaio ncurses-compat-libs php-cli php-mysqlnd php-mbstring php-xml php-gd php-intl php-zip >/dev/null 2>&1 || true
+  if [[ "$ARCH" == "arm64" ]]; then
+    dnf install -y -q mariadb-server >/dev/null 2>&1 || true
+    systemctl disable --now mariadb >/dev/null 2>&1 || true
+  fi
 elif command -v yum >/dev/null 2>&1; then
-  yum install -y -q curl tar ca-certificates libaio >/dev/null 2>&1 || true
+  yum install -y -q curl tar xz ca-certificates libaio php-cli php-mysqlnd php-mbstring php-xml >/dev/null 2>&1 || true
 fi
 
 for bin in curl tar sha256sum; do

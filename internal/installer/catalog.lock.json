@@ -31,6 +31,10 @@
         "linux/amd64": {
           "url": "https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_amd64.tgz",
           "sha256": "2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_arm64.tgz",
+          "sha256": "73a5bf107c9791d57741ccd59ad138ab00bcd5bb3f62e2e28c999f5c047334a4"
         }
       }
     },
@@ -45,6 +49,10 @@
         "linux/amd64": {
           "url": "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2",
           "sha256": "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_arm64.bz2",
+          "sha256": "1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef"
         }
       }
     },
@@ -59,6 +67,10 @@
         "linux/amd64": {
           "url": "https://github.com/drakkan/sftpgo/releases/download/v2.8.0/sftpgo_v2.8.0_linux_x86_64.tar.xz",
           "sha256": "1a22f306edee957848486ec19ee8fb883df546b9b65ff7fab9ffa1dc316c1c55"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/drakkan/sftpgo/releases/download/v2.8.0/sftpgo_v2.8.0_linux_arm64.tar.xz",
+          "sha256": "9efd96810c2797695f9e23a17903691fde1ccd5a7093ff9969fe8fac7e452d2a"
         }
       }
     },
@@ -73,6 +85,10 @@
         "linux/amd64": {
           "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.2.4/stalwart-x86_64-unknown-linux-gnu.tar.gz",
           "sha256": "4e81b666be57e99945b151de8dfca69c491e0feba64b8af98485a520acc5dc7d"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.2.4/stalwart-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "bb185799bd07d8c0b5f70b9505872f1916b8e10b805a794733e129e9cf9b8ed4"
         }
       }
     },
@@ -87,6 +103,10 @@
         "linux/amd64": {
           "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64",
           "sha256": "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64",
+          "sha256": "113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373"
         }
       }
     },
@@ -115,6 +135,10 @@
         "linux/amd64": {
           "url": "https://github.com/php/frankenphp/releases/download/v1.14.1/frankenphp-linux-x86_64",
           "sha256": "7effb0b087cb6a3489d8364f4ae9307eadd9284d494ad146a743a104a400bc40"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/php/frankenphp/releases/download/v1.14.1/frankenphp-linux-aarch64",
+          "sha256": "3dc20844b2cc67669fb861c86a67e5e05232e7548304e70e3cf48f8b187b4f4a"
         }
       }
     },

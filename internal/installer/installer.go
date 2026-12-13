@@ -160,7 +160,31 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		_ = manifest.Save()
 	}
 
-	// 5. Register TulparOS-Core OS service.
+	// 5. Optional hosting stack profile provisioning (--profile minimal|web|full)
+	// Provision & bootstrap stack BEFORE starting TulparOS-Core so Watchdog sees all stack services
+	// in install-manifest.json and tulpar.db already holds MariaDB/Stalwart/SFTPGo vault credentials & PHP!
+	if profile := strings.ToLower(strings.TrimSpace(opts.Profile)); profile != "" && profile != "core" {
+		comps, pErr := ProfileComponents(profile)
+		if pErr != nil {
+			return nil, pErr
+		}
+		manifest.StackProfile = profile
+		for _, comp := range comps {
+			if _, _, cErr := InstallStackComponent(ctx, absRoot, comp, nil); cErr != nil {
+				return nil, fmt.Errorf("install stack component %s: %w", comp, cErr)
+			}
+			manifest.RecordStackComponent(comp)
+			if _, bErr := m.BootstrapStackComponent(ctx, manifest, absRoot, comp, opts.RegisterService, opts.AddFirewall, m.adapter.Mode() != "sandbox"); bErr != nil {
+				return nil, fmt.Errorf("bootstrap stack component %s: %w", comp, bErr)
+			}
+			if opts.OnStackComponent != nil {
+				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
+			}
+			_ = manifest.Save()
+		}
+	}
+
+	// 6. Register & start TulparOS-Core OS service last so it boots with the complete stack & manifest ready.
 	if opts.RegisterService {
 		svcName := "TulparOS-Core"
 		spec := osadapter.ServiceSpec{
@@ -187,28 +211,6 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		}
 		manifest.RecordService(svcName)
 		_ = manifest.Save()
-	}
-
-	// 6. Optional hosting stack profile provisioning (--profile minimal|web|full)
-	if profile := strings.ToLower(strings.TrimSpace(opts.Profile)); profile != "" && profile != "core" {
-		comps, pErr := ProfileComponents(profile)
-		if pErr != nil {
-			return nil, pErr
-		}
-		manifest.StackProfile = profile
-		for _, comp := range comps {
-			if _, _, cErr := InstallStackComponent(ctx, absRoot, comp, nil); cErr != nil {
-				return nil, fmt.Errorf("install stack component %s: %w", comp, cErr)
-			}
-			manifest.RecordStackComponent(comp)
-			if _, bErr := m.BootstrapStackComponent(ctx, manifest, absRoot, comp, opts.RegisterService, opts.AddFirewall, m.adapter.Mode() != "sandbox"); bErr != nil {
-				return nil, fmt.Errorf("bootstrap stack component %s: %w", comp, bErr)
-			}
-			if opts.OnStackComponent != nil {
-				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
-			}
-			_ = manifest.Save()
-		}
 	}
 
 	if err := manifest.Save(); err != nil {
@@ -243,6 +245,9 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		}
 		if err := copyDirIfExists(filepath.Join(absRoot, "sites"), filepath.Join(backupDir, "sites")); err != nil {
 			return nil, fmt.Errorf("preserve sites: %w", err)
+		}
+		if err := copyDirIfExists(filepath.Join(absRoot, "data", "sites"), filepath.Join(backupDir, "sites")); err != nil {
+			return nil, fmt.Errorf("preserve data/sites: %w", err)
 		}
 		if err := copyDirIfExists(filepath.Join(absRoot, "data", "backups"), filepath.Join(backupDir, "backups")); err != nil {
 			return nil, fmt.Errorf("preserve backups: %w", err)

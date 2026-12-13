@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -102,7 +103,42 @@ func newUnlockCmd() *cobra.Command {
 	return cmd
 }
 
+func prependManagedBinPaths(dataDir string) {
+	if strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	rootDir := filepath.Dir(dataDir)
+	candidates := []string{
+		filepath.Join(rootDir, "bin"),
+		filepath.Join(rootDir, "services", "restic"),
+		filepath.Join(rootDir, "services", "caddy"),
+		filepath.Join(rootDir, "services", "mariadb", "bin"),
+	}
+	if matches, err := filepath.Glob(filepath.Join(rootDir, "services", "mariadb", "*", "bin")); err == nil {
+		candidates = append(candidates, matches...)
+	}
+	var prepend []string
+	for _, dir := range candidates {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			prepend = append(prepend, dir)
+		}
+	}
+	if len(prepend) == 0 {
+		return
+	}
+	cur := os.Getenv("PATH")
+	sep := string(os.PathListSeparator)
+	joined := strings.Join(prepend, sep)
+	if cur != "" {
+		joined += sep + cur
+	}
+	_ = os.Setenv("PATH", joined)
+}
+
 func runServer(ctx context.Context, cfg config.Config, safeMode bool) error {
+	if !cfg.Sandbox {
+		prependManagedBinPaths(cfg.DataDir)
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))

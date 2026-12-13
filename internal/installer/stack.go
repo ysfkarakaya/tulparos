@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -50,6 +51,12 @@ func InstallStackComponent(ctx context.Context, rootDir, name string, client *ht
 	}
 	art, ok := cat.Find(name, runtime.GOOS, runtime.GOARCH)
 	if !ok {
+		// MariaDB Foundation does not publish generic linux/arm64 bintars; allow system mariadbd installed by install.sh.
+		if name == "mariadb" && runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+			if _, err := exec.LookPath("mariadbd"); err == nil {
+				return "system-mariadbd", 0, nil
+			}
+		}
 		return "", 0, fmt.Errorf("no catalog artifact for %s on %s/%s", name, runtime.GOOS, runtime.GOARCH)
 	}
 	if len(strings.TrimSpace(art.SHA256)) != 64 {
