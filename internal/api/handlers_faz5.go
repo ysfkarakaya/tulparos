@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -32,6 +33,9 @@ func (s *Server) handleListTunnels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		DomainID       string `json:"domain_id"`
@@ -341,6 +345,16 @@ func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 		targetDomain = req.TargetDomain
 	}
 
+	targetDomain = strings.ToLower(strings.TrimSpace(targetDomain))
+	if targetDomain != "" && ac.User.Role != core.RoleAdmin {
+		var existingDomID string
+		if qErr := s.store.Reader.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE LOWER(name) = ?`, targetDomain).Scan(&existingDomID); qErr == nil && existingDomID != "" {
+			if _, ok := s.requireAuthorizedDomainID(w, r, existingDomID); !ok {
+				return
+			}
+		}
+	}
+
 	var (
 		job *modules.MigrationJob
 		err error
@@ -484,6 +498,9 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePingNode(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		CPUPct  float64 `json:"cpu_pct"`

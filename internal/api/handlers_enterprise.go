@@ -387,6 +387,9 @@ func (s *Server) handleSaveWebmailConfig(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleSendTestEmail(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	var req struct {
 		From string `json:"from"`
 		To   string `json:"to"`

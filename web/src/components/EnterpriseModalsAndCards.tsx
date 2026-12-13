@@ -519,13 +519,20 @@ export function DomainAppsAndProcesses({
   const [pAutoRestart, setPAutoRestart] = useState(true);
   const [logModal, setLogModal] = useState<{ title: string; lines: string[] } | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const [procAdminOnly, setProcAdminOnly] = useState(false);
 
   const load = useCallback(async () => {
     const [pRes, cRes] = await Promise.all([
       fetch(`/api/v1/apps/processes?domain_id=${domain.id}`),
       fetch('/api/v1/apps/catalog'),
     ]);
-    if (pRes.ok) setProcs(((await pRes.json()) as { processes: AppProcItem[] }).processes || []);
+    if (pRes.status === 403) {
+      setProcAdminOnly(true);
+      setProcs([]);
+    } else if (pRes.ok) {
+      setProcAdminOnly(false);
+      setProcs(((await pRes.json()) as { processes: AppProcItem[] }).processes || []);
+    }
     if (cRes.ok) setCatalog(((await cRes.json()) as { catalog: CatalogItem[] }).catalog || []);
   }, [domain.id]);
 
@@ -601,11 +608,18 @@ export function DomainAppsAndProcesses({
               Arka planda çalışan Node.js, Python veya özel uygulamaları yönet, şifreli <code>.env</code> ata ve otomatik proxy bağla.
             </div>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => setProcModal(true)}>
-            <Plus size={12} /> Uygulama Süreci Ekle
-          </button>
+          {!procAdminOnly && (
+            <button type="button" className="btn btn-primary" onClick={() => setProcModal(true)}>
+              <Plus size={12} /> Uygulama Süreci Ekle
+            </button>
+          )}
         </div>
 
+        {procAdminOnly ? (
+          <div className="notice" style={{ fontSize: 12 }}>
+            Güvenlik politikası gereği sunucu süreç yönetimi (PM2) yalnızca <strong>Yönetici (Admin)</strong> hesaplarına açıktır.
+          </div>
+        ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -701,6 +715,7 @@ export function DomainAppsAndProcesses({
             </tbody>
           </table>
         </div>
+        )}
       </section>
 
       {/* 1-Click App Catalog */}

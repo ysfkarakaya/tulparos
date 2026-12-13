@@ -18,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/installer"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 )
 
@@ -733,6 +735,10 @@ func (h *HostingService) runMigrationStream(ctx context.Context, userID, sourceP
 		if !strings.HasPrefix(target, absStaging+string(os.PathSeparator)) && target != absStaging {
 			return rollback(fmt.Errorf("zip-slip attempt blocked: %s", f.Name))
 		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(&logBuf, "SKIPPED symlink entry: %s\n", f.Name)
+			continue
+		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o750); err != nil {
 				return rollback(fmt.Errorf("mkdir %s: %w", f.Name, err))
@@ -1088,8 +1094,19 @@ func (h *HostingService) CreateAlertChannel(ctx context.Context, userID, provide
 	if provider != "telegram" && provider != "discord" && provider != "webhook" && provider != "email" {
 		return nil, errors.New("provider must be telegram, discord, webhook, or email")
 	}
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(target) == "" {
+	target = strings.TrimSpace(target)
+	if strings.TrimSpace(name) == "" || target == "" {
 		return nil, errors.New("name and target (chat ID / webhook URL / email) are required")
+	}
+	allowPrivate := false
+	var role string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, userID).Scan(&role); err == nil && role == core.RoleAdmin {
+		allowPrivate = true
+	}
+	if provider == "webhook" || provider == "discord" || (provider == "telegram" && (strings.HasPrefix(strings.ToLower(target), "http://") || strings.HasPrefix(strings.ToLower(target), "https://"))) {
+		if _, err := netguard.ValidateOutboundURL(target, allowPrivate); err != nil {
+			return nil, fmt.Errorf("alert target blocked by SSRF policy: %w", err)
+		}
 	}
 	if strings.TrimSpace(events) == "" {
 		events = "uptime,security,backup"
@@ -1106,22 +1123,23 @@ func (h *HostingService) CreateAlertChannel(ctx context.Context, userID, provide
 	_, err := h.store.Writer.ExecContext(ctx, `
 		INSERT INTO alert_channels (id, user_id, provider, name, target, secret_enc, events, enabled)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-	`, id, userID, provider, strings.TrimSpace(name), strings.TrimSpace(target), enc, events)
+	`, id, userID, provider, strings.TrimSpace(name), target, enc, events)
 	if err != nil {
 		return nil, err
 	}
 	return &AlertChannel{
 		ID: id, UserID: userID, Provider: provider, Name: strings.TrimSpace(name),
-		Target: strings.TrimSpace(target), Events: events, Enabled: true, HasSecret: enc != "",
+		Target: target, Events: events, Enabled: true, HasSecret: enc != "",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
 func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (string, error) {
-	var provider, name, target, secretEnc string
+	var provider, name, target, secretEnc, ownerRole string
 	if err := h.store.Reader.QueryRowContext(ctx, `
-		SELECT provider, name, target, secret_enc FROM alert_channels WHERE id = ?
-	`, id).Scan(&provider, &name, &target, &secretEnc); err != nil {
+		SELECT a.provider, a.name, a.target, a.secret_enc, COALESCE(u.role, '')
+		FROM alert_channels a LEFT JOIN users u ON u.id = a.user_id WHERE a.id = ?
+	`, id).Scan(&provider, &name, &target, &secretEnc, &ownerRole); err != nil {
 		return "", errors.New("alert channel not found")
 	}
 	secret := secretEnc
@@ -1130,7 +1148,14 @@ func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (strin
 			secret = dec
 		}
 	}
-	if _, err := DispatchAlertHTTP(ctx, nil, provider, target, secret, "TulparOS Alert Test", "Test notification from channel: "+name); err != nil {
+	allowPrivate := ownerRole == core.RoleAdmin
+	if provider == "webhook" || provider == "discord" || (provider == "telegram" && (strings.HasPrefix(strings.ToLower(target), "http://") || strings.HasPrefix(strings.ToLower(target), "https://"))) {
+		if _, err := netguard.ValidateOutboundURL(target, allowPrivate); err != nil {
+			return "", fmt.Errorf("alert target blocked by SSRF policy: %w", err)
+		}
+	}
+	safeClient := netguard.NewSafeHTTPClient(8*time.Second, allowPrivate)
+	if _, err := DispatchAlertHTTP(ctx, safeClient, provider, target, secret, "TulparOS Alert Test", "Test notification from channel: "+name); err != nil {
 		return "", fmt.Errorf("alert dispatch failed: %w", err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -1148,16 +1173,17 @@ func (h *HostingService) NotifyAlertChannels(ctx context.Context, title, message
 		}()
 	}
 	rows, err := h.store.Reader.QueryContext(ctx, `
-		SELECT id, provider, target, secret_enc FROM alert_channels WHERE enabled = 1
+		SELECT a.id, a.provider, a.target, a.secret_enc, COALESCE(u.role, '')
+		FROM alert_channels a LEFT JOIN users u ON u.id = a.user_id WHERE a.enabled = 1
 	`)
 	if err != nil {
 		return
 	}
-	type ch struct{ id, provider, target, sec string }
+	type ch struct{ id, provider, target, sec, role string }
 	var list []ch
 	for rows.Next() {
 		var c ch
-		if rows.Scan(&c.id, &c.provider, &c.target, &c.sec) == nil {
+		if rows.Scan(&c.id, &c.provider, &c.target, &c.sec, &c.role) == nil {
 			list = append(list, c)
 		}
 	}
@@ -1171,7 +1197,9 @@ func (h *HostingService) NotifyAlertChannels(ctx context.Context, title, message
 				sec = dec
 			}
 		}
-		if _, err := DispatchAlertHTTP(ctx, nil, c.provider, c.target, sec, title, message); err == nil {
+		allowPrivate := c.role == core.RoleAdmin
+		safeClient := netguard.NewSafeHTTPClient(8*time.Second, allowPrivate)
+		if _, err := DispatchAlertHTTP(ctx, safeClient, c.provider, c.target, sec, title, message); err == nil {
 			_, _ = h.store.Writer.ExecContext(ctx, `UPDATE alert_channels SET last_sent = ? WHERE id = ?`, now, c.id)
 		}
 	}

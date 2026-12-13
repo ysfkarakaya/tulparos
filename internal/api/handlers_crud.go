@@ -213,6 +213,9 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) {
 // --- Faz 5 Ecosystem Update / Delete Handlers ---
 
 func (s *Server) handleUpdateTunnel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	if !s.requireOwnedRow(w, r, "tunnels", id) {

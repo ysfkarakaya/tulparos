@@ -3,12 +3,35 @@ package webstack
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
 	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
+
+var (
+	validCaddyDomainRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,253}$`)
+	validCaddyVersionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,24}$`)
+)
+
+func hasUnsafeCaddyChars(v string) bool {
+	return strings.ContainsAny(v, "\r\n\t\x00{}\";`")
+}
+
+func validateCaddyToken(name, val string) (string, error) {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return "", nil
+	}
+	if hasUnsafeCaddyChars(v) || strings.Contains(v, " ") {
+		return "", fmt.Errorf("invalid %s for Caddyfile: unsafe characters", name)
+	}
+	return v, nil
+}
 
 // SiteRedirect represents an HTTP redirect rendered into Caddyfile.
 type SiteRedirect struct {
@@ -29,6 +52,7 @@ type SiteConfig struct {
 	MaintenanceMode  bool
 	SecurityHeaders  bool
 	DirectoryListing bool
+	NoIndex          bool
 	IPAddress        string
 	Redirects        []SiteRedirect
 }
@@ -53,33 +77,59 @@ func NewCaddyDriver(bus *hooks.Bus) *CaddyDriver {
 func (d *CaddyDriver) Name() string { return "caddy" }
 
 func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, error) {
-	address := s.Domain
+	domain := strings.TrimSpace(s.Domain)
+	if !validCaddyDomainRe.MatchString(domain) {
+		return "", fmt.Errorf("invalid domain for Caddyfile: %q", s.Domain)
+	}
+	address := domain
 	if !s.SSLEnabled {
-		address = "http://" + s.Domain
+		address = "http://" + domain
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Managed by TulparOS CaddyDriver (%s)\n", runtime.GOOS)
 	fmt.Fprintf(&b, "%s {\n", address)
 
-	if s.IPAddress != "" && s.IPAddress != "0.0.0.0" {
-		fmt.Fprintf(&b, "\tbind %s\n", s.IPAddress)
+	if ipStr := strings.TrimSpace(s.IPAddress); ipStr != "" && ipStr != "0.0.0.0" {
+		if net.ParseIP(ipStr) == nil || hasUnsafeCaddyChars(ipStr) {
+			return "", fmt.Errorf("invalid bind IP address for Caddyfile: %q", s.IPAddress)
+		}
+		fmt.Fprintf(&b, "\tbind %s\n", ipStr)
 	}
 
-	if s.SecurityHeaders {
+	if s.SecurityHeaders || s.NoIndex {
 		b.WriteString("\theader {\n")
-		b.WriteString("\t\tX-Frame-Options \"SAMEORIGIN\"\n")
-		b.WriteString("\t\tX-Content-Type-Options \"nosniff\"\n")
-		b.WriteString("\t\tReferrer-Policy \"strict-origin-when-cross-origin\"\n")
+		if s.SecurityHeaders {
+			b.WriteString("\t\tX-Frame-Options \"SAMEORIGIN\"\n")
+			b.WriteString("\t\tX-Content-Type-Options \"nosniff\"\n")
+			b.WriteString("\t\tReferrer-Policy \"strict-origin-when-cross-origin\"\n")
+		}
+		if s.NoIndex {
+			b.WriteString("\t\tX-Robots-Tag \"noindex, nofollow\"\n")
+		}
 		b.WriteString("\t}\n")
 	}
 
 	for _, rd := range s.Redirects {
+		src, err := validateCaddyToken("redirect source_path", rd.SourcePath)
+		if err != nil || src == "" || !strings.HasPrefix(src, "/") {
+			return "", fmt.Errorf("invalid redirect source_path for Caddyfile: %q", rd.SourcePath)
+		}
+		tgt, err := validateCaddyToken("redirect target_url", rd.TargetURL)
+		if err != nil || tgt == "" {
+			return "", fmt.Errorf("invalid redirect target_url for Caddyfile: %q", rd.TargetURL)
+		}
+		if !strings.HasPrefix(tgt, "/") {
+			u, uErr := url.Parse(tgt)
+			if uErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return "", fmt.Errorf("invalid redirect target_url scheme for Caddyfile: %q", rd.TargetURL)
+			}
+		}
 		code := rd.StatusCode
-		if code == 0 {
+		if code != 301 && code != 302 && code != 307 && code != 308 {
 			code = 301
 		}
-		fmt.Fprintf(&b, "\tredir %s %s %d\n", rd.SourcePath, rd.TargetURL, code)
+		fmt.Fprintf(&b, "\tredir %s %s %d\n", src, tgt, code)
 	}
 
 	if s.MaintenanceMode {
@@ -87,26 +137,39 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 		b.WriteString("\theader Retry-After 300\n")
 		b.WriteString("\trespond \"Service under scheduled maintenance — TulparOS\" 503\n")
 	} else {
-		docRoot := filepath.ToSlash(s.DocumentRoot)
+		docRoot := filepath.ToSlash(strings.TrimSpace(s.DocumentRoot))
+		if hasUnsafeCaddyChars(docRoot) {
+			return "", fmt.Errorf("invalid document_root for Caddyfile")
+		}
 		switch s.RuntimeType {
 		case "php":
-			fmt.Fprintf(&b, "\troot * %s\n", docRoot)
+			rtVer := strings.TrimSpace(s.RuntimeVersion)
+			if rtVer == "" {
+				rtVer = "8.3"
+			}
+			if !validCaddyVersionRe.MatchString(rtVer) {
+				return "", fmt.Errorf("invalid runtime_version for Caddyfile: %q", s.RuntimeVersion)
+			}
+			fmt.Fprintf(&b, "\troot * %q\n", docRoot)
 			if runtime.GOOS == "windows" {
 				// Windows uses TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (plan.md §11.5 #1)
-				basePort := FastCGIPortForChannel(s.RuntimeVersion)
-				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s Windows FastCGI Pool\n\t}\n", basePort, basePort+1, s.RuntimeVersion)
+				basePort := FastCGIPortForChannel(rtVer)
+				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s Windows FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
 			} else {
-				fmt.Fprintf(&b, "\tphp_fastcgi unix//run/tulpar-php%s-%s.sock\n", s.RuntimeVersion, s.Domain)
+				fmt.Fprintf(&b, "\tphp_fastcgi unix//run/tulpar-php%s-%s.sock\n", rtVer, domain)
 			}
 			b.WriteString("\tfile_server\n")
 		case "node", "python", "proxy":
-			target := s.ProxyTarget
+			target, err := validateCaddyToken("proxy_target", s.ProxyTarget)
+			if err != nil {
+				return "", err
+			}
 			if target == "" {
 				target = "127.0.0.1:3000"
 			}
 			fmt.Fprintf(&b, "\treverse_proxy %s\n", target)
 		default: // static
-			fmt.Fprintf(&b, "\troot * %s\n", docRoot)
+			fmt.Fprintf(&b, "\troot * %q\n", docRoot)
 			b.WriteString("\ttry_files {path} /index.html\n")
 			b.WriteString("\tfile_server\n")
 		}

@@ -355,6 +355,9 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 // --- Unified Firewall (Windows Defender / Linux UFW / Sandbox) ---
 
 func (s *Server) handleListFirewall(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	rules, err := s.adapter.ListFirewallRules(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

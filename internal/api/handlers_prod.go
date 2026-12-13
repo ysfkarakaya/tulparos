@@ -97,6 +97,9 @@ func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		IP string `json:"ip"`
@@ -119,6 +122,9 @@ func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
 // --- 4. Mail Queue API (plan.md §11.1) ---
 
 func (s *Server) handleListMailQueue(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	domainID := r.URL.Query().Get("domain_id")
 	items, err := s.hostingSvc.ListMailQueue(r.Context(), domainID)
 	if err != nil {
@@ -129,6 +135,9 @@ func (s *Server) handleListMailQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnqueueMail(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	var req struct {
 		DomainID  string `json:"domain_id"`
 		Sender    string `json:"sender"`
@@ -148,6 +157,9 @@ func (s *Server) handleEnqueueMail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRetryMailQueue(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if err := s.hostingSvc.RetryMailQueueItem(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -157,6 +169,9 @@ func (s *Server) handleRetryMailQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteMailQueue(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if err := s.hostingSvc.DeleteMailQueueItem(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -190,6 +205,9 @@ func (s *Server) checkWSOrigin(r *http.Request) bool {
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  2048,

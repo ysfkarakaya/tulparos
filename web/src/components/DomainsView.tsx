@@ -20,14 +20,17 @@ import {
   Network,
   Plus,
   Search,
+  Settings2,
   Sliders,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
-import type { ActiveSlotItem, DomainItem, RuntimeVersion, SSHKeyItem } from '../types';
+import type { ActiveSlotItem, DomainItem, PreviewConfig, RuntimeVersion, SSHKeyItem } from '../types';
 import { DomainFileManager } from './DomainFileManager';
 import { DomainHubTabs, type DomainHubCounts, type DomainHubTabId } from './DomainHubTabs';
 import { PluginSlotList } from './PluginSlot';
+import { CreatePreviewSiteModal, DomainPreviewBanner, PreviewSettingsModal } from './PreviewPublishingKit';
 import { SiteRouterControl } from './SiteRouterControl';
 import { ConfirmModal, FieldLabel, InfoTip, Modal, Select, ToggleSwitch, type SelectOption } from './UI';
 
@@ -96,6 +99,9 @@ export function DomainsView({
   const [filesCount, setFilesCount] = useState(0);
   const [diskInfo, setDiskInfo] = useState<{ size_mb: number; file_count: number } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [previewCreateOpen, setPreviewCreateOpen] = useState(false);
+  const [previewSettingsOpen, setPreviewSettingsOpen] = useState(false);
+  const [previewConfig, setPreviewConfig] = useState<PreviewConfig | null>(null);
   const [confirmDelDom, setConfirmDelDom] = useState<DomainItem | null>(null);
 
   // Clone to Subdomain modal
@@ -192,6 +198,12 @@ export function DomainsView({
           setNewAutoCF(Boolean(d.cloudflare.auto_dns_sync));
           setNewAutoCFTunnel(Boolean(d.cloudflare.auto_tunnel));
         }
+      })
+      .catch(() => {});
+    void fetch('/api/v1/preview/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { config?: PreviewConfig } | null) => {
+        if (d?.config) setPreviewConfig(d.config);
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -787,6 +799,19 @@ export function DomainsView({
           </div>
         </section>
 
+        <DomainPreviewBanner
+          domain={selected}
+          cfConnected={cfConnected}
+          isAdmin={isAdmin}
+          onToast={onToast}
+          onSwapped={(updated) => {
+            setSelected(updated);
+            onRouteChange?.(updated.name, hubTab === 'overview' ? undefined : hubTab);
+            void loadDomains();
+            void loadCaddyfile(updated.id);
+          }}
+        />
+
         <DomainHubTabs
           domain={selected}
           tab={hubTab}
@@ -880,6 +905,16 @@ export function DomainsView({
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('domains.subtitle')}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {isAdmin && (
+              <button type="button" className="btn" onClick={() => setPreviewSettingsOpen(true)}>
+                <Settings2 size={14} />
+                Önizleme Ayarları
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => setPreviewCreateOpen(true)}>
+              <Sparkles size={14} />
+              Domainsiz Site (Önizleme)
+            </button>
             <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
               <Plus size={14} />
               {t('domains.newDomain')}
@@ -1033,6 +1068,11 @@ export function DomainsView({
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <Globe size={16} color="var(--text-muted)" /><span className={`dot ${d.maintenance_mode ? 'dot-warn' : 'dot-ok'}`} />
                               <strong className="mono">{d.name}</strong>
+                              {d.is_preview && (
+                                <span className="badge badge-accent" style={{ fontSize: 10 }}>
+                                  <Sparkles size={10} /> Önizleme
+                                </span>
+                              )}
                               {d.type !== 'primary' && (
                                 <span className="badge mono" style={{ fontSize: 10 }}>
                                   {d.type === 'alias' ? 'alias' : 'alt domain'}
@@ -1251,6 +1291,23 @@ export function DomainsView({
           </div>
         </form>
       </Modal>
+      <CreatePreviewSiteModal
+        open={previewCreateOpen}
+        onClose={() => setPreviewCreateOpen(false)}
+        previewConfig={previewConfig}
+        onToast={onToast}
+        onCreated={(dom, demoUrl) => {
+          onToast(demoUrl ? `Önizleme sitesi hazır: ${demoUrl}` : `Önizleme sitesi oluşturuldu: ${dom.name}`);
+          void loadDomains();
+          openDomain(dom);
+        }}
+      />
+      <PreviewSettingsModal
+        open={previewSettingsOpen}
+        onClose={() => setPreviewSettingsOpen(false)}
+        onToast={onToast}
+        onSaved={(cfg) => setPreviewConfig(cfg)}
+      />
       <ConfirmModal
         open={Boolean(confirmDelDom)}
         message={confirmDelDom ? t('common.confirmDeleteMsg', { name: confirmDelDom.name }) : ''}

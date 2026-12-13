@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 // SignWebhookPayload computes HMAC-SHA256 hex signature for outbound webhooks (plan.md §11.3).
@@ -19,8 +21,15 @@ func SignWebhookPayload(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// DispatchWebhook sends an HMAC-signed JSON webhook event and returns the HTTP status code.
+// DispatchWebhook sends an HMAC-signed JSON webhook event using SSRF-protected transport.
 func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data any) (int, error) {
+	return dispatchWebhookWithPolicy(ctx, targetURL, secret, event, data, false)
+}
+
+func dispatchWebhookWithPolicy(ctx context.Context, targetURL, secret, event string, data any, allowPrivate bool) (int, error) {
+	if _, err := netguard.ValidateOutboundURL(targetURL, allowPrivate); err != nil {
+		return 0, fmt.Errorf("webhook target blocked: %w", err)
+	}
 	envelope := map[string]any{
 		"event":     event,
 		"product":   "TulparOS",
@@ -44,7 +53,8 @@ func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data 
 	req.Header.Set("X-TulparOS-Event", event)
 	req.Header.Set("X-TulparOS-Signature", SignWebhookPayload(secret, payload))
 
-	resp, err := http.DefaultClient.Do(req)
+	client := netguard.NewSafeHTTPClient(8*time.Second, allowPrivate)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -58,23 +68,37 @@ func DispatchWebhook(ctx context.Context, targetURL, secret, event string, data 
 // EmitWebhookEvent delivers an HMAC-SHA256 signed event to all enabled webhooks subscribed to event (or "*").
 func (s *Service) EmitWebhookEvent(ctx context.Context, event string, data any) {
 	rows, err := s.store.Reader.QueryContext(ctx, `
-		SELECT url, events, secret_enc FROM webhooks WHERE active = 1
+		SELECT w.url, w.events_json, w.secret_enc, COALESCE(u.role, '')
+		FROM webhooks w
+		LEFT JOIN users u ON u.id = w.user_id
+		WHERE w.enabled = 1
 	`)
 	if err != nil {
 		return
 	}
-	type wh struct{ url, events, sec string }
+	type wh struct{ url, eventsJSON, sec, role string }
 	var targets []wh
 	for rows.Next() {
 		var w wh
-		if rows.Scan(&w.url, &w.events, &w.sec) == nil {
+		if rows.Scan(&w.url, &w.eventsJSON, &w.sec, &w.role) == nil {
 			targets = append(targets, w)
 		}
 	}
 	_ = rows.Close()
 
 	for _, w := range targets {
-		if w.events != "*" && w.events != "" && !containsEvent(w.events, event) {
+		var events []string
+		if err := json.Unmarshal([]byte(w.eventsJSON), &events); err != nil {
+			events = splitComma(w.eventsJSON)
+		}
+		matched := len(events) == 0
+		for _, ev := range events {
+			if ev == "*" || ev == event {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		sec := w.sec
@@ -83,9 +107,10 @@ func (s *Service) EmitWebhookEvent(ctx context.Context, event string, data any) 
 				sec = dec
 			}
 		}
-		go func(targetURL, secret string) {
-			_, _ = DispatchWebhook(context.Background(), targetURL, secret, event, data)
-		}(w.url, sec)
+		allowPrivate := w.role == RoleAdmin
+		go func(targetURL, secret string, priv bool) {
+			_, _ = dispatchWebhookWithPolicy(context.Background(), targetURL, secret, event, data, priv)
+		}(w.url, sec, allowPrivate)
 	}
 }
 

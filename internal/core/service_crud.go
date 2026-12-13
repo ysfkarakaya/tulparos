@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 // UpdatePackage modifies an existing hosting package owned by the actor (or any package for admins).
@@ -111,15 +112,22 @@ func (s *Service) UpdateUser(ctx context.Context, actor *User, targetID, email, 
 	}
 
 	if strings.TrimSpace(packageID) != "" {
-		var pkgExists int
-		if err := s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM packages WHERE id = ?`, packageID).Scan(&pkgExists); err == nil && pkgExists > 0 {
-			var subCount int
-			_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscriptions WHERE user_id = ?`, targetID).Scan(&subCount)
-			if subCount > 0 {
-				_, _ = s.store.Writer.ExecContext(ctx, `UPDATE subscriptions SET package_id = ? WHERE user_id = ?`, packageID, targetID)
-			} else {
-				_, _ = s.store.Writer.ExecContext(ctx, `INSERT INTO subscriptions (user_id, package_id) VALUES (?, ?)`, targetID, packageID)
-			}
+		if actor.Role == RoleCustomer || (actor.Role != RoleAdmin && target.ID == actor.ID) {
+			return nil, errors.New("forbidden: cannot modify hosting package")
+		}
+		var pkgOwnerID string
+		if err := s.store.Reader.QueryRowContext(ctx, `SELECT owner_id FROM packages WHERE id = ?`, packageID).Scan(&pkgOwnerID); err != nil {
+			return nil, errors.New("package not found")
+		}
+		if actor.Role == RoleReseller && pkgOwnerID != actor.ID {
+			return nil, errors.New("forbidden: resellers can only assign their own packages")
+		}
+		var subCount int
+		_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscriptions WHERE user_id = ?`, targetID).Scan(&subCount)
+		if subCount > 0 {
+			_, _ = s.store.Writer.ExecContext(ctx, `UPDATE subscriptions SET package_id = ? WHERE user_id = ?`, packageID, targetID)
+		} else {
+			_, _ = s.store.Writer.ExecContext(ctx, `INSERT INTO subscriptions (user_id, package_id) VALUES (?, ?)`, targetID, packageID)
 		}
 	}
 	return s.GetUserByID(ctx, targetID)
@@ -150,6 +158,13 @@ func (s *Service) UpdateWebhook(ctx context.Context, userID, id, name, targetURL
 	targetURL = strings.TrimSpace(targetURL)
 	if name == "" || targetURL == "" {
 		return errors.New("webhook name and URL are required")
+	}
+	allowPrivate := false
+	if u, uErr := s.GetUserByID(ctx, userID); uErr == nil && u != nil && u.Role == RoleAdmin {
+		allowPrivate = true
+	}
+	if _, err := netguard.ValidateOutboundURL(targetURL, allowPrivate); err != nil {
+		return fmt.Errorf("invalid webhook URL: %w", err)
 	}
 	en := 0
 	if enabled {

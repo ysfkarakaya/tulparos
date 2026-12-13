@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -9,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -112,6 +115,12 @@ func NewServer(
 			}
 		}
 		return "", ""
+	})
+	s.siteRouter.SetOwnerRoleLookup(func(ctx context.Context, userID string) string {
+		if u, err := s.coreSvc.GetUserByID(ctx, userID); err == nil && u != nil {
+			return u.Role
+		}
+		return ""
 	})
 	s.fcgiMgr = webstack.NewFastCGIPoolManager(filepath.Join(cfg.DataDir, "runtimes"), 2)
 	s.restoreSiteRouter(bgCtx)
@@ -220,8 +229,12 @@ func (s *Server) buildRouter() chi.Router {
 			r.Put("/templates", s.handleUpsertTemplate)
 
 			// Faz 3: Domains, Web/Caddy, Smart File Manager Pro, SSH/Deploy Keys
+			r.Get("/preview/config", s.handleGetPreviewConfig)
+			r.Put("/preview/config", s.handleSavePreviewConfig)
+			r.Post("/preview/wildcard-sync", s.handleSyncWildcardPreview)
 			r.Get("/domains", s.handleListDomains)
 			r.Post("/domains", s.handleCreateDomain)
+			r.Post("/domains/preview", s.handleCreatePreviewDomain)
 			r.Post("/domains/bulk", s.handleBulkDomains)
 			r.Patch("/domains/{id}", s.handleUpdateDomain)
 			r.Delete("/domains/{id}", s.handleDeleteDomain)
@@ -229,6 +242,10 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/domains/{id}/subdomains", s.handleCreateSubdomain)
 			r.Post("/domains/{id}/clone", s.handleCloneDomain)
 			r.Post("/domains/{id}/publish-live", s.handlePublishDomainLive)
+			r.Post("/domains/{id}/swap-domain", s.handleSwapDomain)
+			r.Get("/domains/{id}/preview-tunnel", s.handleGetSitePreviewTunnel)
+			r.Post("/domains/{id}/preview-tunnel", s.handleOpenSitePreviewTunnel)
+			r.Delete("/domains/{id}/preview-tunnel", s.handleCloseSitePreviewTunnel)
 			r.Put("/domains/{id}/php-settings", s.handleUpdateDomainPHPSettings)
 			r.Get("/domains/{id}/redirects", s.handleListDomainRedirects)
 			r.Post("/domains/{id}/redirects", s.handleCreateDomainRedirect)
@@ -628,18 +645,66 @@ func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var validServiceNameRe = regexp.MustCompile(`^[a-zA-Z0-9._@-]{1,64}$`)
+
 func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	now := time.Now()
-	lines := []map[string]string{
-		{"ts": now.Add(-18 * time.Second).Format("15:04:05"), "level": "INFO", "msg": fmt.Sprintf("%s initialized via %s adapter", name, s.adapter.Mode())},
-		{"ts": now.Add(-12 * time.Second).Format("15:04:05"), "level": "INFO", "msg": "config syntax validated (validate-before-reload passed)"},
-		{"ts": now.Add(-5 * time.Second).Format("15:04:05"), "level": "INFO", "msg": "health probe responded 200 OK in 1.4ms"},
-		{"ts": now.Format("15:04:05"), "level": "DEBUG", "msg": "watchdog heartbeat active (0 restarts in 24h)"},
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if !validServiceNameRe.MatchString(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid service name"})
+		return
+	}
+	if s.cfg.Sandbox {
+		now := time.Now()
+		lines := []map[string]string{
+			{"ts": now.Format("15:04:05"), "level": "INFO", "msg": fmt.Sprintf("[SANDBOX] %s simulated via %s adapter (no real host daemon logs in sandbox mode)", name, s.adapter.Mode())},
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"service": name, "simulated": true, "lines": lines})
+		return
+	}
+	lines := []map[string]string{}
+	if runtime.GOOS == "linux" {
+		if jctl, err := exec.LookPath("journalctl"); err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+			defer cancel()
+			out, cmdErr := exec.CommandContext(ctx, jctl, "-u", name, "-n", "40", "--no-pager", "--output=short-iso").CombinedOutput()
+			if cmdErr == nil {
+				for _, rawLine := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+					rawLine = strings.TrimSpace(rawLine)
+					if rawLine == "" {
+						continue
+					}
+					lvl := "INFO"
+					low := strings.ToLower(rawLine)
+					if strings.Contains(low, "error") || strings.Contains(low, "fail") || strings.Contains(low, "fatal") {
+						lvl = "ERROR"
+					} else if strings.Contains(low, "warn") {
+						lvl = "WARN"
+					}
+					ts := time.Now().Format("15:04:05")
+					msg := rawLine
+					if parts := strings.SplitN(rawLine, " ", 2); len(parts) == 2 && strings.Contains(parts[0], "T") {
+						ts = parts[0]
+						msg = parts[1]
+					}
+					lines = append(lines, map[string]string{"ts": ts, "level": lvl, "msg": msg})
+				}
+			}
+		}
+	}
+	if len(lines) == 0 {
+		lines = append(lines, map[string]string{
+			"ts":    time.Now().Format("15:04:05"),
+			"level": "INFO",
+			"msg":   fmt.Sprintf("No recent OS journal entries found for service %q on %s", name, runtime.GOOS),
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service": name,
-		"lines":   lines,
+		"service":   name,
+		"simulated": false,
+		"lines":     lines,
 	})
 }
 
@@ -689,10 +754,26 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.store.Reader.QueryContext(
-		r.Context(),
-		`SELECT id, actor, COALESCE(impersonated_by, ''), action, target, COALESCE(ip_address, ''), created_at FROM audit_logs ORDER BY id DESC LIMIT 16`,
+	ac := getAuth(r)
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if ac != nil && ac.User.Role == core.RoleAdmin {
+		rows, err = s.store.Reader.QueryContext(
+			r.Context(),
+			`SELECT id, actor, COALESCE(impersonated_by, ''), action, target, COALESCE(ip_address, ''), created_at FROM audit_logs ORDER BY id DESC LIMIT 16`,
+		)
+	} else if ac != nil {
+		rows, err = s.store.Reader.QueryContext(
+			r.Context(),
+			`SELECT id, actor, COALESCE(impersonated_by, ''), action, target, COALESCE(ip_address, ''), created_at FROM audit_logs WHERE actor = ? ORDER BY id DESC LIMIT 16`,
+			ac.User.Username,
+		)
+	} else {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

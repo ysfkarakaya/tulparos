@@ -651,7 +651,7 @@ func (h *HostingService) SendTestEmail(ctx context.Context, fromAddr, toAddr str
 		fromAddr = "noreply@tulparos.local"
 	}
 
-	relay, _ := h.GetSMTPRelay(ctx)
+	relay, _ := h.getSMTPRelayWithSecret(ctx)
 	if relay.Enabled && strings.TrimSpace(relay.Host) != "" && relay.Port > 0 {
 		addr := fmt.Sprintf("%s:%d", relay.Host, relay.Port)
 		var auth smtp.Auth

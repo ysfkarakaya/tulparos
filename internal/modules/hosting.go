@@ -358,7 +358,7 @@ func (h *HostingService) MailHealthCheck(ctx context.Context, d *core.Domain) ma
 	}
 }
 
-func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error) {
+func (h *HostingService) getSMTPRelayWithSecret(ctx context.Context) (SMTPRelayConfig, error) {
 	var raw string
 	var cfg SMTPRelayConfig
 	err := h.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'mail.smtp_relay'`).Scan(&raw)
@@ -371,8 +371,13 @@ func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, err
 	}
 	_ = json.Unmarshal([]byte(dec), &cfg)
 	cfg.HasPass = cfg.Password != ""
-	cfg.Password = ""
 	return cfg, nil
+}
+
+func (h *HostingService) GetSMTPRelay(ctx context.Context) (SMTPRelayConfig, error) {
+	cfg, err := h.getSMTPRelayWithSecret(ctx)
+	cfg.Password = ""
+	return cfg, err
 }
 
 func (h *HostingService) SaveSMTPRelay(ctx context.Context, cfg SMTPRelayConfig) error {

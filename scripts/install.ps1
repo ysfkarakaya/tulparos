@@ -3,7 +3,7 @@
 .SYNOPSIS
     TulparOS 1-Click Installer for Windows (Zero-Trace Manifest Managed)
 .EXAMPLE
-    irm https://raw.githubusercontent.com/<org>/tulparos/main/scripts/install.ps1 | iex
+    irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
 #>
 param(
     [string]$Version = "latest",
@@ -18,7 +18,7 @@ Write-Host "==> TulparOS Windows Installer" -ForegroundColor Cyan
 
 $arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { throw "TulparOS requires 64-bit Windows." }
 $assetName = "tulpar-windows-$arch.exe"
-$checksumsName = "checksums.txt"
+$checksumsName = "SHA256SUMS.txt"
 
 if ($Version -eq "latest") {
     $baseUrl = "https://github.com/$Repo/releases/latest/download"

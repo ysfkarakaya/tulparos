@@ -245,12 +245,14 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 				return
 			}
 
-			// Allow API keys (programmatic automation) or valid gate cookie
+			// Allow valid API keys (programmatic automation) or valid gate cookie
 			hasGate := false
 			if c, cErr := r.Cookie(stealthGateCookieName); cErr == nil && c.Value == expectedSig {
 				hasGate = true
-			} else if strings.TrimSpace(r.Header.Get("X-API-Key")) != "" {
-				hasGate = true
+			} else if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
+				if _, kErr := s.coreSvc.ResolveAPIKey(r.Context(), apiKey); kErr == nil {
+					hasGate = true
+				}
 			}
 			if !hasGate {
 				dropOrHideRequest(w, cfg.StealthDropMode)

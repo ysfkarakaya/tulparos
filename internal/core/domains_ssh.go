@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,10 +19,38 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 	"golang.org/x/crypto/ssh"
 )
 
-var validDomainRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+var (
+	validDomainRegex         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	validRuntimeVersionRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,24}$`)
+)
+
+func hasUnsafeDirectiveChars(v string) bool {
+	return strings.ContainsAny(v, "\r\n\t\x00{}\";`")
+}
+
+func validateDomainConfigFields(runtimeVersion, proxyTarget, ipAddress string, allowPrivateProxy bool) error {
+	if rv := strings.TrimSpace(runtimeVersion); rv != "" && !validRuntimeVersionRegex.MatchString(rv) {
+		return fmt.Errorf("invalid runtime version: %q", rv)
+	}
+	if ip := strings.TrimSpace(ipAddress); ip != "" && ip != "0.0.0.0" {
+		if net.ParseIP(ip) == nil || hasUnsafeDirectiveChars(ip) {
+			return fmt.Errorf("invalid IP address: %q", ip)
+		}
+	}
+	if pt := strings.TrimSpace(proxyTarget); pt != "" {
+		if hasUnsafeDirectiveChars(pt) {
+			return errors.New("proxy target contains unsafe characters")
+		}
+		if _, err := netguard.ValidateOutboundURL(pt, allowPrivateProxy); err != nil {
+			return fmt.Errorf("invalid proxy target: %w", err)
+		}
+	}
+	return nil
+}
 
 // DomainPHPSettings stores per-domain php.ini overrides (written to .user.ini & passed to PHP engine).
 type DomainPHPSettings struct {
@@ -81,6 +111,8 @@ type Domain struct {
 	BlockedIPsCSV      string            `json:"blocked_ips_csv,omitempty"`
 	SecurityHeaders    bool              `json:"security_headers"`
 	DirectoryListing   bool              `json:"directory_listing"`
+	IsPreview          bool              `json:"is_preview"`
+	PreviewSlug        string            `json:"preview_slug,omitempty"`
 	IPAddress          string            `json:"ip_address"`
 	Status             string            `json:"status"`
 	CreatedAt          string            `json:"created_at"`
@@ -178,6 +210,9 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 	if req.IPAddress == "" {
 		req.IPAddress = "0.0.0.0"
 	}
+	if err := validateDomainConfigFields(req.RuntimeVersion, req.ProxyTarget, req.IPAddress, owner != nil && owner.Role == RoleAdmin); err != nil {
+		return nil, err
+	}
 
 	docRoot := filepath.Join(sitesBaseDir, owner.Username, "domains", name, "public_html")
 	if err := os.MkdirAll(docRoot, 0o750); err != nil {
@@ -205,12 +240,13 @@ func (s *Service) CreateDomain(ctx context.Context, owner *User, sitesBaseDir st
 		INSERT INTO domains (
 			id, user_id, node_id, parent_domain_id, name, type, document_root, custom_root_subpath,
 			runtime_type, runtime_version, proxy_target, php_extensions_json, php_ini_json,
-			ssl_enabled, force_https, maintenance_mode, security_headers, directory_listing, ip_address, status
-		) VALUES (?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+			ssl_enabled, force_https, maintenance_mode, security_headers, directory_listing,
+			is_preview, preview_slug, ip_address, status
+		) VALUES (?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
 	`, id, owner.ID, strings.TrimSpace(req.ParentDomainID), name, req.Type, docRoot, subpath,
 		req.RuntimeType, req.RuntimeVersion, req.ProxyTarget, string(extJSON), string(phpJSON),
 		boolToInt(req.SSLEnabled), boolToInt(req.ForceHTTPS), boolToInt(req.MaintenanceMode),
-		boolToInt(true), boolToInt(req.DirectoryListing), req.IPAddress)
+		boolToInt(true), boolToInt(req.DirectoryListing), boolToInt(req.IsPreview), strings.TrimSpace(req.PreviewSlug), req.IPAddress)
 	if err != nil {
 		return nil, fmt.Errorf("create domain: %w", err)
 	}
@@ -223,17 +259,18 @@ const domainSelectCols = `id, user_id, node_id, COALESCE(parent_domain_id, ''), 
 	COALESCE(custom_root_subpath, ''), runtime_type, runtime_version, proxy_target, php_extensions_json,
 	COALESCE(php_ini_json, '{}'), ssl_enabled, force_https, maintenance_mode,
 	COALESCE(maintenance_title, ''), COALESCE(maintenance_message, ''), COALESCE(blocked_ips_csv, ''),
-	COALESCE(security_headers, 1), COALESCE(directory_listing, 0), ip_address, status, created_at`
+	COALESCE(security_headers, 1), COALESCE(directory_listing, 0),
+	COALESCE(is_preview, 0), COALESCE(preview_slug, ''), ip_address, status, created_at`
 
 func scanDomainRow(scanner interface{ Scan(dest ...any) error }) (Domain, error) {
 	var d Domain
 	var extJSON, phpJSON string
-	var ssl, fhttps, maint, secHdr, dirList int
+	var ssl, fhttps, maint, secHdr, dirList, isPrev int
 	err := scanner.Scan(
 		&d.ID, &d.UserID, &d.NodeID, &d.ParentDomainID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.CustomRootSubpath, &d.RuntimeType, &d.RuntimeVersion, &d.ProxyTarget, &extJSON,
 		&phpJSON, &ssl, &fhttps, &maint, &d.MaintenanceTitle, &d.MaintenanceMessage, &d.BlockedIPsCSV,
-		&secHdr, &dirList, &d.IPAddress, &d.Status, &d.CreatedAt,
+		&secHdr, &dirList, &isPrev, &d.PreviewSlug, &d.IPAddress, &d.Status, &d.CreatedAt,
 	)
 	if err != nil {
 		return d, err
@@ -247,7 +284,64 @@ func scanDomainRow(scanner interface{ Scan(dest ...any) error }) (Domain, error)
 	d.MaintenanceMode = maint == 1
 	d.SecurityHeaders = secHdr == 1
 	d.DirectoryListing = dirList == 1
+	d.IsPreview = isPrev == 1
 	return d, nil
+}
+
+// SwapDomainName promotes a temporary preview domain (or renames an existing domain) to a real production domain name,
+// keeping the DocumentRoot intact and updating linked WordPress / Backup / Git / Cron metadata references.
+func (s *Service) SwapDomainName(ctx context.Context, d *Domain, newDomainName string) (*Domain, error) {
+	if d == nil {
+		return nil, errors.New("domain is required")
+	}
+	nextName := strings.TrimSpace(strings.ToLower(newDomainName))
+	if !validDomainRegex.MatchString(nextName) {
+		return nil, fmt.Errorf("invalid target domain name: %q", nextName)
+	}
+	if strings.EqualFold(d.Name, nextName) && !d.IsPreview {
+		return d, nil
+	}
+	var conflict int
+	_ = s.store.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM domains WHERE LOWER(name) = ? AND id != ?`, nextName, d.ID).Scan(&conflict)
+	if conflict > 0 {
+		return nil, fmt.Errorf("domain %q already exists on this panel", nextName)
+	}
+
+	_, err := s.store.Writer.ExecContext(ctx, `
+		UPDATE domains
+		SET name = ?, type = 'primary', is_preview = 0, preview_slug = '', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		WHERE id = ?
+	`, nextName, d.ID)
+	if err != nil {
+		return nil, fmt.Errorf("swap domain name: %w", err)
+	}
+
+	scheme := "https://"
+	if !d.SSLEnabled {
+		scheme = "http://"
+	}
+	newURL := scheme + nextName
+	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE wordpress_sites SET site_url = ? WHERE domain_id = ?`, newURL, d.ID)
+	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE backup_policies SET domain_name = ? WHERE domain_id = ?`, nextName, d.ID)
+	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE git_deploys SET domain_name = ? WHERE domain_id = ?`, nextName, d.ID)
+	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE backups SET domain_name = ? WHERE domain_id = ?`, nextName, d.ID)
+	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE domain_monitors SET check_url = ? WHERE domain_id = ? AND (check_url = '' OR check_url LIKE ?)`, newURL, d.ID, "%"+d.Name+"%")
+
+	// Update wp-config.php WP_HOME / WP_SITEURL constants safely if present (regular file only, never follow symlink)
+	wpCfg := filepath.Join(d.EffectiveDocumentRoot(), "wp-config.php")
+	if st, sErr := os.Lstat(wpCfg); sErr == nil && st.Mode()&os.ModeSymlink == 0 && st.Mode().IsRegular() {
+		if raw, rErr := os.ReadFile(wpCfg); rErr == nil {
+			oldSchemeHTTP := "http://" + d.Name
+			oldSchemeHTTPS := "https://" + d.Name
+			updated := strings.ReplaceAll(string(raw), oldSchemeHTTPS, newURL)
+			updated = strings.ReplaceAll(updated, oldSchemeHTTP, newURL)
+			if updated != string(raw) {
+				_ = os.WriteFile(wpCfg, []byte(updated), 0o640)
+			}
+		}
+	}
+
+	return s.GetDomain(ctx, d.ID)
 }
 
 func normalizePHPSettings(in DomainPHPSettings) DomainPHPSettings {
@@ -377,11 +471,22 @@ func (s *Service) CanAccessDomain(ctx context.Context, actor *User, d *Domain) b
 
 // UpdateDomain updates runtime, PHP extensions, custom docroot, security headers, SSL, force HTTPS, maintenance mode, or IP.
 func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Domain, error) {
+	existing, err := s.GetDomain(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	allowPrivate := false
+	if owner, uErr := s.GetUserByID(ctx, existing.UserID); uErr == nil && owner != nil && owner.Role == RoleAdmin {
+		allowPrivate = true
+	}
+	if err := validateDomainConfigFields(upd.RuntimeVersion, upd.ProxyTarget, upd.IPAddress, allowPrivate); err != nil {
+		return nil, err
+	}
 	extJSON, _ := json.Marshal(upd.PHPExtensions)
 	phpCfg := normalizePHPSettings(upd.PHPSettings)
 	phpJSON, _ := json.Marshal(phpCfg)
 	subpath := SanitizeRootSubpath(upd.CustomRootSubpath)
-	_, err := s.store.Writer.ExecContext(ctx, `
+	_, err = s.store.Writer.ExecContext(ctx, `
 		UPDATE domains SET
 			runtime_type = ?, runtime_version = ?, proxy_target = ?, php_extensions_json = ?,
 			php_ini_json = ?, custom_root_subpath = ?,
@@ -477,8 +582,20 @@ func (s *Service) CreateDomainRedirect(ctx context.Context, domainID, sourcePath
 	if !strings.HasPrefix(sourcePath, "/") {
 		sourcePath = "/" + sourcePath
 	}
+	if hasUnsafeDirectiveChars(sourcePath) || strings.Contains(sourcePath, " ") {
+		return nil, errors.New("invalid source_path: contains unsafe characters or whitespace")
+	}
 	if targetURL == "" {
 		return nil, errors.New("target URL is required")
+	}
+	if hasUnsafeDirectiveChars(targetURL) || strings.Contains(targetURL, " ") {
+		return nil, errors.New("invalid target_url: contains unsafe characters or whitespace")
+	}
+	if !strings.HasPrefix(targetURL, "/") {
+		u, uErr := url.Parse(targetURL)
+		if uErr != nil || (strings.ToLower(u.Scheme) != "http" && strings.ToLower(u.Scheme) != "https") || u.Host == "" {
+			return nil, errors.New("target_url must be a relative path (/...) or an http/https URL")
+		}
 	}
 	if statusCode != 301 && statusCode != 302 && statusCode != 307 && statusCode != 308 {
 		statusCode = 301
@@ -497,10 +614,16 @@ func (s *Service) CreateDomainRedirect(ctx context.Context, domainID, sourcePath
 	}, nil
 }
 
-// DeleteDomainRedirect deletes a redirect rule.
-func (s *Service) DeleteDomainRedirect(ctx context.Context, redirectID string) error {
-	_, err := s.store.Writer.ExecContext(ctx, `DELETE FROM domain_redirects WHERE id = ?`, redirectID)
-	return err
+// DeleteDomainRedirect deletes a redirect rule strictly scoped to domainID.
+func (s *Service) DeleteDomainRedirect(ctx context.Context, domainID, redirectID string) error {
+	res, err := s.store.Writer.ExecContext(ctx, `DELETE FROM domain_redirects WHERE id = ? AND domain_id = ?`, redirectID, domainID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("redirect rule not found")
+	}
+	return nil
 }
 
 // DeleteDomain removes a domain record (and updates used_domains count).
@@ -705,7 +828,7 @@ func (s *Service) CloneDomainToSubdomain(ctx context.Context, owner *User, sourc
 	if copyFiles {
 		_ = os.Remove(filepath.Join(cloned.DocumentRoot, "index.html"))
 		_ = filepath.Walk(source.DocumentRoot, func(p string, st os.FileInfo, wErr error) error {
-			if wErr != nil || st == nil {
+			if wErr != nil || st == nil || st.Mode()&os.ModeSymlink != 0 {
 				return nil
 			}
 			rel, rErr := filepath.Rel(source.DocumentRoot, p)

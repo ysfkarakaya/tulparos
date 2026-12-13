@@ -161,10 +161,27 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
     }
   };
 
-  const disable2FA = async () => {
-    if ((await fetch('/api/v1/auth/2fa/disable', { method: 'POST' })).ok) {
+  const [disable2FAInput, setDisable2FAInput] = useState('');
+  const disable2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = disable2FAInput.trim();
+    if (!val) {
+      onToast('2FA kapatmak için mevcut şifrenizi veya 6 haneli doğrulama kodunu girin.');
+      return;
+    }
+    const payload = /^\d{6}$/.test(val) ? { totp_code: val } : { password: val };
+    const res = await fetch('/api/v1/auth/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      setDisable2FAInput('');
       onRefreshMe();
       onToast(t('automation.totpDisabled'));
+    } else {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      onToast(errBody.error || t('automation.totpInvalid'));
     }
   };
 
@@ -351,9 +368,22 @@ export function AutomationView({ currentUser, onRefreshMe, onToast, routeTab, on
           </div>
 
           {currentUser.totp_enabled ? (
-            <button type="button" className="btn" onClick={() => void disable2FA()} style={{ alignSelf: 'flex-start' }}>
-              {t('automation.disable2fa')}
-            </button>
+            <form className="form-stack" onSubmit={disable2FA} style={{ maxWidth: 340 }}>
+              <label className="field">
+                <span>Mevcut Şifre veya 6 Haneli 2FA Kodu</span>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="Şifreniz veya 123456"
+                  value={disable2FAInput}
+                  onChange={(e) => setDisable2FAInput(e.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" className="btn" style={{ alignSelf: 'flex-start' }}>
+                {t('automation.disable2fa')}
+              </button>
+            </form>
           ) : !totpSecret ? (
             <button type="button" className="btn btn-primary" onClick={() => void start2FA()} style={{ alignSelf: 'flex-start' }}>
               <KeyRound size={14} />

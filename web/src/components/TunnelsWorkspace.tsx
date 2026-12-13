@@ -172,18 +172,20 @@ export function TunnelsWorkspace({ currentUser, domains, routeTab, onTabChange, 
   const loadAll = useCallback(async () => {
     try {
       const [cfRes, rtRes, tunRes, gitRes] = await Promise.all([
-        api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/status'),
-        api<{ router: SiteRouterStatus }>('/api/v1/webstack/router/status'),
-        api<{ tunnels: TunnelItem[] }>('/api/v1/tunnels'),
-        api<{ deploys: GitDeployItem[] }>('/api/v1/git-deploys'),
+        api<{ cloudflare: CloudflareStatus }>('/api/v1/cloudflare/status').catch(() => ({ cloudflare: null as unknown as CloudflareStatus })),
+        api<{ router: SiteRouterStatus }>('/api/v1/webstack/router/status').catch(() => ({ router: null as unknown as SiteRouterStatus })),
+        api<{ tunnels: TunnelItem[] }>('/api/v1/tunnels').catch(() => ({ tunnels: [] })),
+        api<{ deploys: GitDeployItem[] }>('/api/v1/git-deploys').catch(() => ({ deploys: [] })),
       ]);
-      setCf(cfRes.cloudflare);
-      setRouter(rtRes.router);
-      if (rtRes.router.listen_port > 0) setRouterPort(rtRes.router.listen_port);
+      if (cfRes.cloudflare) setCf(cfRes.cloudflare);
+      if (rtRes.router) {
+        setRouter(rtRes.router);
+        if (rtRes.router.listen_port > 0) setRouterPort(rtRes.router.listen_port);
+      }
       setTunnels(tunRes.tunnels || []);
       setGitDeploys(gitRes.deploys || []);
-      if (cfRes.cloudflare.connected) {
-        const z = await api<{ zones: CloudflareZone[] }>('/api/v1/cloudflare/zones');
+      if (cfRes.cloudflare?.connected) {
+        const z = await api<{ zones: CloudflareZone[] }>('/api/v1/cloudflare/zones').catch(() => ({ zones: [] }));
         setZones(z.zones || []);
       } else {
         setZones([]);

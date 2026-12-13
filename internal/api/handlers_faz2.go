@@ -51,6 +51,21 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 
+		// Enforce API key scopes: read-only keys may only perform safe read methods (GET, HEAD, OPTIONS)
+		if ac.IsAPIKey && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			canWrite := false
+			for _, sc := range ac.APIKeyScopes {
+				switch strings.ToLower(strings.TrimSpace(sc)) {
+				case "*", "write", "admin", "full":
+					canWrite = true
+				}
+			}
+			if !canWrite {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "api key lacks write scope"})
+				return
+			}
+		}
+
 		ctx := context.WithValue(r.Context(), authCtxKey, ac)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -223,6 +238,20 @@ func (s *Server) handle2FAConfirm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handle2FADisable(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	var req struct {
+		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
+		Code     string `json:"code"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	code := req.TOTPCode
+	if code == "" {
+		code = req.Code
+	}
+	if err := s.coreSvc.VerifyUserPasswordOrTOTP(r.Context(), ac.User.ID, req.Password, code); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		return
+	}
 	if err := s.coreSvc.DisableTOTP(r.Context(), ac.User.ID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

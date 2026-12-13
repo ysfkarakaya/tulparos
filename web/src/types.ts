@@ -220,9 +220,35 @@ export interface DomainItem {
   blocked_ips_csv?: string;
   security_headers?: boolean;
   directory_listing?: boolean;
+  is_preview?: boolean;
+  preview_slug?: string;
   ip_address: string;
   status: string;
   created_at: string;
+}
+
+export interface PreviewConfig {
+  enabled: boolean;
+  base_domain: string;
+  naming_mode: 'subdomain' | 'dashed';
+  auto_noindex: boolean;
+  wildcard_tunnel_synced: boolean;
+  public_ip: string;
+  sslip_enabled: boolean;
+  default_demo_ttl_min: number;
+}
+
+export interface SitePreviewTunnelState {
+  domain_id: string;
+  domain_name: string;
+  active: boolean;
+  public_url?: string;
+  target_url?: string;
+  started_at?: string;
+  expires_at?: string;
+  ttl_minutes?: number;
+  simulated?: boolean;
+  last_error?: string;
 }
 
 export interface DomainProtectionItem {

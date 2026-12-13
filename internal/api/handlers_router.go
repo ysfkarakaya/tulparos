@@ -129,6 +129,9 @@ func (s *Server) handleSiteRouterToggle(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func (s *Server) handleSiteRouterLogs(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleSiteRouterLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"logs": s.siteRouter.Logs()})
 }

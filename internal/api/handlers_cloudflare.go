@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 )
 
 func (s *Server) handleCloudflareStatus(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +81,9 @@ func (s *Server) handleCloudflareDisconnect(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleCloudflareZones(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	zones, err := s.hostingSvc.ListCloudflareZones(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -89,6 +93,9 @@ func (s *Server) handleCloudflareZones(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCloudflareAddZone(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		Domain string `json:"domain"`
@@ -107,8 +114,14 @@ func (s *Server) handleCloudflareAddZone(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCloudflareSyncDNS(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	domainID := chi.URLParam(r, "id")
+	if _, ok := s.requireAuthorizedDomainID(w, r, domainID); !ok {
+		return
+	}
 	var req struct {
 		Proxied *bool `json:"proxied"`
 	}
@@ -123,8 +136,14 @@ func (s *Server) handleCloudflareSyncDNS(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCloudflarePullDNS(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	domainID := chi.URLParam(r, "id")
+	if _, ok := s.requireAuthorizedDomainID(w, r, domainID); !ok {
+		return
+	}
 	imported, err := s.hostingSvc.PullDNSFromCloudflare(r.Context(), domainID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -135,6 +154,9 @@ func (s *Server) handleCloudflarePullDNS(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	var req struct {
 		DomainID    string `json:"domain_id"`
@@ -144,6 +166,11 @@ func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.R
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
+	}
+	if req.DomainID != "" {
+		if _, ok := s.requireAuthorizedDomainID(w, r, req.DomainID); !ok {
+			return
+		}
 	}
 	if req.LocalTarget == "" || req.LocalTarget == "http://127.0.0.1:80" {
 		req.LocalTarget = s.defaultTunnelTarget()
@@ -158,6 +185,9 @@ func (s *Server) handleCloudflareOneClickTunnel(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleCloudflareSyncTunnels(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	ac := getAuth(r)
 	imported, err := s.hostingSvc.SyncCloudflareTunnels(r.Context(), ac.User.ID)
 	if err != nil {
@@ -212,6 +242,9 @@ func (s *Server) handleCloudflareConnectorInstall(w http.ResponseWriter, r *http
 
 func (s *Server) handleGetTunnelLogs(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "tunnels", id) {
+		return
+	}
 	logs := s.hostingSvc.GetTunnelLogs(id)
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 }
@@ -229,6 +262,7 @@ func (s *Server) Close() {
 	}
 	if s.hostingSvc != nil {
 		s.hostingSvc.CloseEphemeralPanelTunnel("server shutdown")
+		modules.CloseAllSitePreviewTunnels()
 		s.hostingSvc.StopAllConnectors()
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 // --- 1. 1-Click Backup Restore & Retention Policies ---
@@ -337,7 +338,25 @@ func defaultCheckURL(d *core.Domain) string {
 
 // CheckDomainHealth executes a real live HTTP + TLS certificate probe for a domain and alerts on downtime or expiring SSL.
 func (h *HostingService) CheckDomainHealth(ctx context.Context, domain *core.Domain, customURL string) (*DomainMonitorStatus, error) {
-	return h.checkDomainHealth(ctx, domain, customURL, &http.Client{Timeout: 8 * time.Second})
+	allowPrivate := false
+	if domain != nil && domain.UserID != "" {
+		var role string
+		if err := h.store.Reader.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, domain.UserID).Scan(&role); err == nil && role == core.RoleAdmin {
+			allowPrivate = true
+		}
+	}
+	prev, _ := h.GetDomainMonitor(ctx, domain)
+	checkURL := strings.TrimSpace(customURL)
+	if checkURL == "" && prev != nil && prev.CheckURL != "" {
+		checkURL = prev.CheckURL
+	}
+	if checkURL == "" {
+		checkURL = defaultCheckURL(domain)
+	}
+	if _, err := netguard.ValidateOutboundURL(checkURL, allowPrivate); err != nil {
+		return nil, fmt.Errorf("monitor check_url blocked by SSRF policy: %w", err)
+	}
+	return h.checkDomainHealth(ctx, domain, checkURL, netguard.NewSafeHTTPClient(8*time.Second, allowPrivate))
 }
 func (h *HostingService) checkDomainHealth(ctx context.Context, domain *core.Domain, customURL string, client *http.Client) (*DomainMonitorStatus, error) {
 	prev, _ := h.GetDomainMonitor(ctx, domain)

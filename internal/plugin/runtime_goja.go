@@ -6,11 +6,26 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/dop251/goja"
 
 	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
+
+const pluginJSTimeout = 3 * time.Second
+
+func runVMWithTimeout(vm *goja.Runtime, fn func() (goja.Value, error)) (goja.Value, error) {
+	vm.ClearInterrupt()
+	timer := time.AfterFunc(pluginJSTimeout, func() {
+		vm.Interrupt("plugin execution timeout exceeded")
+	})
+	defer func() {
+		timer.Stop()
+		vm.ClearInterrupt()
+	}()
+	return fn()
+}
 
 // SandboxJSRuntime executes a Tier 1 JavaScript plugin safely inside a Goja VM (plan.md §7.2).
 // Every JS invocation is serialized per VM instance so concurrent hooks remain 100% thread-safe.
@@ -63,7 +78,9 @@ func LoadSandboxJS(
 		bus.AddAction(hookName, manifest.ID, 10, func(_ context.Context, payload map[string]any) error {
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
-			_, err := fn(goja.Undefined(), rt.vm.ToValue(payload))
+			_, err := runVMWithTimeout(rt.vm, func() (goja.Value, error) {
+				return fn(goja.Undefined(), rt.vm.ToValue(payload))
+			})
 			return err
 		})
 		return nil
@@ -77,7 +94,9 @@ func LoadSandboxJS(
 		bus.AddFilter(filterName, manifest.ID, 10, func(_ context.Context, value any, meta map[string]any) (any, error) {
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
-			res, err := fn(goja.Undefined(), rt.vm.ToValue(value), rt.vm.ToValue(meta))
+			res, err := runVMWithTimeout(rt.vm, func() (goja.Value, error) {
+				return fn(goja.Undefined(), rt.vm.ToValue(value), rt.vm.ToValue(meta))
+			})
 			if err != nil {
 				return value, err
 			}
@@ -88,7 +107,9 @@ func LoadSandboxJS(
 
 	_ = vm.Set("tulpar", tulparObj)
 
-	if _, err := vm.RunString(script); err != nil {
+	if _, err := runVMWithTimeout(vm, func() (goja.Value, error) {
+		return vm.RunString(script)
+	}); err != nil {
 		bus.UnregisterPlugin(manifest.ID)
 		return nil, fmt.Errorf("evaluate sandbox-js plugin %s: %w", manifest.ID, err)
 	}

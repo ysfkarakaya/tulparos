@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/filemgr"
 	"github.com/ysfkarakaya/tulparos/internal/hooks"
 )
 
@@ -194,6 +195,9 @@ func (m *Manager) InstallFromZip(ctx context.Context, zipPath string, approvedPe
 		if !strings.HasPrefix(filepath.Clean(target)+string(os.PathSeparator), cleanDest) && filepath.Clean(target) != filepath.Clean(destDir) {
 			return nil, fmt.Errorf("zip-slip blocked: %s", f.Name)
 		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		if f.FileInfo().IsDir() {
 			_ = os.MkdirAll(target, 0o750)
 			continue
@@ -264,8 +268,13 @@ func (m *Manager) Activate(ctx context.Context, id string) error {
 
 	m.bus.UnregisterPlugin(id)
 
+	pluginRoot := filepath.Join(m.pluginsDir, id)
 	if rec.Runtime == "sandbox-js" {
-		entryPath := filepath.Join(m.pluginsDir, id, filepath.Clean(rec.Manifest.Entry))
+		entryPath, sErr := filemgr.SafeJoin(pluginRoot, rec.Manifest.Entry)
+		if sErr != nil {
+			m.setError(ctx, id, sErr.Error())
+			return fmt.Errorf("invalid plugin entry path: %w", sErr)
+		}
 		raw, err := os.ReadFile(entryPath)
 		if err != nil {
 			m.setError(ctx, id, err.Error())
@@ -280,7 +289,11 @@ func (m *Manager) Activate(ctx context.Context, id string) error {
 		m.runtimes[id] = rt
 		m.mu.Unlock()
 	} else if rec.Runtime == "process-rpc" {
-		entryPath := filepath.Join(m.pluginsDir, id, filepath.Clean(rec.Manifest.Entry))
+		entryPath, sErr := filemgr.SafeJoin(pluginRoot, rec.Manifest.Entry)
+		if sErr != nil {
+			m.setError(ctx, id, sErr.Error())
+			return fmt.Errorf("invalid plugin entry path: %w", sErr)
+		}
 		rpcRt, err := StartProcessRPC(context.Background(), id, entryPath)
 		if err != nil {
 			m.setError(ctx, id, err.Error())

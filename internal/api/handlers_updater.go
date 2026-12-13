@@ -43,6 +43,9 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	jobs, err := s.hostingSvc.ListJobs(r.Context(), 60)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

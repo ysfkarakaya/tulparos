@@ -45,6 +45,7 @@ func (s *Server) buildSiteConfig(ctx context.Context, d *core.Domain) webstack.S
 		MaintenanceMode:  d.MaintenanceMode,
 		SecurityHeaders:  d.SecurityHeaders,
 		DirectoryListing: d.DirectoryListing,
+		NoIndex:          d.IsPreview,
 		IPAddress:        d.IPAddress,
 		Redirects:        rds,
 	}
@@ -382,8 +383,8 @@ func (s *Server) handleDeleteDomainRedirect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	rid := chi.URLParam(r, "rid")
-	if err := s.coreSvc.DeleteDomainRedirect(r.Context(), rid); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := s.coreSvc.DeleteDomainRedirect(r.Context(), d.ID, rid); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
 	_, _ = s.syncDomainCaddy(r.Context(), d)

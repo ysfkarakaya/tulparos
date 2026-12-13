@@ -13,6 +13,7 @@ import (
 
 	"github.com/ysfkarakaya/tulparos/internal/auth"
 	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
@@ -123,9 +124,11 @@ type NotificationTemplate struct {
 
 // AuthContext describes the authenticated user and optional impersonator.
 type AuthContext struct {
-	User         User  `json:"user"`
-	Impersonator *User `json:"impersonator,omitempty"`
+	User         User     `json:"user"`
+	Impersonator *User    `json:"impersonator,omitempty"`
 	SessionHash  string
+	IsAPIKey     bool     `json:"-"`
+	APIKeyScopes []string `json:"-"`
 }
 
 // Service implements TulparOS Faz 2 multi-tenant core domain logic.
@@ -361,17 +364,19 @@ func (s *Service) ResolveSession(ctx context.Context, rawToken string) (*AuthCon
 	return ac, nil
 }
 
-// ResolveAPIKey validates an X-API-Key automation key and resolves its owner.
+// ResolveAPIKey validates an X-API-Key automation key and resolves its owner and granted scopes.
 func (s *Service) ResolveAPIKey(ctx context.Context, rawKey string) (*AuthContext, error) {
 	if rawKey == "" {
 		return nil, errors.New("empty api key")
 	}
 	hash := auth.HashToken(rawKey)
-	var keyID, userID string
-	err := s.store.Reader.QueryRowContext(ctx, `SELECT id, user_id FROM api_keys WHERE key_hash = ?`, hash).Scan(&keyID, &userID)
+	var keyID, userID, scopesJSON string
+	err := s.store.Reader.QueryRowContext(ctx, `SELECT id, user_id, COALESCE(scopes_json, '[]') FROM api_keys WHERE key_hash = ?`, hash).Scan(&keyID, &userID, &scopesJSON)
 	if err != nil {
 		return nil, errors.New("invalid api key")
 	}
+	var scopes []string
+	_ = json.Unmarshal([]byte(scopesJSON), &scopes)
 	_, _ = s.store.Writer.ExecContext(ctx, `UPDATE api_keys SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`, keyID)
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
@@ -380,7 +385,7 @@ func (s *Service) ResolveAPIKey(ctx context.Context, rawKey string) (*AuthContex
 	if u.Status == "suspended" {
 		return nil, errors.New("account suspended")
 	}
-	return &AuthContext{User: *u}, nil
+	return &AuthContext{User: *u, IsAPIKey: true, APIKeyScopes: scopes}, nil
 }
 
 // Logout deletes the active session row.
@@ -790,6 +795,29 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID, code string) error {
 	return err
 }
 
+// VerifyUserPasswordOrTOTP verifies either the user's current password or a valid 6-digit TOTP code.
+func (s *Service) VerifyUserPasswordOrTOTP(ctx context.Context, userID, password, totpCode string) error {
+	password = strings.TrimSpace(password)
+	totpCode = strings.TrimSpace(totpCode)
+	if password == "" && totpCode == "" {
+		return errors.New("current password or 2FA verification code is required")
+	}
+	var passHash string
+	var encSecret sql.NullString
+	if err := s.store.Reader.QueryRowContext(ctx, `SELECT password_hash, totp_secret_enc FROM users WHERE id = ?`, userID).Scan(&passHash, &encSecret); err != nil {
+		return errors.New("user not found")
+	}
+	if password != "" && auth.VerifyPassword(password, passHash) {
+		return nil
+	}
+	if totpCode != "" && encSecret.Valid && encSecret.String != "" {
+		if secret, err := s.vault.Decrypt(encSecret.String); err == nil && auth.VerifyTOTP(totpCode, secret) {
+			return nil
+		}
+	}
+	return errors.New("invalid password or 2FA verification code")
+}
+
 // DisableTOTP turns off 2FA for a user.
 func (s *Service) DisableTOTP(ctx context.Context, userID string) error {
 	_, err := s.store.Writer.ExecContext(ctx, `UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL WHERE id = ?`, userID)
@@ -924,6 +952,13 @@ func (s *Service) DeleteAPIKey(ctx context.Context, userID, keyID string) error 
 func (s *Service) CreateWebhook(ctx context.Context, userID, name, targetURL string, events []string) (secret string, wh *Webhook, err error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(targetURL) == "" {
 		return "", nil, errors.New("webhook name and url are required")
+	}
+	allowPrivate := false
+	if u, uErr := s.GetUserByID(ctx, userID); uErr == nil && u != nil && u.Role == RoleAdmin {
+		allowPrivate = true
+	}
+	if _, err := netguard.ValidateOutboundURL(targetURL, allowPrivate); err != nil {
+		return "", nil, fmt.Errorf("invalid webhook URL: %w", err)
 	}
 	if len(events) == 0 {
 		events = []string{"*"}

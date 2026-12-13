@@ -225,19 +225,20 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
       if (dRes.ok) setDdns(((await dRes.json()) as { ddns: typeof ddns }).ddns || null);
       if (cfRes.ok) setCfConnected(Boolean(((await cfRes.json()) as { cloudflare?: { connected?: boolean } }).cloudflare?.connected));
     } else if (page === 'mail' && domainId) {
-      const [mRes, hRes, rRes, qRes] = await Promise.all([
+      const reqs: [Promise<Response>, Promise<Response>, Promise<Response>, Promise<Response | null>] = [
         fetch(`/api/v1/domains/${domainId}/mailboxes`),
         fetch(`/api/v1/domains/${domainId}/mail/health`),
         fetch('/api/v1/mail/relay'),
-        fetch(`/api/v1/mail/queue?domain_id=${domainId}`),
-      ]);
+        currentUser.role === 'admin' ? fetch(`/api/v1/mail/queue?domain_id=${domainId}`) : Promise.resolve(null),
+      ];
+      const [mRes, hRes, rRes, qRes] = await Promise.all(reqs);
       if (mRes.ok) setMailboxes(((await mRes.json()) as { mailboxes: Mailbox[] }).mailboxes || []);
       if (hRes.ok) setMailHealth((await hRes.json()) as MailHealth);
       if (rRes.ok) {
         const rd = (await rRes.json()) as { enabled: boolean; host: string; port: number; username: string };
         setRelay({ ...rd, password: '' });
       }
-      if (qRes.ok) setMailQueue(((await qRes.json()) as { queue: typeof mailQueue }).queue || []);
+      if (qRes && qRes.ok) setMailQueue(((await qRes.json()) as { queue: typeof mailQueue }).queue || []);
     } else if (page === 'databases') {
       const r = await fetch('/api/v1/databases');
       if (r.ok) setDbs(((await r.json()) as { databases: HostedDB[] }).databases || []);
@@ -246,11 +247,16 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
       if (bRes.ok) setBackups(((await bRes.json()) as { backups: BackupRec[] }).backups || []);
       if (sRes.ok) setSftps(((await sRes.json()) as { accounts: SFTPAcc[] }).accounts || []);
     } else if (page === 'firewall') {
+      if (currentUser.role !== 'admin') {
+        setFwRules([]);
+        setCrons([]);
+        return;
+      }
       const [fRes, cRes] = await Promise.all([fetch('/api/v1/firewall'), fetch('/api/v1/crons')]);
       if (fRes.ok) setFwRules(((await fRes.json()) as { rules: FWRule[] }).rules || []);
       if (cRes.ok) setCrons(((await cRes.json()) as { crons: CronRec[] }).crons || []);
     }
-  }, [page, domainId]);
+  }, [page, domainId, currentUser.role]);
 
   useEffect(() => {
     void loadDomains();
@@ -1402,7 +1408,11 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
         </div>
       </div>
 
-      {fwTab === 'firewall' ? (
+      {currentUser.role !== 'admin' ? (
+        <div className="notice" style={{ fontSize: 12.5 }}>
+          Güvenlik politikası gereği sunucu güvenlik duvarı (Firewall) ve zamanlanmış görevler (Cron) yalnızca <strong>Yönetici (Admin)</strong> hesaplarına açıktır.
+        </div>
+      ) : fwTab === 'firewall' ? (
         <>
           {currentUser.role === 'admin' && (
             <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={addFW}>

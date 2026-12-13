@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ysfkarakaya/tulparos/internal/core"
+	"golang.org/x/crypto/argon2"
 )
 
 // =========================================================================
@@ -255,6 +256,8 @@ func (h *HostingService) InstallCatalogApp(ctx context.Context, actor *core.User
 type TulparPackEnvelope struct {
 	Format      string `json:"format"`
 	Version     int    `json:"version"`
+	KDF         string `json:"kdf,omitempty"`
+	SaltB64     string `json:"salt,omitempty"`
 	ExportedAt  string `json:"exported_at"`
 	NonceB64    string `json:"nonce"`
 	CipherB64   string `json:"ciphertext"`
@@ -280,12 +283,16 @@ type TulparPackImportSummary struct {
 	DNSApplied      int  `json:"dns_applied"`
 }
 
-func derivePackKey(passphrase string) []byte {
+func derivePackKeyLegacyV1(passphrase string) []byte {
 	h := sha256.Sum256([]byte("tulparpack-v1:" + passphrase))
 	return h[:]
 }
 
-// ExportTulparPack exports a portable AES-256-GCM encrypted .tulparpack configuration bundle.
+func derivePackKeyArgon2id(passphrase string, salt []byte) []byte {
+	return argon2.IDKey([]byte(passphrase), salt, 2, 64*1024, 4, 32)
+}
+
+// ExportTulparPack exports a portable AES-256-GCM encrypted .tulparpack configuration bundle (salted Argon2id v2).
 func (h *HostingService) ExportTulparPack(ctx context.Context, passphrase string) ([]byte, *TulparPackImportSummary, error) {
 	if len(strings.TrimSpace(passphrase)) < 8 {
 		return nil, nil, errors.New("passphrase must be at least 8 characters")
@@ -321,7 +328,7 @@ func (h *HostingService) ExportTulparPack(ctx context.Context, passphrase string
 		return out
 	}
 
-	payload.Packages = queryMaps(`SELECT id, name, disk_quota_mb, bandwidth_gb, inode_limit, max_domains, max_databases, max_mailboxes, mail_hourly_limit, cpu_limit_pct, ram_limit_mb, overselling_policy FROM packages`)
+	payload.Packages = queryMaps(`SELECT id, owner_id, name, disk_mb, bandwidth_mb, max_inodes, quota_policy, max_domains, max_subdomains, max_databases, max_mailboxes, hourly_mail_limit, max_ftp_accounts, max_cron_jobs, cpu_limit_pct, ram_limit_mb, allowed_runtimes_json FROM packages`)
 	payload.Domains = queryMaps(`SELECT id, name, type, COALESCE(parent_domain_id,'') AS parent_domain_id, COALESCE(custom_root_subpath,'') AS custom_root_subpath, runtime_type, runtime_version, proxy_target, php_extensions_json, COALESCE(php_ini_json,'{}') AS php_ini_json, ssl_enabled, force_https, maintenance_mode, COALESCE(blocked_ips_csv,'') AS blocked_ips_csv FROM domains`)
 	payload.DNS = queryMaps(`SELECT d.name AS domain_name, r.record_type, r.name, r.value, r.ttl, r.priority, r.proxied FROM dns_records r JOIN domains d ON d.id = r.domain_id`)
 	payload.Policies = queryMaps(`SELECT domain_name, schedule_cron, scope, target, retention_count, enabled FROM backup_policies`)
@@ -332,7 +339,11 @@ func (h *HostingService) ExportTulparPack(ctx context.Context, passphrase string
 		return nil, nil, err
 	}
 	sum := sha256.Sum256(plain)
-	block, err := aes.NewCipher(derivePackKey(passphrase))
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, nil, err
+	}
+	block, err := aes.NewCipher(derivePackKeyArgon2id(passphrase, salt))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,7 +359,9 @@ func (h *HostingService) ExportTulparPack(ctx context.Context, passphrase string
 
 	env := TulparPackEnvelope{
 		Format:      "tulparpack",
-		Version:     1,
+		Version:     2,
+		KDF:         "argon2id",
+		SaltB64:     base64.StdEncoding.EncodeToString(salt),
 		ExportedAt:  time.Now().UTC().Format(time.RFC3339),
 		NonceB64:    base64.StdEncoding.EncodeToString(nonce),
 		CipherB64:   base64.StdEncoding.EncodeToString(ct),
@@ -381,7 +394,17 @@ func (h *HostingService) ImportTulparPack(ctx context.Context, actor *core.User,
 	if err != nil {
 		return nil, errors.New("corrupt pack payload")
 	}
-	block, err := aes.NewCipher(derivePackKey(passphrase))
+	var key []byte
+	if env.Version >= 2 || env.KDF == "argon2id" || env.SaltB64 != "" {
+		salt, sErr := base64.StdEncoding.DecodeString(env.SaltB64)
+		if sErr != nil || len(salt) < 8 {
+			return nil, errors.New("corrupt pack KDF salt")
+		}
+		key = derivePackKeyArgon2id(passphrase, salt)
+	} else {
+		key = derivePackKeyLegacyV1(passphrase)
+	}
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +435,7 @@ func (h *HostingService) ImportTulparPack(ctx context.Context, actor *core.User,
 		return res, nil
 	}
 
-	// Apply packages safely (INSERT OR IGNORE by name)
+	// Apply packages safely (skip existing names) using real schema columns
 	for _, p := range payload.Packages {
 		name, _ := p["name"].(string)
 		if name == "" {
@@ -423,12 +446,22 @@ func (h *HostingService) ImportTulparPack(ctx context.Context, actor *core.User,
 		if exists > 0 {
 			continue
 		}
+		diskMB := intFromAny(p["disk_mb"], intFromAny(p["disk_quota_mb"], 10240))
+		bwMB := intFromAny(p["bandwidth_mb"], intFromAny(p["bandwidth_gb"], 100)*1024)
+		inodes := intFromAny(p["max_inodes"], intFromAny(p["inode_limit"], 150000))
+		quotaPol := strFromAny(p["quota_policy"], strFromAny(p["overselling_policy"], "soft"))
+		if quotaPol != "hard" {
+			quotaPol = "soft"
+		}
+		hourlyMail := intFromAny(p["hourly_mail_limit"], intFromAny(p["mail_hourly_limit"], 100))
+		allowedRT := strFromAny(p["allowed_runtimes_json"], `["static","php","node"]`)
 		_, err := h.store.Writer.ExecContext(ctx, `
-			INSERT INTO packages (id, name, disk_quota_mb, bandwidth_gb, inode_limit, max_domains, max_databases, max_mailboxes, mail_hourly_limit, cpu_limit_pct, ram_limit_mb, overselling_policy)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, uuid.NewString(), name, intFromAny(p["disk_quota_mb"], 10240), intFromAny(p["bandwidth_gb"], 100), intFromAny(p["inode_limit"], 100000),
-			intFromAny(p["max_domains"], 10), intFromAny(p["max_databases"], 10), intFromAny(p["max_mailboxes"], 25),
-			intFromAny(p["mail_hourly_limit"], 200), intFromAny(p["cpu_limit_pct"], 100), intFromAny(p["ram_limit_mb"], 1024), strFromAny(p["overselling_policy"], "soft"))
+			INSERT INTO packages (id, owner_id, name, disk_mb, bandwidth_mb, max_inodes, quota_policy, max_domains, max_subdomains, max_databases, max_mailboxes, hourly_mail_limit, max_ftp_accounts, max_cron_jobs, cpu_limit_pct, ram_limit_mb, allowed_runtimes_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, uuid.NewString(), actor.ID, name, diskMB, bwMB, inodes, quotaPol,
+			intFromAny(p["max_domains"], 10), intFromAny(p["max_subdomains"], 20), intFromAny(p["max_databases"], 10), intFromAny(p["max_mailboxes"], 25),
+			hourlyMail, intFromAny(p["max_ftp_accounts"], 5), intFromAny(p["max_cron_jobs"], 5),
+			intFromAny(p["cpu_limit_pct"], 100), intFromAny(p["ram_limit_mb"], 1024), allowedRT)
 		if err == nil {
 			res.PackagesApplied++
 		}

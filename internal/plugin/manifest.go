@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 var validPluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
@@ -62,6 +64,14 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	if m.Entry == "" {
 		return nil, errors.New("plugin entry file is required")
 	}
+	if strings.Contains(m.Entry, "\\") || strings.Contains(m.Entry, "\x00") || filepath.IsAbs(m.Entry) {
+		return nil, fmt.Errorf("invalid plugin entry path %q", m.Entry)
+	}
+	cleanEntry := filepath.ToSlash(filepath.Clean(m.Entry))
+	if cleanEntry == "." || cleanEntry == ".." || strings.HasPrefix(cleanEntry, "../") || strings.HasPrefix(cleanEntry, "/") {
+		return nil, fmt.Errorf("plugin entry path escapes plugin directory: %q", m.Entry)
+	}
+	m.Entry = cleanEntry
 	if m.Permissions == nil {
 		m.Permissions = []string{}
 	}

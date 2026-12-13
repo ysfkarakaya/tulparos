@@ -166,7 +166,7 @@ func TestDomainHubProSubdomainsPHPIniAndRedirects(t *testing.T) {
 	if err != nil || len(rds) != 1 {
 		t.Fatalf("list redirects failed: %+v err=%v", rds, err)
 	}
-	if err := svc.DeleteDomainRedirect(ctx, rd.ID); err != nil {
+	if err := svc.DeleteDomainRedirect(ctx, parent.ID, rd.ID); err != nil {
 		t.Fatal(err)
 	}
 }

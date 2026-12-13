@@ -71,10 +71,22 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inline := r.URL.Query().Get("inline") == "1"
-	if !inline {
+	ext := strings.ToLower(filepath.Ext(target))
+	safeInlineExts := map[string]bool{
+		".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+		".ico": true, ".pdf": true, ".txt": true, ".css": true, ".json": true,
+		".mp3": true, ".mp4": true, ".woff": true, ".woff2": true,
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if inline && safeInlineExts[ext] {
+		if ct := mime.TypeByExtension(ext); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, strings.ReplaceAll(filepath.Base(target), `"`, "")))
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(filepath.Base(target), `"`, "")))
-	} else if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
-		w.Header().Set("Content-Type", ct)
 	}
 	http.ServeFile(w, r, target)
 }
@@ -273,14 +285,31 @@ func (s *Server) handleDomainLogs(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []webstack.DomainLogEntry{}
 	}
-	// Also read up to 80 trailing lines of local PHP / error log if present in domain root or parent logs folder
+	// Also read up to 80 trailing lines of local PHP / error log if present (strictly refusing symlinks)
 	phpErrorLines := []string{}
-	for _, cand := range []string{
-		filepath.Join(d.EffectiveDocumentRoot(), "error_log"),
-		filepath.Join(d.DocumentRoot, "error_log"),
-		filepath.Join(filepath.Dir(d.DocumentRoot), "logs", "error.log"),
-	} {
-		if b, err := os.ReadFile(cand); err == nil && len(b) > 0 {
+	safeReadRegular := func(p string) ([]byte, bool) {
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return nil, false
+		}
+		b, err := os.ReadFile(p)
+		if err != nil || len(b) == 0 {
+			return nil, false
+		}
+		return b, true
+	}
+	candidates := []string{}
+	if eff, err := filemgr.SafeJoin(d.EffectiveDocumentRoot(), "error_log"); err == nil {
+		candidates = append(candidates, eff)
+	}
+	if rootErr, err := filemgr.SafeJoin(d.DocumentRoot, "error_log"); err == nil {
+		candidates = append(candidates, rootErr)
+	}
+	if parentLogs, err := filemgr.SafeJoin(filepath.Dir(d.DocumentRoot), "logs/error.log"); err == nil {
+		candidates = append(candidates, parentLogs)
+	}
+	for _, cand := range candidates {
+		if b, ok := safeReadRegular(cand); ok {
 			rawLines := strings.Split(strings.TrimSpace(string(b)), "\n")
 			if len(rawLines) > 80 {
 				rawLines = rawLines[len(rawLines)-80:]
