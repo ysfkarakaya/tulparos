@@ -1,3 +1,4 @@
+import { Webmail } from "./Webmail";
 import { GitRollback } from './GitRollback';
 import { RestoreBackup } from './RestoreBackup';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -1760,7 +1761,7 @@ export function DomainHubTabs({
               <tbody>
                 {mailboxes.map((mb) => (
                   <tr key={mb.id}>
-                    <td className="mono"><strong>{mb.address}</strong></td>
+                    <td className="mono"><div className="wm-entry"><strong>{mb.address}</strong><Webmail box={mb} /></div></td>
                     <td className="mono tabular">{mb.used_mb} / {mb.quota_mb} MB</td>
                     <td className="mono tabular">{mb.hourly_limit || 100}/saat</td>
                     <td className="mono" style={{ color: 'var(--text-muted)' }}>{mb.forward_to || '—'}</td>

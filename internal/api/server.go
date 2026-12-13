@@ -302,6 +302,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/domains/{id}/mailboxes", s.handleCreateMailbox)
 			r.Get("/domains/{id}/mail/health", s.handleMailHealth)
 			r.Post("/domains/{id}/mail/check-dkim", s.handleCheckDKIM)
+			r.Post("/mailboxes/{id}/webmail", s.handleWebmail)
 			r.Patch("/mailboxes/{id}", s.handleUpdateMailbox)
 			r.Delete("/mailboxes/{id}", s.handleDeleteMailbox)
 			r.Get("/mail/relay", s.handleGetSMTPRelay)

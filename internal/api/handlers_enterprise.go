@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/modules"
+	"github.com/ysfkarakaya/tulparos/internal/plugin/webmail"
 	"github.com/ysfkarakaya/tulparos/internal/webstack"
 )
 
@@ -365,7 +367,7 @@ func (s *Server) handleDeleteAppProcess(w http.ResponseWriter, r *http.Request) 
 // --- 5. Webmail Config & Test Email Sender ---
 
 func (s *Server) handleGetWebmailConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"webmail": s.hostingSvc.GetWebmailConfig(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{"webmail": s.hostingSvc.GetWebmailConfig(r.Context()), "jmap": webmail.New(os.Getenv("TULPAR_JMAP_ORIGIN"), s.cfg.Sandbox) != nil})
 }
 
 func (s *Server) handleSaveWebmailConfig(w http.ResponseWriter, r *http.Request) {

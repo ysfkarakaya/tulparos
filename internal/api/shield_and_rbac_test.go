@@ -342,6 +342,27 @@ func TestMultiRoleFullModuleMatrixAndTenantIsolation(t *testing.T) {
 		}
 	}
 
+	t.Run("Webmail authorization and submission limits", func(t *testing.T) {
+		path := "/api/v1/mailboxes/" + custBMB + "/webmail"
+		t.Setenv("TULPAR_JMAP_ORIGIN", "")
+		if r := doReq(srv, "POST", path, custATok, nil, nil); r.Code != http.StatusForbidden {
+			t.Fatalf("cross-account webmail request: %d", r.Code)
+		}
+		if r := doReq(srv, "POST", path, custBTok, nil, nil); r.Code != http.StatusServiceUnavailable {
+			t.Fatalf("no provider: %d", r.Code)
+		}
+		t.Setenv("TULPAR_JMAP_ORIGIN", "https://127.0.0.1")
+		if r := doReq(srv, "POST", path, custBTok, map[string]any{"token": "invalid", "action": "send"}, nil); r.Code != http.StatusUnauthorized {
+			t.Fatalf("invalid ticket: %d", r.Code)
+		}
+		if _, err := srv.store.Writer.Exec("UPDATE mailboxes SET hourly_limit=1 WHERE id=?", custBMB); err != nil {
+			t.Fatal(err)
+		}
+		if !srv.reserveSubmission(t.Context(), custBMB) || srv.reserveSubmission(t.Context(), custBMB) {
+			t.Fatal("hourly submission cap")
+		}
+	})
+
 	t.Run("Database links and domain ownership", func(t *testing.T) {
 		const target = "/api/v1/databases/phpmyadmin"
 		cfg := map[string]any{"url": "https://db.example.test/pma/"}

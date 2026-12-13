@@ -607,6 +607,7 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Sürüm denetimli kayıt, yeni dosya çakışması ve kaydedilmemiş sekme uyarıları
 
 ## Panel tasarımı
+- [x] Domain Hub ve genel e-posta ekranında JMAP posta kutusu, okuma, arama, yanıt ve metin gönderimi
 - [x] Veritabanları ve Domain Hub için ortak arama, filtre, domain eşleştirme, SQL Gezgini ve harici phpMyAdmin bağlantısı
 - [x] Alt domain için bağımsız PHP seçimi, sürüm doğrulaması ve ayrı Windows FastCGI portları
 - [x] Domain Hub genel bakışı, 10 bölüm, adreslenebilir alt sekmeler ve dar ekranlarda bölüm seçimi

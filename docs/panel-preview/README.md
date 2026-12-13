@@ -43,3 +43,14 @@ Görüntüler Chromium’da geçici sandbox verileriyle alındı. Ölçüm değe
 - Alt domain formunda ana domain 8.3 olarak kalırken alt domain 8.2 ile kaydedildi. Ayrı bir Linux testinde gerçek PHP-CGI 8.2 ve 8.4 ile ana domain, alt domain ve www için sürüm ve bellek sınırları kontrol edildi. Eksik sürüm HTTP 503 döndürdü. Test için TULPAR_PHP_TEST_DIR altında php/8.2/php-cgi ve php/8.4/php-cgi bulunmalıdır.
 - Dahili PHP çalıştırma yöneticiye ait domainlerle sınırlıdır. Windows FastCGI portları ayrıldığı için önceki Caddy site yapılandırmaları yeniden üretilmelidir. Windows FastCGI ve Linux FPM ile gerçek sunucu testi açıktır.
 - Yerelde npm run build ve go test -count=1 ./... geçti. API testleri yönetici yetkisini, adres doğrulamayı ve hesaplar arası eşleştirme engelini kapsıyor.
+
+## Webmail
+
+[Masaüstü](webmail.webp) · [Mobil](webmailmobile.webp)
+
+- Genel E-posta veya Domain Hub → E-Posta bölümünde posta kutusunun yanındaki **Webmail** düğmesini kullanın. Sunucu yöneticisi TulparOS sürecinde `TULPAR_JMAP_ORIGIN` değerini posta sunucusunun HTTPS kök adresine ayarlar. Örnek değer `https://mail.example.test` şeklindedir. Paneli HTTPS üzerinden kullanın.
+- Sunucu aynı adreste `/.well-known/jmap` ile oturum bilgisini ve JMAP API adresini sunmalı, HTTPS üzerinden Basic kimlik doğrulamasını desteklemelidir. Yönlendirme takip edilmez. Sandbox sadece yerel döngü adreslerine izin verir.
+- Etkin panel kaydına karşılık gelen posta hesabı sunucuda da bulunmalıdır. Girişte posta sunucusunun parolası kullanılır. Panel bu hesabı otomatik açmaz. Şifreli oturum bilgisi yalnızca açık penceredeki bellekte tutulur ve 15 dakika geçerlidir.
+- Gelen kutusu ve gönderilenler sayfa başına 25 ileti gösterir. Metin araması, okunma durumu, tek alıcıya yeni ileti ve yanıt desteklenir. Gönderim için aynı adresle tanımlı kimlik, taslaklar ve gönderilenler klasörleri gerekir. Saatlik sınır Webmail üzerinden yapılan gönderim denemelerine uygulanır. Sunucunun kabulü alıcıya teslim edildiği anlamına gelmez.
+- Metin bölümü başına en fazla 256 KiB gösterilir. Ekler ve tam HTML görüntüleme için harici istemci gerekir. Tarayıcıda yarım kalan metin kalıcı olarak saklanmaz.
+- Yerel HTTPS JMAP benzetimi ve geçici panelle okuma, arama, yanıt, gönderim sınırı ve mobil yerleşim denendi. Go testleri hatalı parola, reddedilen gönderim, panel yetkisi, geçersiz oturum ve kota kontrollerini kapsar. Canlı Stalwart hesabı ve internet üzerinden teslimat sınanmadı.

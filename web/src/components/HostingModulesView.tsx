@@ -1,3 +1,4 @@
+import { Webmail } from "./Webmail";
 import { DatabaseWorkspace } from './DatabaseWorkspace';
 import { DriveSettings } from './DriveSettings';
 import { RestoreBackup } from './RestoreBackup';
@@ -754,7 +755,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               <tbody>
                 {mailboxes.map((m) => (
                   <tr key={m.id}>
-                    <td className="mono"><strong>{m.address}</strong></td>
+                    <td className="mono"><div className="wm-entry"><strong>{m.address}</strong><Webmail box={m} /></div></td>
                     <td className="mono tabular">{m.used_mb} / {m.quota_mb} MB</td>
                     <td className="mono tabular">{m.hourly_limit}/h</td>
                     <td className="mono" style={{ color: 'var(--text-muted)' }}>{m.forward_to || '—'}</td>
