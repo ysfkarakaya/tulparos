@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -25,10 +27,59 @@ func getAuth(r *http.Request) *core.AuthContext {
 	return nil
 }
 
+func isRequestHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if isTrustedProxyIP(parsePeerIP(r.RemoteAddr)) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	return false
+}
+
+// isSameOriginCSRFAllowed enforces strict Origin/Referer + Sec-Fetch-Site verification for
+// cookie-authenticated state-changing requests (defends against both cross-site and sibling-subdomain CSRF).
+func isSameOriginCSRFAllowed(r *http.Request, dev bool) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return true
+	}
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs == "cross-site" || sfs == "same-site" {
+		return false
+	}
+	checkHostMatch := func(rawURL string) bool {
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return false
+		}
+		if strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+		if dev {
+			h := strings.ToLower(u.Hostname())
+			if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+				return true
+			}
+		}
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return checkHostMatch(origin)
+	}
+	if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		return checkHostMatch(ref)
+	}
+	return true
+}
+
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var ac *core.AuthContext
 		var err error
+		usedCookie := false
 
 		if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
 			ac, err = s.coreSvc.ResolveAPIKey(r.Context(), apiKey)
@@ -40,6 +91,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				ac, err = s.coreSvc.ResolveSession(r.Context(), token)
 			}
 		} else if cookie, cErr := r.Cookie(sessionCookieName); cErr == nil && cookie.Value != "" {
+			usedCookie = true
 			ac, err = s.coreSvc.ResolveSession(r.Context(), cookie.Value)
 		} else {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
@@ -48,6 +100,11 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 
 		if err != nil || ac == nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired session"})
+			return
+		}
+
+		if usedCookie && !isSameOriginCSRFAllowed(r, s.cfg.Dev) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF origin validation failed"})
 			return
 		}
 
@@ -71,14 +128,18 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
-func setSessionCookie(w http.ResponseWriter, token string, dev bool) {
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, dev bool) {
+	secure := isRequestHTTPS(r)
+	if !dev && r == nil {
+		secure = true
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   !dev,
+		Secure:   secure,
 		MaxAge:   86400,
 	})
 }
@@ -94,20 +155,45 @@ func clearSessionCookie(w http.ResponseWriter) {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	clientIP := extractClientIP(r)
+	guardKey := "setup|" + clientIP
+	if blocked, retry := s.bfGuard.Check(guardKey); blocked {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":               "too many setup attempts",
+			"retry_after_seconds": int(retry.Seconds()) + 1,
+		})
+		return
+	}
+
 	var req struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		Locale   string `json:"locale"`
-		SeedDemo bool   `json:"seed_demo"`
+		Username   string `json:"username"`
+		Email      string `json:"email"`
+		Password   string `json:"password"`
+		Locale     string `json:"locale"`
+		SeedDemo   bool   `json:"seed_demo"`
+		SetupToken string `json:"setup_token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
 
+	// Optional operator-enforced one-time setup token (TULPAR_SETUP_TOKEN) to close the first-boot race window.
+	if expectedTok := strings.TrimSpace(os.Getenv("TULPAR_SETUP_TOKEN")); expectedTok != "" {
+		provided := strings.TrimSpace(req.SetupToken)
+		if provided == "" {
+			provided = strings.TrimSpace(r.Header.Get("X-Setup-Token"))
+		}
+		if provided != expectedTok {
+			s.bfGuard.RecordFailure(guardKey)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid or missing setup token"})
+			return
+		}
+	}
+
 	user, err := s.coreSvc.SetupAdmin(r.Context(), req.Username, req.Email, req.Password, req.Locale, req.SeedDemo)
 	if err != nil {
+		s.bfGuard.RecordFailure(guardKey)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -117,7 +203,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	setSessionCookie(w, token, s.cfg.Dev)
+	s.bfGuard.Reset(guardKey)
+	setSessionCookie(w, r, token, s.cfg.Dev)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":  user,
 		"token": token,
@@ -164,7 +251,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.bfGuard.Reset(guardKey)
 	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username, clientIP, "")
-	setSessionCookie(w, token, s.cfg.Dev)
+	setSessionCookie(w, r, token, s.cfg.Dev)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":  user,
 		"token": token,

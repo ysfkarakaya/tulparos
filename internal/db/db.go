@@ -76,6 +76,11 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
 
+	// Enforce owner-only file permissions on SQLite WAL files so unprivileged PHP workers can never read tulpar.db.
+	for _, p := range []string{absPath, absPath + "-wal", absPath + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
+
 	return store, nil
 }
 

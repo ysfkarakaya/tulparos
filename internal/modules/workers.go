@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 // --- 1. Real Periodic Usage Collector (Disk MB + Inodes, plan.md §11.1) ---
@@ -280,7 +282,7 @@ func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox boo
 // DispatchAlertHTTP delivers a real HTTP notification to Telegram, Discord, or a custom HMAC-SHA256 webhook.
 func DispatchAlertHTTP(ctx context.Context, client *http.Client, provider, target, secret, title, message string) (int, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = netguard.NewSafeHTTPClient(8*time.Second, false)
 	}
 	var endpoint string
 	var bodyBytes []byte

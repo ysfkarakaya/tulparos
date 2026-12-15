@@ -178,13 +178,15 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 
 		// One-time Ephemeral Tunnel gate token (?gate=<token>) unlocks Stealth Path & IP Whitelist for this browser!
 		if qGate := strings.TrimSpace(r.URL.Query().Get("gate")); qGate != "" && modules.VerifyEphemeralGateToken(qGate) {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Cache-Control", "no-store")
 			http.SetCookie(w, &http.Cookie{
 				Name:     stealthGateCookieName,
 				Value:    "ephemeral:" + qGate,
 				Path:     "/",
 				HttpOnly: true,
 				SameSite: http.SameSiteLaxMode,
-				Secure:   !s.cfg.Dev,
+				Secure:   isRequestHTTPS(r),
 				MaxAge:   3600 * 4,
 			})
 			http.Redirect(w, r, "/", http.StatusFound)
@@ -242,7 +244,7 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 					Path:     "/",
 					HttpOnly: true,
 					SameSite: http.SameSiteLaxMode,
-					Secure:   !s.cfg.Dev,
+					Secure:   isRequestHTTPS(r),
 					MaxAge:   3600 * 12,
 				})
 				http.Redirect(w, r, "/", http.StatusFound)
@@ -312,7 +314,7 @@ func (s *Server) handleSaveAccessShield(w http.ResponseWriter, r *http.Request) 
 			Path:     "/",
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
-			Secure:   !s.cfg.Dev,
+			Secure:   isRequestHTTPS(r),
 			MaxAge:   3600 * 12,
 		})
 	}
@@ -445,15 +447,17 @@ func (s *Server) handleMagicLogin(w http.ResponseWriter, r *http.Request) {
 	if qGate := strings.TrimSpace(r.URL.Query().Get("gate")); qGate != "" && modules.VerifyEphemeralGateToken(qGate) {
 		http.SetCookie(w, &http.Cookie{
 			Name: stealthGateCookieName, Value: "ephemeral:" + qGate, Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: !s.cfg.Dev, MaxAge: 3600 * 4,
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isRequestHTTPS(r), MaxAge: 3600 * 4,
 		})
 	} else if cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context()); cfg != nil && cfg.StealthEnabled && cfg.StealthPath != "" {
 		http.SetCookie(w, &http.Cookie{
 			Name: stealthGateCookieName, Value: s.hostingSvc.ComputeGateSignature(cfg.StealthPath), Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: !s.cfg.Dev, MaxAge: 3600 * 12,
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isRequestHTTPS(r), MaxAge: 3600 * 12,
 		})
 	}
-	setSessionCookie(w, plainSession, s.cfg.Dev)
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	setSessionCookie(w, r, plainSession, s.cfg.Dev)
 	s.hostingSvc.NotifyTelegramLoginEvent(r.Context(), true, user.Username+" (Magic Login)", clientIP, "")
 	http.Redirect(w, r, "/", http.StatusFound)
 }

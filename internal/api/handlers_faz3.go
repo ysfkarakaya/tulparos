@@ -33,6 +33,14 @@ func (s *Server) buildSiteConfig(ctx context.Context, d *core.Domain) webstack.S
 			rds = append(rds, webstack.SiteRedirect{SourcePath: r.SourcePath, TargetURL: r.TargetURL, StatusCode: r.StatusCode})
 		}
 	}
+	isAdminOwner := false
+	if d.UserID == "admin" {
+		isAdminOwner = true
+	} else if d.UserID != "" {
+		if u, uErr := s.coreSvc.GetUserByID(ctx, d.UserID); uErr == nil && u != nil && u.Role == core.RoleAdmin {
+			isAdminOwner = true
+		}
+	}
 	return webstack.SiteConfig{
 		Domain:           d.Name,
 		DocumentRoot:     d.EffectiveDocumentRoot(),
@@ -46,6 +54,7 @@ func (s *Server) buildSiteConfig(ctx context.Context, d *core.Domain) webstack.S
 		DirectoryListing: d.DirectoryListing,
 		NoIndex:          d.IsPreview,
 		IPAddress:        d.IPAddress,
+		IsAdminOwner:     isAdminOwner,
 		Redirects:        rds,
 	}
 }
@@ -114,6 +123,12 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.EqualFold(strings.TrimSpace(req.Blueprint), "laravel") && strings.TrimSpace(req.CustomRootSubpath) == "" {
 		req.CustomRootSubpath = "public"
+	}
+	if strings.TrimSpace(req.ProxyTarget) != "" {
+		if _, pErr := webstack.ValidateProxyTarget(req.ProxyTarget, ac.User.Role == core.RoleAdmin); pErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": pErr.Error()})
+			return
+		}
 	}
 	created, err := s.coreSvc.CreateDomain(r.Context(), &ac.User, s.sitesBaseDir(), req.Domain)
 	if err != nil {
@@ -222,6 +237,12 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	if req.IPAddress == "" {
 		req.IPAddress = d.IPAddress
 	}
+	if strings.TrimSpace(req.ProxyTarget) != "" {
+		if _, pErr := webstack.ValidateProxyTarget(req.ProxyTarget, ac.User.Role == core.RoleAdmin); pErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": pErr.Error()})
+			return
+		}
+	}
 
 	updated, err := s.coreSvc.UpdateDomain(r.Context(), d.ID, req)
 	if err != nil {
@@ -263,6 +284,12 @@ func (s *Server) handleCreateSubdomain(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid subdomain payload"})
 		return
+	}
+	if strings.TrimSpace(req.ProxyTarget) != "" {
+		if _, pErr := webstack.ValidateProxyTarget(req.ProxyTarget, ac.User.Role == core.RoleAdmin); pErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": pErr.Error()})
+			return
+		}
 	}
 	created, err := s.coreSvc.CreateSubdomain(r.Context(), &ac.User, parent, s.sitesBaseDir(), req.Prefix, req.Type, req.RuntimeType, req.RuntimeVersion, req.ProxyTarget)
 	if err != nil {

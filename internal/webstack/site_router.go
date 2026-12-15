@@ -807,6 +807,14 @@ func (r *SiteRouter) execPHPFile(w http.ResponseWriter, req *http.Request, phpBi
 	if isFrankenPHP(phpBin) {
 		args = append(args, "php-cli")
 	}
+	args = append(args, "-d", "expose_php=0")
+	if docRoot != "" {
+		openBase := docRoot + string(os.PathListSeparator) + os.TempDir()
+		args = append(args, "-d", "open_basedir="+openBase)
+	}
+	if dis := effectivePHPDisableFunctions(); dis != "" {
+		args = append(args, "-d", "disable_functions="+dis)
+	}
 	if validPHPSizeRe.MatchString(strings.TrimSpace(phpCfg.MemoryLimit)) {
 		args = append(args, "-d", "memory_limit="+strings.TrimSpace(phpCfg.MemoryLimit))
 	}

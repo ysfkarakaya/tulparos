@@ -145,6 +145,10 @@ func (s *Server) requireWMSession(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "webmail_auth_required"})
 			return
 		}
+		if !isSameOriginCSRFAllowed(r, s.cfg.Dev) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF origin validation failed"})
+			return
+		}
 		ctx := context.WithValue(r.Context(), wmSessionCtxKey{}, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

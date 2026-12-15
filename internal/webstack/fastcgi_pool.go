@@ -179,6 +179,17 @@ func (p *FastCGIPool) Stats() (running bool, workers int, restarts int) {
 	return p.running, p.cfg.Workers, p.restarts
 }
 
+// DefaultPHPDisableFunctions lists OS command execution functions disabled in managed PHP pools
+// to prevent customer web shells from escaping into host commands.
+const DefaultPHPDisableFunctions = "exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec"
+
+func effectivePHPDisableFunctions() string {
+	if v, ok := os.LookupEnv("TULPAR_PHP_DISABLE_FUNCTIONS"); ok {
+		return strings.TrimSpace(v)
+	}
+	return DefaultPHPDisableFunctions
+}
+
 func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string) {
 	backoff := 200 * time.Millisecond
 	for {
@@ -187,7 +198,13 @@ func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string) {
 			return
 		default:
 		}
-		cmd := exec.CommandContext(ctx, p.cfg.BinaryPath, "-b", addr)
+		args := []string{"-d", "expose_php=0"}
+		if dis := effectivePHPDisableFunctions(); dis != "" {
+			args = append(args, "-d", "disable_functions="+dis)
+		}
+		args = append(args, "-b", addr)
+		cmd := exec.CommandContext(ctx, p.cfg.BinaryPath, args...)
+		applyUnprivilegedPHPCred(cmd)
 		cmd.Env = append(os.Environ(), "PHP_FCGI_MAX_REQUESTS=500")
 		cmd.Env = append(cmd.Env, p.cfg.Env...)
 		_ = cmd.Run()

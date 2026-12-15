@@ -302,6 +302,10 @@ func (s *Server) handleListMigrations(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunMigration(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if ac.User.Role == core.RoleCustomer {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin or reseller role required for migration imports"})
+		return
+	}
 	var sourcePanel, archiveName, targetDomain string
 	var tmpZipPath string
 

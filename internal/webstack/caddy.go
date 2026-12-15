@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ysfkarakaya/tulparos/internal/hooks"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 var (
@@ -28,6 +29,39 @@ func validateCaddyToken(name, val string) (string, error) {
 	}
 	if hasUnsafeCaddyChars(v) || strings.Contains(v, " ") {
 		return "", fmt.Errorf("invalid %s for Caddyfile: unsafe characters", name)
+	}
+	return v, nil
+}
+
+// ValidateProxyTarget validates a reverse_proxy upstream against Caddyfile injection and SSRF.
+// Non-admin tenants may only proxy to public external http/https endpoints (blocking 127.0.0.1,
+// private RFC1918 networks, and cloud metadata). Caddy Admin API (:2019) is blocked for all roles.
+func ValidateProxyTarget(raw string, isAdmin bool) (string, error) {
+	v, err := validateCaddyToken("proxy_target", raw)
+	if err != nil {
+		return "", err
+	}
+	if v == "" {
+		return "", nil
+	}
+	checkURL := v
+	if !strings.Contains(checkURL, "://") {
+		checkURL = "http://" + checkURL
+	}
+	u, err := netguard.ValidateOutboundURL(checkURL, isAdmin)
+	if err != nil {
+		return "", fmt.Errorf("proxy_target blocked by SSRF policy: %w", err)
+	}
+	// Never allow exposing Caddy Admin API (:2019) through a public reverse proxy block
+	if u.Port() == "2019" {
+		return "", fmt.Errorf("proxy_target port 2019 (Caddy Admin API) is forbidden")
+	}
+	// For non-admin tenants, also explicitly disallow internal TulparOS control plane ports
+	if !isAdmin {
+		switch u.Port() {
+		case "2019", "8080", "8082", "8088", "8443":
+			return "", fmt.Errorf("proxy_target port %s is reserved for internal services", u.Port())
+		}
 	}
 	return v, nil
 }
@@ -53,6 +87,7 @@ type SiteConfig struct {
 	DirectoryListing bool
 	NoIndex          bool
 	IPAddress        string
+	IsAdminOwner     bool
 	PHPProxyFallback string // optional localhost HTTP upstream (e.g. SiteRouter with FrankenPHP on Linux)
 	Redirects        []SiteRedirect
 }
@@ -156,16 +191,24 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 				// Cross-platform TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (Windows & Linux)
 				basePort := FastCGIPortForChannel(rtVer)
 				fmt.Fprintf(&b, "\troot * %q\n", docRoot)
-				fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
+				if runtime.GOOS != "windows" && docRoot != "" {
+					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool (tenant open_basedir jailed)\n\t\tenv PHP_ADMIN_VALUE \"open_basedir=%s:/tmp\"\n\t}\n", basePort, basePort+1, rtVer, docRoot)
+				} else {
+					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
+				}
 				b.WriteString("\tfile_server\n")
 			}
 		case "node", "python", "proxy":
-			target, err := validateCaddyToken("proxy_target", s.ProxyTarget)
+			targetRaw := strings.TrimSpace(s.ProxyTarget)
+			if targetRaw == "" {
+				if !s.IsAdminOwner {
+					return "", fmt.Errorf("proxy_target is required for %s domains", s.RuntimeType)
+				}
+				targetRaw = "127.0.0.1:3000"
+			}
+			target, err := ValidateProxyTarget(targetRaw, s.IsAdminOwner)
 			if err != nil {
 				return "", err
-			}
-			if target == "" {
-				target = "127.0.0.1:3000"
 			}
 			fmt.Fprintf(&b, "\treverse_proxy %s\n", target)
 		default: // static

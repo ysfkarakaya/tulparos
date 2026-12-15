@@ -3,9 +3,12 @@ package modules
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/ysfkarakaya/tulparos/internal/auth"
+	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/netguard"
 )
 
 // UpdateDNSRecord updates an existing DNS zone entry.
@@ -240,6 +243,21 @@ func (h *HostingService) UpdateAlertChannel(ctx context.Context, id, name, targe
 	target = strings.TrimSpace(target)
 	if name == "" || target == "" {
 		return errors.New("name and target are required")
+	}
+	var provider, ownerID string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT provider, user_id FROM alert_channels WHERE id = ?`, id).Scan(&provider, &ownerID); err != nil {
+		return errors.New("alert channel not found")
+	}
+	allowPrivate := false
+	var role string
+	if err := h.store.Reader.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, ownerID).Scan(&role); err == nil && role == core.RoleAdmin {
+		allowPrivate = true
+	}
+	provLower := strings.ToLower(strings.TrimSpace(provider))
+	if provLower == "webhook" || provLower == "discord" || (provLower == "telegram" && (strings.HasPrefix(strings.ToLower(target), "http://") || strings.HasPrefix(strings.ToLower(target), "https://"))) {
+		if _, err := netguard.ValidateOutboundURL(target, allowPrivate); err != nil {
+			return fmt.Errorf("alert target blocked by SSRF policy: %w", err)
+		}
 	}
 	en := 0
 	if enabled {
