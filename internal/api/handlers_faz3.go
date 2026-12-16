@@ -68,10 +68,25 @@ func (s *Server) syncDomainCaddy(ctx context.Context, d *core.Domain) (validated
 	siteCfg := s.buildSiteConfig(ctx, d)
 	caddyBin := s.resolveLiveCaddyBinary()
 
+	var owner *core.User
+	if d.UserID != "" && d.UserID != "admin" {
+		owner, _ = s.coreSvc.GetUserByID(ctx, d.UserID)
+	}
+	tenantOSUser := s.ensureTenantOSUser(ctx, owner)
+	if tenantOSUser != "" && d.DocumentRoot != "" {
+		_ = webstack.ApplyTenantDirOwnership(d.DocumentRoot, tenantOSUser)
+	}
+
 	if !s.cfg.Sandbox && d.RuntimeType == "php" {
 		fcgiReady := false
 		if s.fcgiMgr != nil {
-			if _, pErr := s.fcgiMgr.EnsurePool(s.bgCtx, d.RuntimeVersion); pErr == nil {
+			if tenantOSUser != "" && owner != nil {
+				if _, basePort, pErr := s.fcgiMgr.EnsureTenantPool(s.bgCtx, owner.ID, tenantOSUser, d.RuntimeVersion); pErr == nil && basePort > 0 {
+					siteCfg.FastCGIPort = basePort
+					siteCfg.TenantOSUser = tenantOSUser
+					fcgiReady = true
+				}
+			} else if _, pErr := s.fcgiMgr.EnsurePool(s.bgCtx, d.RuntimeVersion); pErr == nil {
 				fcgiReady = true
 			}
 		}

@@ -384,6 +384,8 @@
     "password": "Şifre (en az 8 karakter)",
     "totpCode": "6 Haneli 2FA Kodu",
     "seedDemo": "Sandbox için demo Bayi, Müşteri ve Paket verilerini de oluştur",
+    "setupToken": "Tek Kullanımlık Kurulum Anahtarı (setup.token)",
+    "setupTokenHint": "Kurulum terminalinde yazdırılan 32 karakterli anahtarı girin (veya sunucudaki data/setup.token dosyasından okuyun). İlk yönetici oluşturulduğunda otomatik silinir.",
     "setupAction": "Kurulumu Tamamla ve Başlat",
     "loginAction": "Giriş Yap",
     "impersonating": "Şu anda {{user}} ({{role}}) hesabını görüntülüyorsunuz",

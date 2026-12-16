@@ -2,6 +2,8 @@ package webstack
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +21,7 @@ type FastCGIPoolConfig struct {
 	BinaryPath string   // e.g. "C:\\TulparOS\\runtimes\\php\\8.3\\php-cgi.exe"
 	BasePort   int      // e.g. 9100
 	Workers    int      // number of concurrent php-cgi workers
+	OSUser     string   // optional Linux OS user (e.g. "tulpar_u_alice") for per-tenant kernel UID/GID isolation
 	Env        []string // extra env such as PHP_FCGI_MAX_REQUESTS=500
 }
 
@@ -41,6 +44,18 @@ func FastCGIPortForChannel(channel string) int {
 	major, _ := strconv.Atoi(a)
 	minor, _ := strconv.Atoi(b)
 	return 19000 + (major*100+minor)*4
+}
+
+// FastCGIPortForTenant returns a deterministic even base port in [24000, 31998]
+// (4,000 two-port slots cleanly separated from shared 21800..22999 pools and Linux 32768+ ephemeral ports)
+// for a per-tenant isolated (tenantKey, channel) PHP FastCGI pool.
+func FastCGIPortForTenant(tenantKey, channel string) int {
+	if strings.TrimSpace(tenantKey) == "" || !phpChannel.MatchString(channel) {
+		return 0
+	}
+	sum := sha256.Sum256([]byte("tulpar-fcgi-tenant:" + strings.TrimSpace(tenantKey) + ":" + channel))
+	slot := int(binary.BigEndian.Uint32(sum[:4]) % 4000)
+	return 24000 + slot*2
 }
 
 // FastCGIPoolManager manages multiple PHP version FastCGI pools dynamically on-demand,
@@ -95,6 +110,84 @@ func (m *FastCGIPoolManager) EnsurePool(ctx context.Context, channel string) (*F
 		return nil, err
 	}
 	return pool, nil
+}
+
+// EnsureTenantPool lazily starts a dedicated PHP FastCGI pool running strictly under osUser's UID/GID
+// for the given (tenantKey, channel) pair, returning the pool and its assigned base port.
+func (m *FastCGIPoolManager) EnsureTenantPool(ctx context.Context, tenantKey, osUser, channel string) (*FastCGIPool, int, error) {
+	if channel == "" {
+		channel = "8.3"
+	}
+	tenantKey = strings.TrimSpace(tenantKey)
+	if tenantKey == "" {
+		p, err := m.EnsurePool(ctx, channel)
+		return p, FastCGIPortForChannel(channel), err
+	}
+	poolKey := "tenant:" + tenantKey + ":" + channel
+	basePort := FastCGIPortForTenant(tenantKey, channel)
+	if basePort == 0 {
+		return nil, 0, fmt.Errorf("invalid PHP channel %q for tenant pool", channel)
+	}
+
+	m.mu.Lock()
+	if existing, ok := m.pools[poolKey]; ok {
+		m.mu.Unlock()
+		return existing, existing.cfg.BasePort, nil
+	}
+	binary, _, ok := resolvePHP(ctx, m.runtimesDir, channel, true)
+	if !ok {
+		m.mu.Unlock()
+		return nil, 0, fmt.Errorf("PHP CGI %s unavailable", channel)
+	}
+	// Resolve rare hash collision with another active pool by probing next even slot.
+	usedPorts := make(map[int]bool, len(m.pools))
+	for _, p := range m.pools {
+		usedPorts[p.cfg.BasePort] = true
+	}
+	for usedPorts[basePort] {
+		basePort += 2
+		if basePort > 31998 {
+			basePort = 24000
+		}
+	}
+	workers := m.workers
+	if workers > 2 {
+		workers = 2
+	}
+	pool := NewFastCGIPool(FastCGIPoolConfig{
+		Channel:    channel,
+		BinaryPath: binary,
+		BasePort:   basePort,
+		Workers:    workers,
+		OSUser:     strings.TrimSpace(osUser),
+	})
+	m.pools[poolKey] = pool
+	m.mu.Unlock()
+
+	if err := pool.Start(ctx); err != nil {
+		m.mu.Lock()
+		delete(m.pools, poolKey)
+		m.mu.Unlock()
+		return nil, 0, err
+	}
+	return pool, basePort, nil
+}
+
+// StopTenantPools gracefully terminates all isolated PHP FastCGI pools owned by tenantKey.
+func (m *FastCGIPoolManager) StopTenantPools(tenantKey string) {
+	tenantKey = strings.TrimSpace(tenantKey)
+	if tenantKey == "" {
+		return
+	}
+	prefix := "tenant:" + tenantKey + ":"
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, p := range m.pools {
+		if strings.HasPrefix(k, prefix) {
+			p.Stop()
+			delete(m.pools, k)
+		}
+	}
 }
 
 // StopAll gracefully shuts down all active PHP FastCGI pools.
@@ -204,7 +297,7 @@ func (p *FastCGIPool) superviseWorker(ctx context.Context, addr string) {
 		}
 		args = append(args, "-b", addr)
 		cmd := exec.CommandContext(ctx, p.cfg.BinaryPath, args...)
-		applyUnprivilegedPHPCred(cmd)
+		applyTenantPHPCred(cmd, p.cfg.OSUser)
 		cmd.Env = append(os.Environ(), "PHP_FCGI_MAX_REQUESTS=500")
 		cmd.Env = append(cmd.Env, p.cfg.Env...)
 		_ = cmd.Run()

@@ -202,6 +202,24 @@ func (s *Server) warmActivePHPRuntimes(ctx context.Context) {
 		if ch == "" {
 			ch = "8.3"
 		}
+		var owner *core.User
+		if d.UserID != "" && d.UserID != "admin" {
+			owner, _ = s.coreSvc.GetUserByID(ctx, d.UserID)
+		}
+		tenantOSUser := s.ensureTenantOSUser(ctx, owner)
+		if tenantOSUser != "" && owner != nil {
+			key := "tenant:" + owner.ID + ":" + ch
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if s.fcgiMgr != nil {
+				if _, _, pErr := s.fcgiMgr.EnsureTenantPool(ctx, owner.ID, tenantOSUser, ch); pErr != nil {
+					needRouterFallback = true
+				}
+			}
+			continue
+		}
 		if seen[ch] {
 			continue
 		}
@@ -660,16 +678,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	needsSetup, _ := s.coreSvc.NeedsSetup(ctx)
+	setupTokenRequired := needsSetup && s.activeSetupToken() != ""
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "ok",
-		"product":        "TulparOS",
-		"version":        version.Version,
-		"mode":           s.adapter.Mode(),
-		"dev":            s.cfg.Dev,
-		"sandbox":        s.cfg.Sandbox,
-		"needs_setup":    needsSetup,
-		"os":             runtime.GOOS,
+		"status":               "ok",
+		"product":              "TulparOS",
+		"version":              version.Version,
+		"mode":                 s.adapter.Mode(),
+		"dev":                  s.cfg.Dev,
+		"sandbox":              s.cfg.Sandbox,
+		"needs_setup":          needsSetup,
+		"setup_token_required": setupTokenRequired,
+		"os":                   runtime.GOOS,
 		"arch":           runtime.GOARCH,
 		"db_status":      dbStatus,
 		"vault_status":   vaultStatus,

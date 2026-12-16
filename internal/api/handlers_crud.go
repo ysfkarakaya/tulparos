@@ -65,10 +65,12 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	targetUser, _ := s.coreSvc.GetUserByID(r.Context(), id)
 	if err := s.coreSvc.DeleteUser(r.Context(), &ac.User, id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.cleanupTenantOSUser(r.Context(), targetUser)
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "user.deleted", id, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

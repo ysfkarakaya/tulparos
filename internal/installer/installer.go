@@ -2,7 +2,9 @@ package installer
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -399,6 +401,36 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 
 	_ = os.Remove(oldBin)
 	return nil
+}
+
+// SetupTokenPath returns the path to the one-time first-boot admin setup token file.
+func SetupTokenPath(dataDir string) string {
+	return filepath.Join(dataDir, "setup.token")
+}
+
+// EnsureSetupToken creates a cryptographically random 32-char hex one-time setup token
+// at <dataDir>/setup.token (mode 0600) if it does not already exist, preventing first-boot
+// race-condition hijacking of newly installed TulparOS servers.
+func EnsureSetupToken(dataDir string) (string, error) {
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return "", fmt.Errorf("create data dir for setup token: %w", err)
+	}
+	p := SetupTokenPath(dataDir)
+	if raw, err := os.ReadFile(p); err == nil {
+		if existing := strings.TrimSpace(string(raw)); existing != "" {
+			return existing, nil
+		}
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate setup token: %w", err)
+	}
+	tok := hex.EncodeToString(buf)
+	if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("write setup token: %w", err)
+	}
+	_ = os.Chmod(p, 0o600)
+	return tok, nil
 }
 
 func sameFile(a, b string) bool {

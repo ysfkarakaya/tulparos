@@ -83,6 +83,7 @@ try {
     Write-Host "  Webmail URL : http://${ServerIP}:${Port}/webmail"
     Write-Host "  Profile     : $Profile"
     Write-Host "  Install Dir : $RootDir"
+    Write-Host "  Setup Token : Printed above (or read $RootDir\data\setup.token)"
     Write-Host ""
     Write-Host "  Update anytime       : $RootDir\bin\tulpar.exe update --latest"
     Write-Host "  Zero-Trace uninstall : $RootDir\bin\tulpar.exe uninstall --yes"

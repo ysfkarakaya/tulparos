@@ -4,6 +4,9 @@ package webstack
 
 import "os/exec"
 
-// applyUnprivilegedPHPCred is a no-op on non-Linux hosts; PHP hardening still enforces
+// applyTenantPHPCred is a no-op on non-Linux hosts; PHP hardening still enforces
 // open_basedir and disable_functions in php-cgi arguments.
-func applyUnprivilegedPHPCred(_ *exec.Cmd) {}
+func applyTenantPHPCred(_ *exec.Cmd, _ string) {}
+
+// ApplyTenantDirOwnership is a no-op on non-Linux hosts.
+func ApplyTenantDirOwnership(_, _ string) error { return nil }

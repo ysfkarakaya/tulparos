@@ -324,13 +324,23 @@ func newInstallCmd() *cobra.Command {
 				return err
 			}
 
+			var setupToken string
+			if !sandbox {
+				if tok, tErr := installer.EnsureSetupToken(filepath.Join(manifest.RootDir, "data")); tErr == nil {
+					setupToken = tok
+				}
+			}
+
 			fmt.Printf("TulparOS installed successfully!\n")
-			fmt.Printf("  Mode      : %s\n", adapter.Mode())
-			fmt.Printf("  Root Dir  : %s\n", manifest.RootDir)
-			fmt.Printf("  Manifest  : %s\n", installer.ManifestPath(manifest.RootDir))
-			fmt.Printf("  Panel URL : http://127.0.0.1:%d\n", manifest.PanelPort)
-			fmt.Printf("  Services  : %v\n", manifest.Services)
-			fmt.Printf("  Firewall  : %v\n", manifest.FirewallRules)
+			fmt.Printf("  Mode        : %s\n", adapter.Mode())
+			fmt.Printf("  Root Dir    : %s\n", manifest.RootDir)
+			fmt.Printf("  Manifest    : %s\n", installer.ManifestPath(manifest.RootDir))
+			fmt.Printf("  Panel URL   : http://127.0.0.1:%d\n", manifest.PanelPort)
+			if setupToken != "" {
+				fmt.Printf("  Setup Token : %s  (one-time, required to create the first admin account)\n", setupToken)
+			}
+			fmt.Printf("  Services    : %v\n", manifest.Services)
+			fmt.Printf("  Firewall    : %v\n", manifest.FirewallRules)
 			if len(manifest.StackComponents) > 0 {
 				fmt.Printf("  Stack (%s): %v\n", manifest.StackProfile, manifest.StackComponents)
 			}

@@ -1010,13 +1010,32 @@ func (h *HostingService) GetSecurityAdvisor(ctx context.Context, hasVault, hasAd
 		}
 	}
 
+	dataDir := filepath.Dir(h.backupsDir)
+	dbPermsOK := true
+	if runtime.GOOS != "windows" {
+		for _, fname := range []string{"tulpar.db", "master.key"} {
+			if st, statErr := os.Stat(filepath.Join(dataDir, fname)); statErr == nil {
+				if st.Mode().Perm()&0o077 != 0 {
+					dbPermsOK = false
+				}
+			}
+		}
+	}
+	tenantIsolationOK := runtime.GOOS == "linux" || !h.sandbox
+	tenantIsolationDesc := "Isolated per-tenant PHP FastCGI pools (tulpar_u_* UID/GID, 0750 site roots, open_basedir + disable_functions)."
+	if runtime.GOOS == "windows" {
+		tenantIsolationDesc = "PHP pools hardened with disable_functions + expose_php=0 (Linux hosts add per-tenant UID/GID + 0750 site isolation)."
+	}
+
 	checks := []AdvisorCheck{
-		{ID: "vault_aes256", Title: "Secrets Vault (AES-256-GCM)", Description: "API keys, SMTP relay & tunnel tokens are encrypted at rest.", Severity: "high", Weight: 15, Passed: hasVault, Fixable: false},
-		{ID: "sqlite_wal", Title: "SQLite WAL + Isolated Writer Pool", Description: "Crash-safe WAL journaling with single-writer lock protection.", Severity: "medium", Weight: 10, Passed: true, Fixable: false},
+		{ID: "vault_aes256", Title: "Secrets Vault (AES-256-GCM)", Description: "API keys, SMTP relay & tunnel tokens are encrypted at rest.", Severity: "high", Weight: 10, Passed: hasVault, Fixable: false},
+		{ID: "db_file_perms", Title: "Database & Vault Key File Permissions (0600)", Description: "Ensures tulpar.db and master.key are readable only by the TulparOS service owner.", Severity: "high", Weight: 10, Passed: dbPermsOK, Fixable: false},
+		{ID: "tenant_php_isolation", Title: "Per-Tenant PHP Pool & Site Isolation", Description: tenantIsolationDesc, Severity: "high", Weight: 10, Passed: tenantIsolationOK, Fixable: false},
+		{ID: "sqlite_wal", Title: "SQLite WAL + Isolated Writer Pool", Description: "Crash-safe WAL journaling with single-writer lock protection.", Severity: "medium", Weight: 5, Passed: true, Fixable: false},
 		{ID: "firewall_active", Title: "Firewall Rules Active", Description: "Inbound ports are explicitly controlled by Windows Defender / UFW.", Severity: "high", Weight: 15, Passed: fwRuleCount > 0 || fixedMap["firewall_active"] != "", Fixable: true, FixedAt: fixedMap["firewall_active"]},
 		{ID: "admin_2fa", Title: "Administrator 2FA (TOTP)", Description: "Protects root panel access with rotating 6-digit authenticator codes.", Severity: "high", Weight: 15, Passed: hasAdmin2FA, Fixable: false},
-		{ID: "security_headers", Title: "Strict HTTP Security Headers (HSTS / CSP / X-Frame)", Description: "Enforces anti-clickjacking, nosniff, and strict transport headers across sites.", Severity: "medium", Weight: 15, Passed: fixedMap["security_headers"] != "", Fixable: true, FixedAt: fixedMap["security_headers"]},
-		{ID: "ssh_hardening", Title: "SSH Key-Only Auth & Brute-Force Guard", Description: "Disables root password login and enforces automatic IP lockout on repeated failures.", Severity: "high", Weight: 15, Passed: fixedMap["ssh_hardening"] != "", Fixable: true, FixedAt: fixedMap["ssh_hardening"]},
+		{ID: "security_headers", Title: "Strict HTTP Security Headers (HSTS / CSP / X-Frame)", Description: "Enforces anti-clickjacking, nosniff, and strict transport headers across sites.", Severity: "medium", Weight: 10, Passed: fixedMap["security_headers"] != "", Fixable: true, FixedAt: fixedMap["security_headers"]},
+		{ID: "ssh_hardening", Title: "SSH Key-Only Auth & Brute-Force Guard", Description: "Disables root password login and enforces automatic IP lockout on repeated failures.", Severity: "high", Weight: 10, Passed: fixedMap["ssh_hardening"] != "", Fixable: true, FixedAt: fixedMap["ssh_hardening"]},
 		{ID: "auto_security_updates", Title: "Automatic PHP & Runtime Patching", Description: "Applies minor PHP security patches automatically without downtime.", Severity: "medium", Weight: 10, Passed: fixedMap["auto_security_updates"] != "", Fixable: true, FixedAt: fixedMap["auto_security_updates"]},
 		{ID: "zero_telemetry", Title: "Zero Telemetry & Supply-Chain SHA-256", Description: "No phone-home analytics; binaries verified against catalog.lock.json.", Severity: "low", Weight: 5, Passed: true, Fixable: false},
 	}

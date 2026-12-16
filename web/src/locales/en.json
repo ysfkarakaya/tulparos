@@ -384,6 +384,8 @@
     "password": "Password (min 8 chars)",
     "totpCode": "6-Digit 2FA Code",
     "seedDemo": "Also seed Sandbox demo Reseller, Customers, and Packages",
+    "setupToken": "One-Time Setup Token (setup.token)",
+    "setupTokenHint": "Enter the 32-char token printed during installation (or stored in data/setup.token). Automatically deleted once the admin account is created.",
     "setupAction": "Complete Setup & Launch",
     "loginAction": "Sign In",
     "impersonating": "Viewing as {{user}} ({{role}})",

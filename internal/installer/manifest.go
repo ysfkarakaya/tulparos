@@ -94,7 +94,20 @@ func appendUnique(slice *[]string, val string) {
 
 func (m *Manifest) RecordService(name string)      { appendUnique(&m.Services, name) }
 func (m *Manifest) RecordFirewallRule(name string) { appendUnique(&m.FirewallRules, name) }
-func (m *Manifest) RecordOSUser(name string)       { appendUnique(&m.OSUsers, name) }
+func (m *Manifest) RecordOSUser(name string) { appendUnique(&m.OSUsers, name) }
+
+func (m *Manifest) RemoveOSUser(name string) {
+	if name == "" {
+		return
+	}
+	out := m.OSUsers[:0]
+	for _, u := range m.OSUsers {
+		if u != name {
+			out = append(out, u)
+		}
+	}
+	m.OSUsers = out
+}
 func (m *Manifest) RecordTask(name string)         { appendUnique(&m.ScheduledTasks, name) }
 func (m *Manifest) RecordPathEntry(p string)         { appendUnique(&m.PathEntries, p) }
 func (m *Manifest) RecordStackComponent(name string) { appendUnique(&m.StackComponents, name) }

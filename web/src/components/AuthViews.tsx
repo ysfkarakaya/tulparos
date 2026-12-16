@@ -19,6 +19,7 @@ export function AuthViews({ health, theme, onToggleTheme, onToggleLang, onAuthen
   const [setupUser, setSetupUser] = useState('admin');
   const [setupEmail, setSetupEmail] = useState('admin@tulparos.local');
   const [setupPass, setSetupPass] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [seedDemo, setSeedDemo] = useState(health.sandbox);
 
   // Login state
@@ -44,6 +45,7 @@ export function AuthViews({ health, theme, onToggleTheme, onToggleLang, onAuthen
           password: setupPass,
           locale: i18n.language === 'en' ? 'en' : 'tr',
           seed_demo: seedDemo,
+          ...(health.setup_token_required ? { setup_token: setupToken.trim() } : {}),
         }),
       });
       const data = (await res.json()) as { user?: User; error?: string };
@@ -140,6 +142,25 @@ export function AuthViews({ health, theme, onToggleTheme, onToggleLang, onAuthen
                   required
                 />
               </label>
+
+              {health.setup_token_required && (
+                <label className="field">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <KeyRound size={13} />
+                    {t('auth.setupToken')}
+                  </span>
+                  <input
+                    className="input mono"
+                    placeholder="32-char hex token (setup.token)"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    required
+                  />
+                  <small style={{ color: 'var(--text-muted)', fontSize: 11, lineHeight: 1.4 }}>
+                    {t('auth.setupTokenHint')}
+                  </small>
+                </label>
+              )}
 
               <label className="check-box">
                 <input

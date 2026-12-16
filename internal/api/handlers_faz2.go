@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ysfkarakaya/tulparos/internal/core"
+	"github.com/ysfkarakaya/tulparos/internal/installer"
 )
 
 type ctxKey string
@@ -154,6 +156,22 @@ func clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
+// activeSetupToken returns the required first-boot setup token from TULPAR_SETUP_TOKEN
+// or <DataDir>/setup.token (written by live `tulpar install` with mode 0600).
+func (s *Server) activeSetupToken() string {
+	if envTok := strings.TrimSpace(os.Getenv("TULPAR_SETUP_TOKEN")); envTok != "" {
+		return envTok
+	}
+	if s.cfg.DataDir != "" {
+		if raw, err := os.ReadFile(installer.SetupTokenPath(s.cfg.DataDir)); err == nil {
+			if fileTok := strings.TrimSpace(string(raw)); fileTok != "" {
+				return fileTok
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	clientIP := extractClientIP(r)
 	guardKey := "setup|" + clientIP
@@ -178,13 +196,13 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional operator-enforced one-time setup token (TULPAR_SETUP_TOKEN) to close the first-boot race window.
-	if expectedTok := strings.TrimSpace(os.Getenv("TULPAR_SETUP_TOKEN")); expectedTok != "" {
+	// Enforce one-time setup token (TULPAR_SETUP_TOKEN env or <DataDir>/setup.token) to eliminate first-boot hijacking.
+	if expectedTok := s.activeSetupToken(); expectedTok != "" {
 		provided := strings.TrimSpace(req.SetupToken)
 		if provided == "" {
 			provided = strings.TrimSpace(r.Header.Get("X-Setup-Token"))
 		}
-		if provided != expectedTok {
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedTok)) != 1 {
 			s.bfGuard.RecordFailure(guardKey)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid or missing setup token"})
 			return
@@ -196,6 +214,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.bfGuard.RecordFailure(guardKey)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	// Burn one-time setup token file immediately after the first admin is created.
+	if s.cfg.DataDir != "" {
+		_ = os.Remove(installer.SetupTokenPath(s.cfg.DataDir))
 	}
 
 	token, _, _, err := s.coreSvc.Authenticate(r.Context(), user.Username, req.Password, "", r.RemoteAddr, r.UserAgent())
@@ -385,6 +407,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.ensureTenantOSUser(r.Context(), created)
 	impName := ""
 	if ac.Impersonator != nil {
 		impName = ac.Impersonator.Username
@@ -405,6 +428,9 @@ func (s *Server) handleSuspendUser(status string) http.HandlerFunc {
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return
+		}
+		if status == "suspended" && s.fcgiMgr != nil && updated != nil && updated.Role != core.RoleAdmin {
+			s.fcgiMgr.StopTenantPools(updated.ID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 	}

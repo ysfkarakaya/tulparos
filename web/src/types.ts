@@ -6,6 +6,7 @@ export interface HealthInfo {
   dev: boolean;
   sandbox: boolean;
   needs_setup: boolean;
+  setup_token_required?: boolean;
   os: string;
   arch: string;
   db_status: string;

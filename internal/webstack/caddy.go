@@ -88,6 +88,8 @@ type SiteConfig struct {
 	NoIndex          bool
 	IPAddress        string
 	IsAdminOwner     bool
+	FastCGIPort      int    // optional per-tenant isolated FastCGI base port (overrides shared channel port)
+	TenantOSUser     string // optional Linux OS user name for Caddyfile documentation/audit
 	PHPProxyFallback string // optional localhost HTTP upstream (e.g. SiteRouter with FrankenPHP on Linux)
 	Redirects        []SiteRedirect
 }
@@ -189,12 +191,19 @@ func (d *CaddyDriver) RenderConfig(ctx context.Context, s SiteConfig) (string, e
 				fmt.Fprintf(&b, "\treverse_proxy %s {\n\t\theader_up Host {host}\n\t\theader_up X-Real-IP {remote_host}\n\t\theader_up X-Forwarded-Proto {scheme}\n\t}\n", fallback)
 			} else {
 				// Cross-platform TulparOS Dynamic Multi-PHP FastCGI Process Pool Manager (Windows & Linux)
-				basePort := FastCGIPortForChannel(rtVer)
+				basePort := s.FastCGIPort
+				if basePort <= 0 {
+					basePort = FastCGIPortForChannel(rtVer)
+				}
+				poolNote := fmt.Sprintf("PHP %s FastCGI Pool", rtVer)
+				if s.TenantOSUser != "" {
+					poolNote = fmt.Sprintf("PHP %s Isolated Tenant Pool (%s)", rtVer, s.TenantOSUser)
+				}
 				fmt.Fprintf(&b, "\troot * %q\n", docRoot)
 				if runtime.GOOS != "windows" && docRoot != "" {
-					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool (tenant open_basedir jailed)\n\t\tenv PHP_ADMIN_VALUE \"open_basedir=%s:/tmp\"\n\t}\n", basePort, basePort+1, rtVer, docRoot)
+					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# %s (open_basedir jailed)\n\t\tenv PHP_ADMIN_VALUE \"open_basedir=%s:/tmp\"\n\t}\n", basePort, basePort+1, poolNote, docRoot)
 				} else {
-					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# PHP %s FastCGI Pool\n\t}\n", basePort, basePort+1, rtVer)
+					fmt.Fprintf(&b, "\tphp_fastcgi 127.0.0.1:%d 127.0.0.1:%d {\n\t\t# %s\n\t}\n", basePort, basePort+1, poolNote)
 				}
 				b.WriteString("\tfile_server\n")
 			}
