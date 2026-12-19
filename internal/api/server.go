@@ -182,6 +182,7 @@ func NewServer(
 		go s.warmActivePHPRuntimes(bgCtx)
 	}
 	go s.watchdog.Start(bgCtx)
+	go s.retryDomainCleanup(bgCtx)
 	s.seedInitialAudit()
 	s.router = s.buildRouter()
 	return s

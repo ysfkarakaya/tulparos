@@ -42,42 +42,19 @@ func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, 
 	if hourlyLimit <= 0 {
 		hourlyLimit = 100
 	}
-	if strings.TrimSpace(newPassword) != "" {
-		if len(newPassword) < 8 {
-			return errors.New("password must be at least 8 characters")
-		}
-		hash, err := auth.HashPassword(newPassword)
-		if err != nil {
-			return err
-		}
-		res, err := h.store.Writer.ExecContext(ctx, `
-			UPDATE mailboxes SET quota_mb = ?, hourly_limit = ?, forward_to = ?, password_hash = ? WHERE id = ?
-		`, quotaMB, hourlyLimit, strings.TrimSpace(forwardTo), hash, id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return errors.New("mailbox not found")
-		}
-		var addr string
-		if h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr) == nil && addr != "" {
-			_, _ = h.syncStalwartUpdateMailbox(ctx, addr, newPassword, quotaMB)
-		}
-		return nil
-	}
-	res, err := h.store.Writer.ExecContext(ctx, `
-		UPDATE mailboxes SET quota_mb = ?, hourly_limit = ?, forward_to = ? WHERE id = ?
-	`, quotaMB, hourlyLimit, strings.TrimSpace(forwardTo), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New("mailbox not found")
-	}
+	var hash *string
+	if strings.TrimSpace(newPassword)!="" {
+		if len(newPassword)<8 {return errors.New("password must be at least 8 characters")}
+		value,err:=auth.HashPassword(newPassword)
+		if err!=nil{return err}
+		hash=&value
+	} else { newPassword="" }
 	var addr string
-	if h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr) == nil && addr != "" {
-		_, _ = h.syncStalwartUpdateMailbox(ctx, addr, "", quotaMB)
-	}
+	if err:=h.store.Reader.QueryRowContext(ctx,"SELECT address FROM mailboxes WHERE id=?",id).Scan(&addr);err!=nil{return err}
+	if _,err:=h.syncStalwartUpdateMailbox(ctx,addr,newPassword,quotaMB);err!=nil{return err}
+	res,err:=h.store.Writer.ExecContext(ctx,`UPDATE mailboxes SET quota_mb=?, hourly_limit=?, forward_to=?, password_hash=COALESCE(?,password_hash) WHERE id=?`,quotaMB,hourlyLimit,strings.TrimSpace(forwardTo),hash,id)
+	if err!=nil{return err}
+	if n,_:=res.RowsAffected();n!=1{return errors.New("mailbox not found")}
 	return nil
 }
 
@@ -102,7 +79,12 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 		}
 		encrypted = &secret
 	}
-	res, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET
+	tx,err:=h.store.Writer.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	var previous bool
+	if err:=tx.QueryRowContext(ctx,"SELECT remote_access FROM hosted_databases WHERE id=?",id).Scan(&previous);err!=nil{return err}
+	res, err := tx.ExecContext(ctx, `UPDATE hosted_databases SET
   remote_access=COALESCE(?,remote_access),password_enc=COALESCE(?,password_enc),
   domain_id=CASE WHEN ? IS NULL THEN domain_id ELSE NULLIF(?,'') END
   WHERE id=? AND (COALESCE(?,'')='' OR EXISTS(SELECT 1 FROM domains d WHERE d.id=? AND d.user_id=hosted_databases.user_id))`, remoteAccess, encrypted, domainID, domainID, id, domainID, domainID)
@@ -116,21 +98,17 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 	if n == 0 {
 		return errors.New("database_owner_mismatch")
 	}
-	// Sync updated remote_access / password to live MariaDB / PostgreSQL engine
-	if remoteAccess != nil || newPassword != "" {
-		var engine, dbName, dbUser, passEnc string
-		var rem int
-		if qErr := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user, password_enc, remote_access FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser, &passEnc, &rem); qErr == nil {
-			passPlain := newPassword
-			if passPlain == "" && h.vault != nil && passEnc != "" {
-				if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
-					passPlain = dec
-				}
-			}
-			_ = h.syncDatabaseAccessEngine(ctx, engine, dbName, dbUser, passPlain, rem == 1)
-		}
+	if !h.sandbox && (remoteAccess!=nil && *remoteAccess!=previous || newPassword!="") {
+		var engine,name,user,enc string
+		var remote bool
+		if err:=tx.QueryRowContext(ctx,"SELECT engine,db_name,db_user,password_enc,remote_access FROM hosted_databases WHERE id=?",id).Scan(&engine,&name,&user,&enc,&remote);err!=nil{return err}
+		if engine=="postgresql" && remote!=previous {return errors.New("configure PostgreSQL remote access on the server")}
+		if h.vault==nil{return errors.New("vault unavailable")}
+		plain,err:=h.vault.Decrypt(enc)
+		if err!=nil{return err}
+		if err=h.syncDatabaseAccessEngine(ctx,engine,name,user,plain,remote);err!=nil{return err}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // UpdateSFTPAccount updates quota, read_only mode, and optional password for an SFTPGo account.
@@ -142,35 +120,20 @@ func (h *HostingService) UpdateSFTPAccount(ctx context.Context, id string, quota
 	if readOnly {
 		ro = 1
 	}
-	if strings.TrimSpace(newPassword) != "" {
-		if len(newPassword) < 8 {
-			return errors.New("password must be at least 8 characters")
-		}
-		enc := newPassword
-		if h.vault != nil {
-			var err error
-			enc, err = h.vault.Encrypt(newPassword)
-			if err != nil {
-				return err
-			}
-		}
-		_, err := h.store.Writer.ExecContext(ctx, `UPDATE sftp_accounts SET quota_mb = ?, read_only = ?, password_enc = ? WHERE id = ?`, quotaMB, ro, enc, id)
-		if err == nil {
-			var uname, homeDir string
-			if h.store.Reader.QueryRowContext(ctx, `SELECT username, home_dir FROM sftp_accounts WHERE id = ?`, id).Scan(&uname, &homeDir) == nil && uname != "" {
-				_, _ = h.syncSFTPGoUpdateUser(ctx, uname, newPassword, homeDir, quotaMB, readOnly)
-			}
-		}
-		return err
-	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE sftp_accounts SET quota_mb = ?, read_only = ? WHERE id = ?`, quotaMB, ro, id)
-	if err == nil {
-		var uname, homeDir string
-		if h.store.Reader.QueryRowContext(ctx, `SELECT username, home_dir FROM sftp_accounts WHERE id = ?`, id).Scan(&uname, &homeDir) == nil && uname != "" {
-			_, _ = h.syncSFTPGoUpdateUser(ctx, uname, "", homeDir, quotaMB, readOnly)
-		}
-	}
-	return err
+	var secret *string
+	if strings.TrimSpace(newPassword)!="" {
+		if len(newPassword)<8 || h.vault==nil{return errors.New("password or vault unavailable")}
+		value,err:=h.vault.Encrypt(newPassword)
+		if err!=nil{return err}
+		secret=&value
+	} else { newPassword="" }
+	var user,home string
+	if err:=h.store.Reader.QueryRowContext(ctx,"SELECT username, home_dir FROM sftp_accounts WHERE id=?",id).Scan(&user,&home);err!=nil{return err}
+	if _,err:=h.syncSFTPGoUpdateUser(ctx,user,newPassword,home,quotaMB,readOnly);err!=nil{return err}
+	res,err:=h.store.Writer.ExecContext(ctx,`UPDATE sftp_accounts SET quota_mb=?,read_only=?,password_enc=COALESCE(?,password_enc) WHERE id=?`,quotaMB,ro,secret,id)
+	if err!=nil{return err}
+	if n,_:=res.RowsAffected();n!=1{return errors.New("SFTP account not found")}
+	return nil
 }
 
 // UpdateCronJob edits name, schedule, command, and enabled state of a scheduled task.

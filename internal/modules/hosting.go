@@ -374,10 +374,8 @@ func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain,
 
 func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
 	var addr string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr)
-	if addr != "" {
-		_, _ = h.syncStalwartDeleteMailbox(ctx, addr)
-	}
+	if err:=h.store.Reader.QueryRowContext(ctx, "SELECT address FROM mailboxes WHERE id=?",id).Scan(&addr);err!=nil {return err}
+	if _,err:=h.syncStalwartDeleteMailbox(ctx,addr);err!=nil {return err}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
 	return err
 }
@@ -525,12 +523,13 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 		return nil, errors.New("database password must be at least 8 characters")
 	}
 	if engine != "mariadb" && engine != "postgresql" && engine != "valkey" {
-		engine = "mariadb"
+		return nil, errors.New("invalid database engine")
 	}
 	provisioned, _, provErr := h.provisionDatabaseEngine(ctx, engine, dbName, dbUser, password, remoteAccess)
 	if provErr != nil {
 		return nil, provErr
 	}
+	if !h.sandbox && !provisioned { return nil,errors.New("database engine not configured or unsupported") }
 	encPass, err := h.vault.Encrypt(password)
 	if err != nil {
 		return nil, err
@@ -556,24 +555,7 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 }
 
 func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error {
-	var engine, dbName, dbUser, passEnc string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user, password_enc FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser, &passEnc); err == nil {
-		plainPass := ""
-		if h.vault != nil && passEnc != "" {
-			if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
-				plainPass = dec
-			}
-		}
-		if err := h.syncDatabaseAccessEngine(ctx, engine, dbName, dbUser, plainPass, remote); err != nil {
-			return err
-		}
-	}
-	v := 0
-	if remote {
-		v = 1
-	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET remote_access = ? WHERE id = ?`, v, id)
-	return err
+	return h.UpdateDatabaseRecord(ctx,id,nil,&remote,"")
 }
 
 func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
@@ -658,10 +640,8 @@ func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domai
 
 func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error {
 	var uname string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT username FROM sftp_accounts WHERE id = ?`, id).Scan(&uname)
-	if uname != "" {
-		_, _ = h.syncSFTPGoDeleteUser(ctx, uname)
-	}
+	if err:=h.store.Reader.QueryRowContext(ctx, "SELECT username FROM sftp_accounts WHERE id=?",id).Scan(&uname);err!=nil {return err}
+	if _,err:=h.syncSFTPGoDeleteUser(ctx,uname);err!=nil {return err}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM sftp_accounts WHERE id = ?`, id)
 	return err
 }

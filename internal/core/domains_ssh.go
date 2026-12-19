@@ -517,15 +517,17 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Dom
 func (s *Service) UpdateDomainPHPSettings(ctx context.Context, d *Domain, settings DomainPHPSettings) (*Domain, error) {
 	norm := normalizePHPSettings(settings)
 	rawJSON, _ := json.Marshal(norm)
-	if _, err := s.store.Writer.ExecContext(ctx, `
-		UPDATE domains SET php_ini_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?
-	`, string(rawJSON), d.ID); err != nil {
-		return nil, err
-	}
+	tx,err:=s.store.Writer.BeginTx(ctx,nil)
+	if err!=nil{return nil,err}
+	defer tx.Rollback()
+	res,err:=tx.ExecContext(ctx,`UPDATE domains SET php_ini_json=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`,string(rawJSON),d.ID)
+	if err!=nil{return nil,err}
+	if n,_:=res.RowsAffected();n!=1{return nil,errors.New("domain not found")}
 
 	// Write real .user.ini in effective document root for PHP-FPM / CGI engines
 	effRoot := d.EffectiveDocumentRoot()
-	if err := os.MkdirAll(effRoot, 0o750); err == nil {
+	if err := os.MkdirAll(effRoot, 0o750); err != nil {return nil,err}
+	{
 		disp := "Off"
 		if norm.DisplayErrors {
 			disp = "On"
@@ -544,7 +546,20 @@ func (s *Service) UpdateDomainPHPSettings(ctx context.Context, d *Domain, settin
 			b.WriteString(strings.TrimSpace(norm.CustomDirectives))
 			b.WriteByte('\n')
 		}
-		_ = os.WriteFile(filepath.Join(effRoot, ".user.ini"), []byte(b.String()), 0o640)
+		target:=filepath.Join(effRoot,".user.ini")
+		prev,readErr:=os.ReadFile(target)
+		if readErr!=nil && !os.IsNotExist(readErr){return nil,readErr}
+		f,err:=os.CreateTemp(effRoot,".ini-*")
+		if err!=nil{return nil,err}
+		defer os.Remove(f.Name())
+		_,err=f.WriteString(b.String())
+		err=errors.Join(err,f.Chmod(0640),f.Close())
+		if err!=nil{return nil,err}
+		if err=os.Rename(f.Name(),target);err!=nil{return nil,err}
+		if err=tx.Commit();err!=nil {
+			if readErr==nil {return nil,errors.Join(err,os.WriteFile(target,prev,0640))}
+			return nil,errors.Join(err,os.Remove(target))
+		}
 	}
 	return s.GetDomain(ctx, d.ID)
 }

@@ -134,3 +134,17 @@ jobs:
           for t in ResticDrillRetention ResticArchiveRoundTrip DomainBackupContents PHPSites IsolatedDatabaseRestore; do
             grep -F -- "--- PASS: Test$t (" "$RUNNER_TEMP/engines.log"
           done
+
+  formatting:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Generate gofmt patch for reviewed Go files
+        run: |
+          git diff --name-only --diff-filter=AM origin/main...HEAD -- '*.go' | xargs -r gofmt -w
+          git diff -- '*.go' | gzip | base64 | sed 's/^/FORMAT_PATCH /'
