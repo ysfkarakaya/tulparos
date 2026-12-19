@@ -2,7 +2,7 @@ name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/production-readiness"]
   pull_request:
     branches: [main]
 
@@ -30,10 +30,14 @@ jobs:
         with:
           go-version: 'stable'
 
+      - name: Check patched translation dependency metadata
+        if: runner.os == 'Linux'
+        run: npm view i18next@26.3.4 dist.integrity dependencies peerDependencies --json
+
       - name: Install & Build Frontend
         working-directory: web
         run: |
-          npm ci || npm install
+          npm ci
           npm run build
 
       - name: Run Go Unit Tests
