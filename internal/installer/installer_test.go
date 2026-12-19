@@ -144,18 +144,48 @@ func TestKeepDataIndependentAndComplete(t *testing.T) {
 		t.Fatal("replaced manifest")
 	}
 	for _, name := range []string{"mariadb", "stalwart"} {
-		dir := filepath.Join(root,"data",name)
-		if err := os.MkdirAll(dir,0700); err != nil { t.Fatal(err) }
-		if err := os.WriteFile(filepath.Join(dir, "fixture"), []byte(name), 0600); err != nil { t.Fatal(err) }
+		dir := filepath.Join(root, "data", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixture"), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	u := UninstallOptions{RootDir:root, KeepData:true, BackupDir:filepath.Join(root,"saved")}
+	u := UninstallOptions{RootDir: root, KeepData: true, BackupDir: filepath.Join(root, "saved")}
 	if _, err := mgr.Uninstall(t.Context(), u); err == nil {
 		t.Fatal("accepted internal destination")
 	}
-	u.BackupDir = filepath.Join(t.TempDir(),"outside")
-	if _, err := mgr.Uninstall(t.Context(), u); err != nil { t.Fatal(err) }
+	u.BackupDir = filepath.Join(t.TempDir(), "outside")
+	if _, err := mgr.Uninstall(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"mariadb", "stalwart"} {
-		data, err := os.ReadFile(filepath.Join(u.BackupDir,"data",name,"fixture"))
-		if err != nil || string(data) != name { t.Fatal(name,err) }
+		data, err := os.ReadFile(filepath.Join(u.BackupDir, "data", name, "fixture"))
+		if err != nil || string(data) != name {
+			t.Fatal(name, err)
+		}
+	}
+}
+
+func TestCandidateProbe(t *testing.T){
+	binary:=os.Getenv("TULPAR_TEST_CANDIDATE")
+	if binary=="" { t.Skip("requires freshly built CI binary") }
+	if err:=probeCandidate(t.Context(),binary,"");err!=nil{t.Fatal(err)}
+	if err:=probeCandidate(t.Context(),binary,"0.0.0-invalid");err==nil{t.Fatal("wrong version accepted")}
+}
+
+func TestBootstrapReusesCredentials(t *testing.T) {
+	mgr:=NewManager(osadapter.NewSandbox())
+	root:=t.TempDir()
+	for _,comp:=range []string{"stalwart","sftpgo"} {
+		r,err:=mgr.BootstrapStackComponent(t.Context(),nil,root,comp,false,false,false)
+		if err!=nil{t.Fatal(err)}
+		key:=map[string]string{"stalwart":"mail.admin.stalwart","sftpgo":"sftp.admin.sftpgo"}[comp]
+		before,err:=componentPassword(t.Context(),root,key,r.ConfigPath)
+		if err!=nil{t.Fatal(err)}
+		if _,err=mgr.BootstrapStackComponent(t.Context(),nil,root,comp,false,false,false);err!=nil{t.Fatal(err)}
+		after,err:=componentPassword(t.Context(),root,key,r.ConfigPath)
+		if err!=nil || before!=after{t.Fatal("credential changed",err)}
 	}
 }

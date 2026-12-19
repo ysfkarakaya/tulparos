@@ -91,16 +91,28 @@ func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T) {
 
 	// 5. DDNS Watcher Sync
 	_, _ = svc.ApplyDefaultDNSTemplate(ctx, dom, "1.1.1.1")
-	other, err := coreSvc.CreateDomain(ctx, admin, filepath.Join(tmp,"sites"), core.Domain{Name:"other.test",RuntimeType:"static"})
-	if err!=nil { t.Fatal(err) }
-	if _,err=svc.ApplyDefaultDNSTemplate(ctx,other,"192.0.2.2"); err!=nil { t.Fatal(err) }
-	if _,err=svc.SaveDDNSConfig(ctx,dom.ID,true,60); err!=nil { t.Fatal(err) }
-	svc.runDDNS(ctx,time.Now(),func()(string,error){return "192.0.2.1",nil})
-	svc.runDDNS(ctx,time.Now(),func()(string,error){t.Fatal("interval ignored");return "",nil})
-	rows,err:=svc.ListDNSRecords(ctx,other.ID)
-	if err!=nil || len(rows)==0 { t.Fatal(err) }
-	for _,row:=range rows { if row.RecordType=="A" && row.Value!="192.0.2.2" { t.Fatal("other zone modified") } }
-	changed, cfg, err := svc.SyncDDNSIP(ctx, dom.ID,"9.9.9.9")
+	other, err := coreSvc.CreateDomain(ctx, admin, filepath.Join(tmp, "sites"), core.Domain{Name: "other.test", RuntimeType: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ApplyDefaultDNSTemplate(ctx, other, "192.0.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SaveDDNSConfig(ctx, dom.ID, true, 60); err != nil {
+		t.Fatal(err)
+	}
+	svc.runDDNS(ctx, time.Now(), func() (string, error) { return "192.0.2.1", nil })
+	svc.runDDNS(ctx, time.Now(), func() (string, error) { t.Fatal("interval ignored"); return "", nil })
+	rows, err := svc.ListDNSRecords(ctx, other.ID)
+	if err != nil || len(rows) == 0 {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.RecordType == "A" && row.Value != "192.0.2.2" {
+			t.Fatal("other zone modified")
+		}
+	}
+	changed, cfg, err := svc.SyncDDNSIP(ctx, dom.ID, "9.9.9.9")
 	if err != nil || changed < 1 || cfg.LastIP != "9.9.9.9" {
 		t.Fatalf("ddns sync failed: changed=%d cfg=%+v err=%v", changed, cfg, err)
 	}
@@ -120,26 +132,44 @@ func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T) {
 }
 
 func TestDurableMailRetry(t *testing.T) {
-	h,_,d:=schedulerFixture(t)
-	ctx:=t.Context()
-	item,err:=h.QueueMIME(ctx,d.ID,"a@example.test",[]string{"b@example.test","c@example.test"},"hello",[]byte("body and attachments"))
-	if err!=nil {t.Fatal(err)}
-	calls:=0
-	submit:=func(sender string,m queuedMessage)error{
+	h, _, d := schedulerFixture(t)
+	ctx := t.Context()
+	item, err := h.QueueMIME(ctx, d.ID, "a@example.test", []string{"b@example.test", "c@example.test"}, "hello", []byte("body and attachments"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	submit := func(sender string, m queuedMessage) error {
 		calls++
-		if sender!="a@example.test" || len(m.Recipients)!=2 || string(m.MIME)!="body and attachments"{t.Fatal("incomplete MIME envelope")}
-		if calls==1 {return context.DeadlineExceeded}
+		if sender != "a@example.test" || len(m.Recipients) != 2 || string(m.MIME) != "body and attachments" {
+			t.Fatal("incomplete MIME envelope")
+		}
+		if calls == 1 {
+			return context.DeadlineExceeded
+		}
 		return nil
 	}
-	if h.submitQueued(ctx,item.ID,submit)==nil {t.Fatal("failed submission marked sent")}
-	if err=h.submitQueued(ctx,item.ID,submit); err!=nil {t.Fatal(err)}
-	if h.submitQueued(ctx,item.ID,submit)==nil || calls!=2 {t.Fatal("duplicate delivery")}
-	if h.submitQueued(ctx,"absent",submit)==nil { t.Fatal("unknown mail accepted") }
+	if h.submitQueued(ctx, item.ID, submit) == nil {
+		t.Fatal("failed submission marked sent")
+	}
+	if err = h.submitQueued(ctx, item.ID, submit); err != nil {
+		t.Fatal(err)
+	}
+	if h.submitQueued(ctx, item.ID, submit) == nil || calls != 2 {
+		t.Fatal("duplicate delivery")
+	}
+	if h.submitQueued(ctx, "absent", submit) == nil {
+		t.Fatal("unknown mail accepted")
+	}
 }
 
 func TestCronRejectsInvalidSchedule(t *testing.T) {
-	h,u,_:=schedulerFixture(t)
-	if _,err:=h.CreateCron(t.Context(),u,"job","61 * * * *","echo x");err==nil {t.Fatal("invalid schedule")}
+	h, u, _ := schedulerFixture(t)
+	if _, err := h.CreateCron(t.Context(), u, "job", "61 * * * *", "echo x"); err == nil {
+		t.Fatal("invalid schedule")
+	}
 	var log cronLog
-	if n,_:=log.Write(make([]byte,1<<20));n!=1<<20 || log.buf.Len()!=2049 {t.Fatal("unbounded output")}
+	if n, _ := log.Write(make([]byte, 1<<20)); n != 1<<20 || log.buf.Len() != 2049 {
+		t.Fatal("unbounded output")
+	}
 }

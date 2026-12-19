@@ -261,8 +261,8 @@ func SendViaSMTP(ctx context.Context, host string, port int, implicitTLS bool, u
 	if err != nil {
 		return fmt.Errorf("smtp connect failed: %w", err)
 	}
-	_ = conn.SetDeadline(time.Now().Add(45*time.Second))
-	stop := context.AfterFunc(ctx,func(){ _=conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
@@ -391,17 +391,25 @@ func IMAPListFolders(cfg IMAPConfig, username, password string) ([]ProFolder, er
 }
 
 func imapPage(ids []imap.UID, page, size int) []imap.UID {
-	if page < 1 || size < 1 || len(ids)==0 || page-1 > (len(ids)-1)/size { return nil }
-	end:=len(ids)-(page-1)*size
-	return ids[max(end-size,0):end]
+	if page < 1 || size < 1 || len(ids) == 0 || page-1 > (len(ids)-1)/size {
+		return nil
+	}
+	end := len(ids) - (page-1)*size
+	return ids[max(end-size, 0):end]
 }
 
 func imapAttachment(body imap.BodyStructure) bool {
-	if body==nil {return false}
-	found:=false
+	if body == nil {
+		return false
+	}
+	found := false
 	body.Walk(func(_ []int, part imap.BodyStructure) bool {
-		if single,ok:=part.(*imap.BodyStructureSinglePart);ok && single.Filename()!="" { found=true }
-		if d:=part.Disposition();d!=nil && strings.EqualFold(d.Value,"attachment"){found=true}
+		if single, ok := part.(*imap.BodyStructureSinglePart); ok && single.Filename() != "" {
+			found = true
+		}
+		if d := part.Disposition(); d != nil && strings.EqualFold(d.Value, "attachment") {
+			found = true
+		}
 		return !found
 	})
 	return found
@@ -431,39 +439,53 @@ func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query, fi
 		return []ProMessage{}, 0, nil
 	}
 
-	criteria:=&imap.SearchCriteria{}
-	if q:=strings.TrimSpace(query); q!="" {criteria.Text=[]string{q}}
+	criteria := &imap.SearchCriteria{}
+	if q := strings.TrimSpace(query); q != "" {
+		criteria.Text = []string{q}
+	}
 	switch filter {
-	case "unread": criteria.NotFlag=[]imap.Flag{imap.FlagSeen}
-	case "starred": criteria.Flag=[]imap.Flag{imap.FlagFlagged}
+	case "unread":
+		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
+	case "starred":
+		criteria.Flag = []imap.Flag{imap.FlagFlagged}
 	}
-	found,err:=c.UIDSearch(criteria,nil).Wait()
-	if err!=nil { return nil,0,err }
-	ids:=found.AllUIDs()
-	structure:=&imap.FetchItemBodyStructure{Extended:true}
-	if filter=="attachments" {
+	found, err := c.UIDSearch(criteria, nil).Wait()
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := found.AllUIDs()
+	structure := &imap.FetchItemBodyStructure{Extended: true}
+	if filter == "attachments" {
 		var with []imap.UID
-		for len(ids)>0 {
-			n:=min(100,len(ids))
-			batch,e:=c.Fetch(imap.UIDSetNum(ids[:n]...),&imap.FetchOptions{UID:true, BodyStructure:structure}).Collect()
-			if e!=nil{return nil,0,e}
-			for _,m:=range batch { if imapAttachment(m.BodyStructure) {with=append(with,m.UID)} }
-			ids=ids[n:]
+		for len(ids) > 0 {
+			n := min(100, len(ids))
+			batch, e := c.Fetch(imap.UIDSetNum(ids[:n]...), &imap.FetchOptions{UID: true, BodyStructure: structure}).Collect()
+			if e != nil {
+				return nil, 0, e
+			}
+			for _, m := range batch {
+				if imapAttachment(m.BodyStructure) {
+					with = append(with, m.UID)
+				}
+			}
+			ids = ids[n:]
 		}
-		ids=with
+		ids = with
 	}
-	sort.Slice(ids,func(i,j int)bool{return ids[i]<ids[j]})
-	total:=len(ids)
-	selected:=imapPage(ids,page,limit)
-	if len(selected)==0{return []ProMessage{},total,nil}
-	seqSet:=imap.UIDSetNum(selected...)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	total := len(ids)
+	selected := imapPage(ids, page, limit)
+	if len(selected) == 0 {
+		return []ProMessage{}, total, nil
+	}
+	seqSet := imap.UIDSetNum(selected...)
 	fetchOpts := &imap.FetchOptions{
-		UID:         true,
+		UID:           true,
 		BodyStructure: structure,
-		Flags:       true,
-		Envelope:    true,
-		RFC822Size:  true,
-		InternalDate: true,
+		Flags:         true,
+		Envelope:      true,
+		RFC822Size:    true,
+		InternalDate:  true,
 	}
 	msgs, err := c.Fetch(seqSet, fetchOpts).Collect()
 	if err != nil {
@@ -498,7 +520,7 @@ func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query, fi
 				pm.IsDraft = true
 			}
 		}
-		pm.HasAttachments=imapAttachment(m.BodyStructure)
+		pm.HasAttachments = imapAttachment(m.BodyStructure)
 		out = append(out, pm)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ReceivedAt > out[j].ReceivedAt })

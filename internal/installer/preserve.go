@@ -57,12 +57,12 @@ func (m *Manager) preserveInstallation(ctx context.Context, root, target string,
 	var stopped []string
 	defer func() {
 		if failure != nil {
-			for i := len(stopped)-1; i >= 0; i-- {
+			for i := len(stopped) - 1; i >= 0; i-- {
 				failure = errors.Join(failure, m.adapter.StartService(context.WithoutCancel(ctx), stopped[i]))
 			}
 		}
 	}()
-	for i := len(mf.Services)-1; i >= 0; i-- {
+	for i := len(mf.Services) - 1; i >= 0; i-- {
 		name := mf.Services[i]
 		if running[name] && m.adapter.Mode() != "sandbox" {
 			if err := m.adapter.StopService(ctx, name); err != nil {

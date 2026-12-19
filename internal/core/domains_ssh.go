@@ -54,14 +54,14 @@ func validateDomainConfigFields(runtimeVersion, proxyTarget, ipAddress string, a
 
 // DomainPHPSettings stores per-domain php.ini overrides (written to .user.ini & passed to PHP engine).
 type DomainPHPSettings struct {
-	MemoryLimit      string `json:"memory_limit"`
+	MemoryLimit       string `json:"memory_limit"`
 	UploadMaxFilesize string `json:"upload_max_filesize"`
-	PostMaxSize      string `json:"post_max_size"`
-	MaxExecutionTime int    `json:"max_execution_time"`
-	MaxInputVars     int    `json:"max_input_vars"`
-	DisplayErrors    bool   `json:"display_errors"`
-	Timezone         string `json:"timezone"`
-	CustomDirectives string `json:"custom_directives,omitempty"`
+	PostMaxSize       string `json:"post_max_size"`
+	MaxExecutionTime  int    `json:"max_execution_time"`
+	MaxInputVars      int    `json:"max_input_vars"`
+	DisplayErrors     bool   `json:"display_errors"`
+	Timezone          string `json:"timezone"`
+	CustomDirectives  string `json:"custom_directives,omitempty"`
 }
 
 // DefaultDomainPHPSettings returns production-safe per-domain PHP defaults.
@@ -90,21 +90,21 @@ type DomainRedirect struct {
 
 // Domain represents a managed web site / domain inside TulparOS Domain Hub.
 type Domain struct {
-	ID                string            `json:"id"`
-	UserID            string            `json:"user_id"`
-	NodeID            string            `json:"node_id"`
-	ParentDomainID    string            `json:"parent_domain_id,omitempty"`
-	Name              string            `json:"name"`
-	Type              string            `json:"type"` // primary | subdomain | alias
-	DocumentRoot      string            `json:"document_root"`
-	CustomRootSubpath string            `json:"custom_root_subpath,omitempty"`
-	RuntimeType       string            `json:"runtime_type"`
-	RuntimeVersion    string            `json:"runtime_version"`
-	ProxyTarget       string            `json:"proxy_target,omitempty"`
-	PHPExtensions     []string          `json:"php_extensions"`
-	PHPSettings       DomainPHPSettings `json:"php_settings"`
-	SSLEnabled        bool              `json:"ssl_enabled"`
-	ForceHTTPS        bool              `json:"force_https"`
+	ID                 string            `json:"id"`
+	UserID             string            `json:"user_id"`
+	NodeID             string            `json:"node_id"`
+	ParentDomainID     string            `json:"parent_domain_id,omitempty"`
+	Name               string            `json:"name"`
+	Type               string            `json:"type"` // primary | subdomain | alias
+	DocumentRoot       string            `json:"document_root"`
+	CustomRootSubpath  string            `json:"custom_root_subpath,omitempty"`
+	RuntimeType        string            `json:"runtime_type"`
+	RuntimeVersion     string            `json:"runtime_version"`
+	ProxyTarget        string            `json:"proxy_target,omitempty"`
+	PHPExtensions      []string          `json:"php_extensions"`
+	PHPSettings        DomainPHPSettings `json:"php_settings"`
+	SSLEnabled         bool              `json:"ssl_enabled"`
+	ForceHTTPS         bool              `json:"force_https"`
 	MaintenanceMode    bool              `json:"maintenance_mode"`
 	MaintenanceTitle   string            `json:"maintenance_title,omitempty"`
 	MaintenanceMessage string            `json:"maintenance_message,omitempty"`
@@ -517,16 +517,24 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, upd Domain) (*Dom
 func (s *Service) UpdateDomainPHPSettings(ctx context.Context, d *Domain, settings DomainPHPSettings) (*Domain, error) {
 	norm := normalizePHPSettings(settings)
 	rawJSON, _ := json.Marshal(norm)
-	tx,err:=s.store.Writer.BeginTx(ctx,nil)
-	if err!=nil{return nil,err}
+	tx, err := s.store.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback()
-	res,err:=tx.ExecContext(ctx,`UPDATE domains SET php_ini_json=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`,string(rawJSON),d.ID)
-	if err!=nil{return nil,err}
-	if n,_:=res.RowsAffected();n!=1{return nil,errors.New("domain not found")}
+	res, err := tx.ExecContext(ctx, `UPDATE domains SET php_ini_json=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, string(rawJSON), d.ID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, errors.New("domain not found")
+	}
 
 	// Write real .user.ini in effective document root for PHP-FPM / CGI engines
 	effRoot := d.EffectiveDocumentRoot()
-	if err := os.MkdirAll(effRoot, 0o750); err != nil {return nil,err}
+	if err := os.MkdirAll(effRoot, 0o750); err != nil {
+		return nil, err
+	}
 	{
 		disp := "Off"
 		if norm.DisplayErrors {
@@ -546,19 +554,29 @@ func (s *Service) UpdateDomainPHPSettings(ctx context.Context, d *Domain, settin
 			b.WriteString(strings.TrimSpace(norm.CustomDirectives))
 			b.WriteByte('\n')
 		}
-		target:=filepath.Join(effRoot,".user.ini")
-		prev,readErr:=os.ReadFile(target)
-		if readErr!=nil && !os.IsNotExist(readErr){return nil,readErr}
-		f,err:=os.CreateTemp(effRoot,".ini-*")
-		if err!=nil{return nil,err}
+		target := filepath.Join(effRoot, ".user.ini")
+		prev, readErr := os.ReadFile(target)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return nil, readErr
+		}
+		f, err := os.CreateTemp(effRoot, ".ini-*")
+		if err != nil {
+			return nil, err
+		}
 		defer os.Remove(f.Name())
-		_,err=f.WriteString(b.String())
-		err=errors.Join(err,f.Chmod(0640),f.Close())
-		if err!=nil{return nil,err}
-		if err=os.Rename(f.Name(),target);err!=nil{return nil,err}
-		if err=tx.Commit();err!=nil {
-			if readErr==nil {return nil,errors.Join(err,os.WriteFile(target,prev,0640))}
-			return nil,errors.Join(err,os.Remove(target))
+		_, err = f.WriteString(b.String())
+		err = errors.Join(err, f.Chmod(0640), f.Close())
+		if err != nil {
+			return nil, err
+		}
+		if err = os.Rename(f.Name(), target); err != nil {
+			return nil, err
+		}
+		if err = tx.Commit(); err != nil {
+			if readErr == nil {
+				return nil, errors.Join(err, os.WriteFile(target, prev, 0640))
+			}
+			return nil, errors.Join(err, os.Remove(target))
 		}
 	}
 	return s.GetDomain(ctx, d.ID)

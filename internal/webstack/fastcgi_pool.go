@@ -361,8 +361,10 @@ func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName,
 	caddyPublish.Lock()
 	defer caddyPublish.Unlock()
 	finalPath := filepath.Join(sitesDir, domainName+".caddy")
-	old,readErr:=os.ReadFile(finalPath)
-	if readErr!=nil && !os.IsNotExist(readErr){return false,readErr}
+	old, readErr := os.ReadFile(finalPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return false, readErr
+	}
 	tmpPath := finalPath + ".candidate"
 	if err := os.WriteFile(tmpPath, []byte(content), 0o640); err != nil {
 		return false, err
@@ -381,23 +383,33 @@ func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName,
 		}
 	}
 
-	if err:=os.Rename(tmpPath,finalPath); err!=nil{return false,err}
-	if !validated {return false,nil}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return false, err
+	}
+	if !validated {
+		return false, nil
+	}
 	dataDir := filepath.Dir(filepath.Dir(sitesDir))
 	main := ResolveMainCaddyfile(dataDir)
-	if main=="" { main=finalPath }
-	for _,op:=range []string{"validate","reload"} {
-		child,cancel:=context.WithTimeout(ctx,10*time.Second)
-		out,err:=exec.CommandContext(child,caddyBin,op,"--config",main,"--adapter","caddyfile").CombinedOutput()
+	if main == "" {
+		main = finalPath
+	}
+	for _, op := range []string{"validate", "reload"} {
+		child, cancel := context.WithTimeout(ctx, 10*time.Second)
+		out, err := exec.CommandContext(child, caddyBin, op, "--config", main, "--adapter", "caddyfile").CombinedOutput()
 		cancel()
-		if err!=nil {
+		if err != nil {
 			var undo error
-			if readErr==nil {
-				undo=os.WriteFile(tmpPath,old,0640)
-				if undo==nil { undo=os.Rename(tmpPath,finalPath) }
-			} else { undo=os.Remove(finalPath) }
-			return false,errors.Join(fmt.Errorf("Caddy %s failed: %w (%s)",op,err,strings.TrimSpace(string(out))),undo)
+			if readErr == nil {
+				undo = os.WriteFile(tmpPath, old, 0640)
+				if undo == nil {
+					undo = os.Rename(tmpPath, finalPath)
+				}
+			} else {
+				undo = os.Remove(finalPath)
+			}
+			return false, errors.Join(fmt.Errorf("Caddy %s failed: %w (%s)", op, err, strings.TrimSpace(string(out))), undo)
 		}
 	}
-	return true,nil
+	return true, nil
 }

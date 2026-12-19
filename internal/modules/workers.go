@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ysfkarakaya/tulparos/internal/netguard"
@@ -171,10 +171,10 @@ func ExecuteCronCommand(ctx context.Context, command string, sandbox bool) (exit
 		cmd = exec.CommandContext(cctx, "sh", "-c", trimmed)
 	}
 	var buf cronLog
-	cmd.Stdout,cmd.Stderr=&buf,&buf
-	cmd.WaitDelay=2*time.Second
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
-	outBytes:=buf.buf.Bytes()
+	outBytes := buf.buf.Bytes()
 	dur := time.Since(start).Milliseconds()
 	outStr := strings.TrimSpace(string(outBytes))
 	if len(outStr) > 2048 {
@@ -218,10 +218,10 @@ func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox
 		slots <- struct{}{}
 		group.Add(1)
 		go func() {
-		defer group.Done()
-		defer func(){ <-slots }()
-		code, dur, out := ExecuteCronCommand(ctx, j.command, sandbox)
-		_, _ = h.store.Writer.ExecContext(ctx, `
+			defer group.Done()
+			defer func() { <-slots }()
+			code, dur, out := ExecuteCronCommand(ctx, j.command, sandbox)
+			_, _ = h.store.Writer.ExecContext(ctx, `
 			UPDATE cron_jobs
 			SET last_run_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
 			    last_exit_code = ?, last_duration_ms = ?, last_output = ?
@@ -271,16 +271,20 @@ func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox boo
 				return
 			case now := <-t.C:
 				// Recover up to an hour of missed minutes after slow commands.
-				if now.Sub(last) > time.Hour { last = now.Truncate(time.Minute).Add(-time.Hour) }
-				for last.Before(now.Truncate(time.Minute)) && ctx.Err()==nil {
-					last=last.Add(time.Minute)
+				if now.Sub(last) > time.Hour {
+					last = now.Truncate(time.Minute).Add(-time.Hour)
+				}
+				for last.Before(now.Truncate(time.Minute)) && ctx.Err() == nil {
+					last = last.Add(time.Minute)
 					_ = h.RunDueCrons(ctx, last, sandbox)
 				}
 			}
 		}
 	}()
 
-	if !sandbox { go h.watchDDNS(ctx) }
+	if !sandbox {
+		go h.watchDDNS(ctx)
+	}
 }
 
 // --- 3. Real Outbound Alert & Webhook HTTP Dispatcher (Telegram / Discord / HMAC Webhook) ---
@@ -449,13 +453,19 @@ func (h *HostingService) ListMailQueue(ctx context.Context, domainID string) ([]
 
 func (h *HostingService) DeleteMailQueueItem(ctx context.Context, id string) error {
 	res, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mail_queue WHERE id = ? AND submitting=0`, id)
-	if err==nil { if n,_:=res.RowsAffected();n!=1 {return errors.New("unknown or in-flight message")} }
+	if err == nil {
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errors.New("unknown or in-flight message")
+		}
+	}
 	return err
 }
 
-type cronLog struct { buf bytes.Buffer }
+type cronLog struct{ buf bytes.Buffer }
 
-func (b *cronLog) Write(p []byte) (int,error) {
-	if b.buf.Len()<2049 { b.buf.Write(p[:min(len(p),2049-b.buf.Len())]) }
-	return len(p),nil
+func (b *cronLog) Write(p []byte) (int, error) {
+	if b.buf.Len() < 2049 {
+		b.buf.Write(p[:min(len(p), 2049-b.buf.Len())])
+	}
+	return len(p), nil
 }

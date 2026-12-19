@@ -406,11 +406,11 @@ func (s *LocalStore) StoreMessage(ctx context.Context, mailboxID, folder string,
 
 // DeliverLocalCopy delivers an email directly to any matching TulparOS recipient mailbox (with filter & auto-reply execution!).
 func (s *LocalStore) DeliverLocalCopy(ctx context.Context, p SendPayload, rawHeaders string) int {
-	n,_,_:=s.DeliverRecipients(ctx,p,rawHeaders)
+	n, _, _ := s.DeliverRecipients(ctx, p, rawHeaders)
 	return n
 }
 
-func (s *LocalStore) DeliverRecipients(ctx context.Context, p SendPayload, rawHeaders string) (int, []string,error) {
+func (s *LocalStore) DeliverRecipients(ctx context.Context, p SendPayload, rawHeaders string) (int, []string, error) {
 	var external []string
 	allRcpts := make([]string, 0, len(p.To)+len(p.CC)+len(p.BCC))
 	allRcpts = append(allRcpts, p.To...)
@@ -426,8 +426,10 @@ func (s *LocalStore) DeliverRecipients(ctx context.Context, p SendPayload, rawHe
 		seen[addr] = true
 		var targetBoxID string
 		if err := s.reader.QueryRowContext(ctx, `SELECT id FROM mailboxes WHERE lower(address) = ? AND status = 'active'`, addr).Scan(&targetBoxID); err != nil {
-			if err != sql.ErrNoRows {return delivered,nil,err}
-			external=append(external,addr)
+			if err != sql.ErrNoRows {
+				return delivered, nil, err
+			}
+			external = append(external, addr)
 			continue
 		}
 		// Apply recipient's inbox filters!
@@ -464,7 +466,9 @@ func (s *LocalStore) DeliverRecipients(ctx context.Context, p SendPayload, rawHe
 			}
 		}
 		stored, err := s.StoreMessage(ctx, targetBoxID, destFolder, p, markSeen, false, rawHeaders)
-		if err != nil {return delivered,nil,err}
+		if err != nil {
+			return delivered, nil, err
+		}
 		{
 			delivered++
 			if star {
@@ -491,7 +495,7 @@ func (s *LocalStore) DeliverRecipients(ctx context.Context, p SendPayload, rawHe
 			}
 		}
 	}
-	return delivered,external,nil
+	return delivered, external, nil
 }
 
 func isWithinDateWindow(startStr, endStr string) bool {

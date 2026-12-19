@@ -691,11 +691,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"needs_setup":          needsSetup,
 		"setup_token_required": setupTokenRequired,
 		"os":                   runtime.GOOS,
-		"arch":           runtime.GOARCH,
-		"db_status":      dbStatus,
-		"vault_status":   vaultStatus,
-		"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
-		"zero_telemetry": true,
+		"arch":                 runtime.GOARCH,
+		"db_status":            dbStatus,
+		"vault_status":         vaultStatus,
+		"uptime_seconds":       int64(time.Since(s.startedAt).Seconds()),
+		"zero_telemetry":       true,
 	})
 }
 

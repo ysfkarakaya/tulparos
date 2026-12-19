@@ -43,18 +43,32 @@ func (h *HostingService) UpdateMailbox(ctx context.Context, id string, quotaMB, 
 		hourlyLimit = 100
 	}
 	var hash *string
-	if strings.TrimSpace(newPassword)!="" {
-		if len(newPassword)<8 {return errors.New("password must be at least 8 characters")}
-		value,err:=auth.HashPassword(newPassword)
-		if err!=nil{return err}
-		hash=&value
-	} else { newPassword="" }
+	if strings.TrimSpace(newPassword) != "" {
+		if len(newPassword) < 8 {
+			return errors.New("password must be at least 8 characters")
+		}
+		value, err := auth.HashPassword(newPassword)
+		if err != nil {
+			return err
+		}
+		hash = &value
+	} else {
+		newPassword = ""
+	}
 	var addr string
-	if err:=h.store.Reader.QueryRowContext(ctx,"SELECT address FROM mailboxes WHERE id=?",id).Scan(&addr);err!=nil{return err}
-	if _,err:=h.syncStalwartUpdateMailbox(ctx,addr,newPassword,quotaMB);err!=nil{return err}
-	res,err:=h.store.Writer.ExecContext(ctx,`UPDATE mailboxes SET quota_mb=?, hourly_limit=?, forward_to=?, password_hash=COALESCE(?,password_hash) WHERE id=?`,quotaMB,hourlyLimit,strings.TrimSpace(forwardTo),hash,id)
-	if err!=nil{return err}
-	if n,_:=res.RowsAffected();n!=1{return errors.New("mailbox not found")}
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT address FROM mailboxes WHERE id=?", id).Scan(&addr); err != nil {
+		return err
+	}
+	if _, err := h.syncStalwartUpdateMailbox(ctx, addr, newPassword, quotaMB); err != nil {
+		return err
+	}
+	res, err := h.store.Writer.ExecContext(ctx, `UPDATE mailboxes SET quota_mb=?, hourly_limit=?, forward_to=?, password_hash=COALESCE(?,password_hash) WHERE id=?`, quotaMB, hourlyLimit, strings.TrimSpace(forwardTo), hash, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("mailbox not found")
+	}
 	return nil
 }
 
@@ -79,11 +93,15 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 		}
 		encrypted = &secret
 	}
-	tx,err:=h.store.Writer.BeginTx(ctx,nil)
-	if err!=nil{return err}
+	tx, err := h.store.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
 	var previous bool
-	if err:=tx.QueryRowContext(ctx,"SELECT remote_access FROM hosted_databases WHERE id=?",id).Scan(&previous);err!=nil{return err}
+	if err := tx.QueryRowContext(ctx, "SELECT remote_access FROM hosted_databases WHERE id=?", id).Scan(&previous); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE hosted_databases SET
   remote_access=COALESCE(?,remote_access),password_enc=COALESCE(?,password_enc),
   domain_id=CASE WHEN ? IS NULL THEN domain_id ELSE NULLIF(?,'') END
@@ -98,15 +116,25 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 	if n == 0 {
 		return errors.New("database_owner_mismatch")
 	}
-	if !h.sandbox && (remoteAccess!=nil && *remoteAccess!=previous || newPassword!="") {
-		var engine,name,user,enc string
+	if !h.sandbox && (remoteAccess != nil && *remoteAccess != previous || newPassword != "") {
+		var engine, name, user, enc string
 		var remote bool
-		if err:=tx.QueryRowContext(ctx,"SELECT engine,db_name,db_user,password_enc,remote_access FROM hosted_databases WHERE id=?",id).Scan(&engine,&name,&user,&enc,&remote);err!=nil{return err}
-		if engine=="postgresql" && remote!=previous {return errors.New("configure PostgreSQL remote access on the server")}
-		if h.vault==nil{return errors.New("vault unavailable")}
-		plain,err:=h.vault.Decrypt(enc)
-		if err!=nil{return err}
-		if err=h.syncDatabaseAccessEngine(ctx,engine,name,user,plain,remote);err!=nil{return err}
+		if err := tx.QueryRowContext(ctx, "SELECT engine,db_name,db_user,password_enc,remote_access FROM hosted_databases WHERE id=?", id).Scan(&engine, &name, &user, &enc, &remote); err != nil {
+			return err
+		}
+		if engine == "postgresql" && remote != previous {
+			return errors.New("configure PostgreSQL remote access on the server")
+		}
+		if h.vault == nil {
+			return errors.New("vault unavailable")
+		}
+		plain, err := h.vault.Decrypt(enc)
+		if err != nil {
+			return err
+		}
+		if err = h.syncDatabaseAccessEngine(ctx, engine, name, user, plain, remote); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -121,24 +149,40 @@ func (h *HostingService) UpdateSFTPAccount(ctx context.Context, id string, quota
 		ro = 1
 	}
 	var secret *string
-	if strings.TrimSpace(newPassword)!="" {
-		if len(newPassword)<8 || h.vault==nil{return errors.New("password or vault unavailable")}
-		value,err:=h.vault.Encrypt(newPassword)
-		if err!=nil{return err}
-		secret=&value
-	} else { newPassword="" }
-	var user,home string
-	if err:=h.store.Reader.QueryRowContext(ctx,"SELECT username, home_dir FROM sftp_accounts WHERE id=?",id).Scan(&user,&home);err!=nil{return err}
-	if _,err:=h.syncSFTPGoUpdateUser(ctx,user,newPassword,home,quotaMB,readOnly);err!=nil{return err}
-	res,err:=h.store.Writer.ExecContext(ctx,`UPDATE sftp_accounts SET quota_mb=?,read_only=?,password_enc=COALESCE(?,password_enc) WHERE id=?`,quotaMB,ro,secret,id)
-	if err!=nil{return err}
-	if n,_:=res.RowsAffected();n!=1{return errors.New("SFTP account not found")}
+	if strings.TrimSpace(newPassword) != "" {
+		if len(newPassword) < 8 || h.vault == nil {
+			return errors.New("password or vault unavailable")
+		}
+		value, err := h.vault.Encrypt(newPassword)
+		if err != nil {
+			return err
+		}
+		secret = &value
+	} else {
+		newPassword = ""
+	}
+	var user, home string
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT username, home_dir FROM sftp_accounts WHERE id=?", id).Scan(&user, &home); err != nil {
+		return err
+	}
+	if _, err := h.syncSFTPGoUpdateUser(ctx, user, newPassword, home, quotaMB, readOnly); err != nil {
+		return err
+	}
+	res, err := h.store.Writer.ExecContext(ctx, `UPDATE sftp_accounts SET quota_mb=?,read_only=?,password_enc=COALESCE(?,password_enc) WHERE id=?`, quotaMB, ro, secret, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("SFTP account not found")
+	}
 	return nil
 }
 
 // UpdateCronJob edits name, schedule, command, and enabled state of a scheduled task.
 func (h *HostingService) UpdateCronJob(ctx context.Context, id, name, schedule, command string, enabled bool) error {
-	if !validBackupSchedule(schedule) { return errors.New("invalid cron schedule") }
+	if !validBackupSchedule(schedule) {
+		return errors.New("invalid cron schedule")
+	}
 	name = strings.TrimSpace(name)
 	schedule = strings.TrimSpace(schedule)
 	command = strings.TrimSpace(command)

@@ -4,8 +4,8 @@ import (
 	"archive/zip"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -374,8 +374,12 @@ func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain,
 
 func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
 	var addr string
-	if err:=h.store.Reader.QueryRowContext(ctx, "SELECT address FROM mailboxes WHERE id=?",id).Scan(&addr);err!=nil {return err}
-	if _,err:=h.syncStalwartDeleteMailbox(ctx,addr);err!=nil {return err}
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT address FROM mailboxes WHERE id=?", id).Scan(&addr); err != nil {
+		return err
+	}
+	if _, err := h.syncStalwartDeleteMailbox(ctx, addr); err != nil {
+		return err
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
 	return err
 }
@@ -529,7 +533,9 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 	if provErr != nil {
 		return nil, provErr
 	}
-	if !h.sandbox && !provisioned { return nil,errors.New("database engine not configured or unsupported") }
+	if !h.sandbox && !provisioned {
+		return nil, errors.New("database engine not configured or unsupported")
+	}
 	encPass, err := h.vault.Encrypt(password)
 	if err != nil {
 		return nil, err
@@ -555,7 +561,7 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 }
 
 func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error {
-	return h.UpdateDatabaseRecord(ctx,id,nil,&remote,"")
+	return h.UpdateDatabaseRecord(ctx, id, nil, &remote, "")
 }
 
 func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
@@ -640,8 +646,12 @@ func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domai
 
 func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error {
 	var uname string
-	if err:=h.store.Reader.QueryRowContext(ctx, "SELECT username FROM sftp_accounts WHERE id=?",id).Scan(&uname);err!=nil {return err}
-	if _,err:=h.syncSFTPGoDeleteUser(ctx,uname);err!=nil {return err}
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT username FROM sftp_accounts WHERE id=?", id).Scan(&uname); err != nil {
+		return err
+	}
+	if _, err := h.syncSFTPGoDeleteUser(ctx, uname); err != nil {
+		return err
+	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM sftp_accounts WHERE id = ?`, id)
 	return err
 }
@@ -794,7 +804,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		if _, vErr := h.store.Writer.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); vErr == nil {
 			buildErr = addFileToZip(snapDB, "panel/tulparos-panel.sqlite")
 			if buildErr == nil && scope != "database" {
-				_,buildErr=h.dumpTenantDatabasesToZip(ctx,"","",zw,&filesArchived)
+				_, buildErr = h.dumpTenantDatabasesToZip(ctx, "", "", zw, &filesArchived)
 			}
 			_ = os.Remove(snapDB)
 		} else {
@@ -889,12 +899,12 @@ var ErrNoDomainDatabase = errors.New("no database linked to this domain")
 
 func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, domainID string, zw *zip.Writer, filesArchived *int) (int, error) {
 	query := `SELECT engine,db_name,db_user,password_enc FROM hosted_databases WHERE user_id=? AND domain_id=? ORDER BY db_name`
-	args := []any{userID,domainID}
+	args := []any{userID, domainID}
 	if userID == "" && domainID == "" {
 		query = `SELECT engine,db_name,db_user,password_enc FROM hosted_databases ORDER BY engine,db_name`
 		args = nil
 	}
-	rows, err := h.store.Reader.QueryContext(ctx,query,args...)
+	rows, err := h.store.Reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -1023,25 +1033,31 @@ func findExecutable(name string) (string, bool) {
 }
 
 func (h *HostingService) DeleteBackup(ctx context.Context, id string) error {
-	var path,engine,snapshot,target string
-	err:=h.store.Reader.QueryRowContext(ctx,`SELECT archive_path,engine,snapshot_id,target FROM backups WHERE id=?`,id).Scan(&path,&engine,&snapshot,&target)
-	if err!=nil { return err }
+	var path, engine, snapshot, target string
+	err := h.store.Reader.QueryRowContext(ctx, `SELECT archive_path,engine,snapshot_id,target FROM backups WHERE id=?`, id).Scan(&path, &engine, &snapshot, &target)
+	if err != nil {
+		return err
+	}
 	switch engine {
 	case "restic":
-		repo:=backupRepository(target)
-		if _,err=hex.DecodeString(snapshot); err!=nil || len(snapshot)!=64 || repo=="" {
+		repo := backupRepository(target)
+		if _, err = hex.DecodeString(snapshot); err != nil || len(snapshot) != 64 || repo == "" {
 			return errors.New("missing repository or invalid snapshot ID")
 		}
-		if err=resticCommand(ctx,repo,"forget",snapshot).Run();err!=nil{return fmt.Errorf("restic forget: %w",err)}
+		if err = resticCommand(ctx, repo, "forget", snapshot).Run(); err != nil {
+			return fmt.Errorf("restic forget: %w", err)
+		}
 	case "zip-local":
-		if filepath.Clean(filepath.Dir(path))!=filepath.Clean(h.backupsDir) || filepath.Ext(path)!=".zip" {
+		if filepath.Clean(filepath.Dir(path)) != filepath.Clean(h.backupsDir) || filepath.Ext(path) != ".zip" {
 			return errors.New("unexpected local backup path")
 		}
-		if err=os.Remove(path);err!=nil && !os.IsNotExist(err){return err}
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	default:
 		return errors.New("unsupported backup engine")
 	}
-	_,err=h.store.Writer.ExecContext(ctx,`DELETE FROM backups WHERE id=?`,id)
+	_, err = h.store.Writer.ExecContext(ctx, `DELETE FROM backups WHERE id=?`, id)
 	return err
 }
 
@@ -1073,7 +1089,9 @@ func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]Cro
 }
 
 func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error) {
-	if !validBackupSchedule(schedule) { return nil, errors.New("invalid cron schedule") }
+	if !validBackupSchedule(schedule) {
+		return nil, errors.New("invalid cron schedule")
+	}
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(schedule) == "" || strings.TrimSpace(command) == "" {
 		return nil, errors.New("name, schedule, and command are required")
 	}

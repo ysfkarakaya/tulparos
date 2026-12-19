@@ -567,19 +567,25 @@ func (s *Server) handleWMClientSend(w http.ResponseWriter, r *http.Request) {
 	}
 	rawHeaders := fmt.Sprintf("Message-ID: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n",
 		msgIDHeader, sess.Address, strings.Join(to, ", "), subject, time.Now().UTC().Format(time.RFC1123Z))
-	if deliveryMode=="local" {
-		local,external,err:=store.DeliverRecipients(r.Context(),payload,rawHeaders)
-		if err!=nil {writeJSON(w,500,map[string]string{"error":"local delivery failed"});return}
-		deliveryNote=fmt.Sprintf("Yerel teslimat (%d alıcı)",local)
-		if len(external)>0 {
-			item,err:=s.hostingSvc.QueueMIME(r.Context(),sess.DomainID,sess.Address,external,subject,rawMIME)
-			if err!=nil {writeJSON(w,500,map[string]string{"error":"mail queue unavailable"});return}
-			deliveryMode="queued"
-			deliveryNote="Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
-			if enabled,_,_,_,_:=s.hostingSvc.GetSMTPRelayCredentials(r.Context());enabled {
-				if err=s.hostingSvc.RetryMailQueueItem(r.Context(),item.ID);err==nil {
-					deliveryMode="smtp-relay"
-					deliveryNote="SMTP sunucusu iletiyi kabul etti."
+	if deliveryMode == "local" {
+		local, external, err := store.DeliverRecipients(r.Context(), payload, rawHeaders)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": "local delivery failed"})
+			return
+		}
+		deliveryNote = fmt.Sprintf("Yerel teslimat (%d alıcı)", local)
+		if len(external) > 0 {
+			item, err := s.hostingSvc.QueueMIME(r.Context(), sess.DomainID, sess.Address, external, subject, rawMIME)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": "mail queue unavailable"})
+				return
+			}
+			deliveryMode = "queued"
+			deliveryNote = "Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
+			if enabled, _, _, _, _ := s.hostingSvc.GetSMTPRelayCredentials(r.Context()); enabled {
+				if err = s.hostingSvc.RetryMailQueueItem(r.Context(), item.ID); err == nil {
+					deliveryMode = "smtp-relay"
+					deliveryNote = "SMTP sunucusu iletiyi kabul etti."
 				}
 			}
 		}

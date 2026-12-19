@@ -48,6 +48,13 @@ jobs:
             go build -o bin/tulpar ./cmd/tulpar
           fi
 
+      - name: Verify isolated launch of the real update candidate
+        shell: bash
+        run: |
+          candidate="$PWD/bin/tulpar"
+          if [ "$RUNNER_OS" = Windows ]; then candidate="$(cygpath -w "$candidate.exe")"; fi
+          TULPAR_TEST_CANDIDATE="$candidate" go test -count=1 -v ./internal/installer -run '^TestCandidateProbe$'
+
       - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -134,6 +141,28 @@ jobs:
           for t in ResticDrillRetention ResticArchiveRoundTrip DomainBackupContents PHPSites IsolatedDatabaseRestore; do
             grep -F -- "--- PASS: Test$t (" "$RUNNER_TEMP/engines.log"
           done
+
+  full-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install and remove all pinned components in isolation
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/tulpar" ./cmd/tulpar
+          root="$RUNNER_TEMP/tulpar-full"
+          "$RUNNER_TEMP/tulpar" install --sandbox --root "$root" --profile full
+          test -s "$root/config/Caddyfile"
+          test -s "$root/config/mariadb.cnf"
+          test -s "$root/config/stalwart.toml"
+          test -s "$root/config/sftpgo.json"
+          "$root/bin/restic" version
+          "$RUNNER_TEMP/tulpar" uninstall --sandbox --root "$root" --yes
+          test ! -d "$root"
 
   formatting:
     runs-on: ubuntu-latest

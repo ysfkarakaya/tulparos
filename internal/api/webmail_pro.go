@@ -688,19 +688,25 @@ func (s *Server) handleProWebmailSend(w http.ResponseWriter, r *http.Request) {
 		msgIDHeader, address, strings.Join(to, ", "), subject, time.Now().UTC().Format(time.RFC1123Z))
 
 	// Store in sender's Sent folder & deliver copies to any local TulparOS recipient mailboxes
-	if deliveryMode=="local" {
-		local,external,err:=store.DeliverRecipients(r.Context(),payload,rawHeaders)
-		if err!=nil {writeJSON(w,500,map[string]string{"error":"local delivery failed"});return}
-		deliveryNote=fmt.Sprintf("Yerel teslimat (%d alıcı)",local)
-		if len(external)>0 {
-			item,err:=s.hostingSvc.QueueMIME(r.Context(),domainID,address,external,subject,rawMIME)
-			if err!=nil {writeJSON(w,500,map[string]string{"error":"mail queue unavailable"});return}
-			deliveryMode="queued"
-			deliveryNote="Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
-			if enabled,_,_,_,_:=s.hostingSvc.GetSMTPRelayCredentials(r.Context());enabled {
-				if err=s.hostingSvc.RetryMailQueueItem(r.Context(),item.ID);err==nil {
-					deliveryMode="smtp-relay"
-					deliveryNote="SMTP sunucusu iletiyi kabul etti."
+	if deliveryMode == "local" {
+		local, external, err := store.DeliverRecipients(r.Context(), payload, rawHeaders)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": "local delivery failed"})
+			return
+		}
+		deliveryNote = fmt.Sprintf("Yerel teslimat (%d alıcı)", local)
+		if len(external) > 0 {
+			item, err := s.hostingSvc.QueueMIME(r.Context(), domainID, address, external, subject, rawMIME)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": "mail queue unavailable"})
+				return
+			}
+			deliveryMode = "queued"
+			deliveryNote = "Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
+			if enabled, _, _, _, _ := s.hostingSvc.GetSMTPRelayCredentials(r.Context()); enabled {
+				if err = s.hostingSvc.RetryMailQueueItem(r.Context(), item.ID); err == nil {
+					deliveryMode = "smtp-relay"
+					deliveryNote = "SMTP sunucusu iletiyi kabul etti."
 				}
 			}
 		}
@@ -713,7 +719,6 @@ func (s *Server) handleProWebmailSend(w http.ResponseWriter, r *http.Request) {
 	if draftID != "" {
 		store.DeleteDraft(r.Context(), id, draftID)
 	}
-
 
 	ac := getAuth(r)
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "webmail.pro.sent", address, r.RemoteAddr, deliveryMode)

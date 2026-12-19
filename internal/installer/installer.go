@@ -57,6 +57,7 @@ type UpdateOptions struct {
 	RootDir         string
 	CandidateBinary string
 	ExpectedSHA256  string
+	ExpectedVersion string
 	HealthCheckURL  string
 	HealthProbeFn   func(ctx context.Context) error
 }
@@ -319,31 +320,37 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 
 	// 1. WAL-safe snapshot of tulpar.db before upgrading (plan.md §11.1).
 	dbFile := filepath.Join(absRoot, "data", "tulpar.db")
-	dbBackup := fmt.Sprintf("%s.pre-update-%d.bak", dbFile, time.Now().Unix())
+	dbBackup := fmt.Sprintf("%s.pre-update-%d.bak", dbFile, time.Now().UnixNano())
 	if _, err := os.Stat(dbFile); err == nil {
 		if err := snapshotSQLiteWAL(ctx, dbFile, dbBackup); err != nil {
 			return fmt.Errorf("backup tulpar.db: %w", err)
 		}
 	}
 
-	// 2. Rename-Swap binary (works even on Windows while executable is locked — plan.md §11.5 #2).
 	currentBin := filepath.Join(absRoot, "bin", BinaryName())
+	f, err := os.CreateTemp(filepath.Dir(currentBin), ".candidate-*-"+BinaryName())
+	if err != nil { return err }
+	stage:=f.Name()
+	defer os.Remove(stage)
+	if err=f.Close();err!=nil{return err}
+	if err=copyFile(opts.CandidateBinary,stage,0700);err!=nil{return err}
+	if err=os.Chmod(stage,0755);err!=nil{return err}
+	if err=VerifySHA256(stage,opts.ExpectedSHA256);err!=nil{return err}
+	if m.adapter.Mode()!="sandbox" {
+		if err=probeCandidate(ctx,stage,opts.ExpectedVersion);err!=nil{return err}
+	}
 	oldBin := currentBin + ".old"
-	_ = os.Remove(oldBin)
-
 	hadPrevious := false
 	if _, err := os.Stat(currentBin); err == nil {
-		if err := os.Rename(currentBin, oldBin); err != nil {
-			return fmt.Errorf("rename current binary to .old: %w", err)
+		if _,err:=os.Stat(oldBin);err==nil {
+			if err=os.Rename(oldBin,fmt.Sprintf("%s.%d",oldBin,time.Now().UnixNano()));err!=nil{return err}
 		}
+		if err := os.Rename(currentBin, oldBin); err != nil {return err}
 		hadPrevious = true
-	}
-
-	if err := copyFile(opts.CandidateBinary, currentBin, 0o755); err != nil {
-		if hadPrevious {
-			_ = os.Rename(oldBin, currentBin)
-		}
-		return fmt.Errorf("place new binary: %w", err)
+	} else if !os.IsNotExist(err){return err}
+	if err:=os.Rename(stage,currentBin);err!=nil{
+		if hadPrevious {return errors.Join(err,os.Rename(oldBin,currentBin))}
+		return err
 	}
 
 	// 3. Health probe (default HTTP check if HealthCheckURL provided).
@@ -370,19 +377,13 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if err := probe(probeCtx); err != nil {
-			// Automatic rollback!
-			_ = os.Remove(currentBin)
-			if hadPrevious {
-				_ = os.Rename(oldBin, currentBin)
-			}
-			if _, statErr := os.Stat(dbBackup); statErr == nil {
-				_ = copyFile(dbBackup, dbFile, 0o640)
-			}
-			return fmt.Errorf("health check failed after update (rolled back automatically): %w", err)
+			undo:=os.Remove(currentBin)
+			if hadPrevious { undo=errors.Join(undo,os.Rename(oldBin,currentBin)) }
+			// No migrations were run against the live DB. Never overwrite an open WAL.
+			return errors.Join(fmt.Errorf("health probe failed: %w",err),undo)
 		}
 	}
-
-	_ = os.Remove(oldBin)
+	// Retain the previous binary until after the service has been restarted.
 	return nil
 }
 

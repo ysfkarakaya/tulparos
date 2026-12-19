@@ -79,7 +79,7 @@ func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DomainID string `json:"domain_id"`
+		DomainID    string `json:"domain_id"`
 		Enabled     bool   `json:"enabled"`
 		Provider    string `json:"provider"`
 		IntervalSec int    `json:"interval_sec"`
@@ -104,13 +104,16 @@ func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
 		DomainID string `json:"domain_id"`
-		IP string `json:"ip"`
+		IP       string `json:"ip"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	ip := strings.TrimSpace(req.IP)
 	if ip == "" {
 		m, err := s.adapter.CollectMetrics(r.Context())
-		if err != nil { writeJSON(w, 502, map[string]string{"error":err.Error()}); return }
+		if err != nil {
+			writeJSON(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
 		ip = m.LocalIP
 	}
 	changed, cfg, err := s.hostingSvc.SyncDDNSIP(r.Context(), req.DomainID, ip)
