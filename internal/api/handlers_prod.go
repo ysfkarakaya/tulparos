@@ -64,7 +64,7 @@ func (s *Server) handleUsageScan(w http.ResponseWriter, r *http.Request) {
 // --- 3. DDNS Watcher API ---
 
 func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.hostingSvc.GetDDNSConfig(r.Context())
+	cfg, err := s.hostingSvc.GetDDNSConfig(r.Context(), r.URL.Query().Get("domain_id"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -79,6 +79,7 @@ func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		DomainID string `json:"domain_id"`
 		Enabled     bool   `json:"enabled"`
 		Provider    string `json:"provider"`
 		IntervalSec int    `json:"interval_sec"`
@@ -87,7 +88,7 @@ func (s *Server) handleSaveDDNS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	cfg, err := s.hostingSvc.SaveDDNSConfig(r.Context(), req.Enabled, req.Provider, req.IntervalSec)
+	cfg, err := s.hostingSvc.SaveDDNSConfig(r.Context(), req.DomainID, req.Enabled, req.IntervalSec)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -102,15 +103,17 @@ func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	ac := getAuth(r)
 	var req struct {
+		DomainID string `json:"domain_id"`
 		IP string `json:"ip"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	ip := strings.TrimSpace(req.IP)
 	if ip == "" {
-		m, _ := s.adapter.CollectMetrics(r.Context())
+		m, err := s.adapter.CollectMetrics(r.Context())
+		if err != nil { writeJSON(w, 502, map[string]string{"error":err.Error()}); return }
 		ip = m.LocalIP
 	}
-	changed, cfg, err := s.hostingSvc.SyncDDNSIP(r.Context(), ip)
+	changed, cfg, err := s.hostingSvc.SyncDDNSIP(r.Context(), req.DomainID, ip)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

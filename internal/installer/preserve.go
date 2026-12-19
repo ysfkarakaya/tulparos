@@ -64,7 +64,7 @@ func (m *Manager) preserveInstallation(ctx context.Context, root, target string,
 	}()
 	for i := len(mf.Services)-1; i >= 0; i-- {
 		name := mf.Services[i]
-		if running[name] {
+		if running[name] && m.adapter.Mode() != "sandbox" {
 			if err := m.adapter.StopService(ctx, name); err != nil {
 				return "", err
 			}

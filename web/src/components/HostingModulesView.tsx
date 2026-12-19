@@ -111,13 +111,14 @@ interface Props {
 export function HostingModulesView({ page, currentUser, onToast, onGoDomains, onOpenDomainHub, routeTab, onTabChange }: Props) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [backupSelection, setBackupSelection] = useState<string | null>(null);
   const [domainId, setDomainId] = useState('');
 
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
   const [cfConnected, setCfConnected] = useState(false);
   const [cfSyncBusy, setCfSyncBusy] = useState<'push' | 'pull' | null>(null);
-  const [ddns, setDdns] = useState<{ enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
+  const [ddns, setDdns] = useState<{ domain_id: string; last_error?: string; enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
   const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
   const [dnsType, setDnsType] = useState('A');
@@ -196,15 +197,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
     if (res.ok) {
       const list = ((await res.json()) as { domains: DomainItem[] }).domains || [];
       setDomains(list);
-      if (list.length > 0 && !domainId) setDomainId(list[0].id);
+      setDomainId(prev => list.some(d => d.id === prev) ? prev : list[0]?.id || '');
     }
-  }, [domainId]);
+  }, [page]);
 
   const loadModuleData = useCallback(async () => {
     if (page === 'dns' && domainId) {
       const [r, dRes, cfRes] = await Promise.all([
         fetch(`/api/v1/domains/${domainId}/dns`),
-        fetch('/api/v1/dns/ddns'),
+        fetch('/api/v1/dns/ddns?domain_id=' + encodeURIComponent(domainId)),
         fetch('/api/v1/cloudflare/status'),
       ]);
       if (r.ok) setDnsRecords(((await r.json()) as { records: DNSRecord[] }).records || []);
@@ -393,20 +394,22 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong>DDNS Watcher</strong>
             <span className="mono" style={{ color: 'var(--text-muted)' }}>
-              IP: {ddns?.last_ip || 'auto'} · updates: {ddns?.updated_count ?? 0}
+              {ddns?.domain_id === domainId && ddns.last_error} IP: {ddns?.last_ip || 'auto'} · updates: {ddns?.updated_count ?? 0}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {currentUser.role === 'admin' && (
               <ToggleSwitch
-                checked={Boolean(ddns?.enabled)}
+                checked={ddns?.domain_id === domainId && Boolean(ddns.enabled)}
                 ariaLabel="DDNS Watcher"
                 onChange={async (next) => {
-                  await fetch('/api/v1/dns/ddns', {
+                  if (next && !confirm(t('ops.ddns', {name: domains.find(d => d.id === domainId)?.name}))) return;
+                  const res = await fetch('/api/v1/dns/ddns', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ enabled: next, provider: ddns?.provider || 'local', interval_sec: 300 }),
+                    body: JSON.stringify({ domain_id: domainId, enabled: next, provider: ddns?.provider || 'local', interval_sec: 300 }),
                   });
+                  if (!res.ok) return onToast((await res.json()).error);
                   onToast(t('common.updatedOk'));
                   void loadModuleData();
                 }}
@@ -416,7 +419,9 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               type="button"
               className="btn"
               onClick={async () => {
-                const res = await fetch('/api/v1/dns/ddns/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                if (!confirm(t('ops.ddns', {name: domains.find(d => d.id === domainId)?.name}))) return;
+                const res = await fetch('/api/v1/dns/ddns/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({domain_id: domainId}) });
+                if (!res.ok) return onToast((await res.json()).error);
                 if (res.ok) {
                   const data = (await res.json()) as { changed: number };
                   onToast(`DDNS IP synced (${data.changed} record(s))`);
@@ -926,12 +931,14 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
 
   // --- BACKUPS (RESTIC) & SFTPGO VIEW ---
   if (page === 'backups') {
+    const backupDomain = backupSelection ?? domainId;
     const createBk = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!backupDomain) return;
       const res = await fetch('/api/v1/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain_id: domainId, target: bkTarget, scope: bkScope }),
+        body: JSON.stringify({ domain_id: backupDomain === '__panel__' ? '' : backupDomain, target: bkTarget, scope: bkScope }),
       });
       if (res.ok) {
         onToast(t('modules.backupCreated'));
@@ -995,14 +1002,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
         {bkTab === 'backups' ? (
           <>
             <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createBk}>
+              {backupDomain === '__panel__' && <small>{t('ops.coverage')}</small>}
               <Select
                 mono
                 size="sm"
                 width={200}
-                value={domainId}
-                onChange={setDomainId}
+                value={backupDomain}
+                onChange={setBackupSelection}
                 options={[
-                  ...(currentUser.role === 'admin' ? [{ value: '', label: 'All Panel Data' }] : []),
+                  ...(currentUser.role === 'admin' ? [{ value: '__panel__', label: t('ops.panel') }] : []),
                   ...domains.map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />

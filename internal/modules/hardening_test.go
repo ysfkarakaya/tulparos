@@ -345,6 +345,14 @@ func TestDomainBackupContents(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(tmp, "mysqldump"), []byte("#!/bin/sh\nfor arg do name=$arg; done\n[ \"$name\" != seconddb ] || exit 1\necho \"SELECT '$name';\"\n"), 0700); e != nil {
 		t.Fatal(e)
 	}
+	panel,err:=svc.CreateBackup(ctx,admin,nil,"local","full")
+	if err!=nil { t.Fatal(err) }
+	panelZip,err:=zip.OpenReader(panel.ArchivePath)
+	if err!=nil { t.Fatal(err) }
+	for _,path:=range []string{"databases/firstdb.sql","databases/unlinked.sql","panel/tulparos-panel.sqlite"} {
+		if _,err=fs.Stat(&panelZip.Reader,path);err!=nil { t.Fatal(path,err) }
+	}
+	panelZip.Close()
 	for _, scope := range []string{"database", "full"} {
 		b, e := svc.CreateBackup(ctx, admin, dom, "local", scope)
 		if e != nil {

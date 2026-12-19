@@ -91,7 +91,16 @@ func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T) {
 
 	// 5. DDNS Watcher Sync
 	_, _ = svc.ApplyDefaultDNSTemplate(ctx, dom, "1.1.1.1")
-	changed, cfg, err := svc.SyncDDNSIP(ctx, "9.9.9.9")
+	other, err := coreSvc.CreateDomain(ctx, admin, filepath.Join(tmp,"sites"), core.Domain{Name:"other.test",RuntimeType:"static"})
+	if err!=nil { t.Fatal(err) }
+	if _,err=svc.ApplyDefaultDNSTemplate(ctx,other,"192.0.2.2"); err!=nil { t.Fatal(err) }
+	if _,err=svc.SaveDDNSConfig(ctx,dom.ID,true,60); err!=nil { t.Fatal(err) }
+	svc.runDDNS(ctx,time.Now(),func()(string,error){return "192.0.2.1",nil})
+	svc.runDDNS(ctx,time.Now(),func()(string,error){t.Fatal("interval ignored");return "",nil})
+	rows,err:=svc.ListDNSRecords(ctx,other.ID)
+	if err!=nil || len(rows)==0 { t.Fatal(err) }
+	for _,row:=range rows { if row.RecordType=="A" && row.Value!="192.0.2.2" { t.Fatal("other zone modified") } }
+	changed, cfg, err := svc.SyncDDNSIP(ctx, dom.ID,"9.9.9.9")
 	if err != nil || changed < 1 || cfg.LastIP != "9.9.9.9" {
 		t.Fatalf("ddns sync failed: changed=%d cfg=%+v err=%v", changed, cfg, err)
 	}

@@ -1,4 +1,5 @@
 {
+  "ops": {"ddns": "Set @ and www A records for {{name}} to the local server IPv4 address?", "panel": "Panel and sites", "coverage": "Full backups include site files, panel state and registered SQL databases. Preserve the mail store and vault key separately."},
   "wm": {
     "dismiss": "Discard",
     "open": "Webmail",

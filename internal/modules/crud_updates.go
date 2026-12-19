@@ -175,6 +175,7 @@ func (h *HostingService) UpdateSFTPAccount(ctx context.Context, id string, quota
 
 // UpdateCronJob edits name, schedule, command, and enabled state of a scheduled task.
 func (h *HostingService) UpdateCronJob(ctx context.Context, id, name, schedule, command string, enabled bool) error {
+	if !validBackupSchedule(schedule) { return errors.New("invalid cron schedule") }
 	name = strings.TrimSpace(name)
 	schedule = strings.TrimSpace(schedule)
 	command = strings.TrimSpace(command)

@@ -109,3 +109,28 @@ jobs:
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
           exit 0
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install disposable database, PHP and Restic fixtures
+        run: |
+          sudo add-apt-repository -y ppa:ondrej/php
+          sudo apt-get update -qq
+          sudo apt-get install -y restic postgresql mariadb-server php8.2-cgi php8.4-cgi
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Exercise actual backup and PHP engines
+        run: |
+          set -euo pipefail
+          export TULPAR_PHP_TEST_DIR="$RUNNER_TEMP/php-fixture"
+          mkdir -p "$TULPAR_PHP_TEST_DIR"
+          go test -count=1 -v ./internal/modules ./internal/webstack -run '^Test(ResticDrillRetention|ResticArchiveRoundTrip|DomainBackupContents|PHPSites)$' | tee "$RUNNER_TEMP/engines.log"
+          bash scripts/test-backup-sql.sh | tee -a "$RUNNER_TEMP/engines.log"
+          for t in ResticDrillRetention ResticArchiveRoundTrip DomainBackupContents PHPSites IsolatedDatabaseRestore; do
+            grep -F -- "--- PASS: Test$t (" "$RUNNER_TEMP/engines.log"
+          done
