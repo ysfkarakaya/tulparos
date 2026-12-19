@@ -132,3 +132,30 @@ func TestCatalogAndAtomicUpdateRollback(t *testing.T) {
 		t.Fatalf("rollback failed: got %q, want binary-v1", string(gotBytes))
 	}
 }
+
+func TestKeepDataIndependentAndComplete(t *testing.T) {
+	root := t.TempDir()
+	mgr := NewManager(osadapter.NewSandbox())
+	opts := InstallOptions{RootDir: root, RegisterService: true}
+	if _, err := mgr.Install(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Install(t.Context(), opts); err == nil {
+		t.Fatal("replaced manifest")
+	}
+	for _, name := range []string{"mariadb", "stalwart"} {
+		dir := filepath.Join(root,"data",name)
+		if err := os.MkdirAll(dir,0700); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(filepath.Join(dir, "fixture"), []byte(name), 0600); err != nil { t.Fatal(err) }
+	}
+	u := UninstallOptions{RootDir:root, KeepData:true, BackupDir:filepath.Join(root,"saved")}
+	if _, err := mgr.Uninstall(t.Context(), u); err == nil {
+		t.Fatal("accepted internal destination")
+	}
+	u.BackupDir = filepath.Join(t.TempDir(),"outside")
+	if _, err := mgr.Uninstall(t.Context(), u); err != nil { t.Fatal(err) }
+	for _, name := range []string{"mariadb", "stalwart"} {
+		data, err := os.ReadFile(filepath.Join(u.BackupDir,"data",name,"fixture"))
+		if err != nil || string(data) != name { t.Fatal(name,err) }
+	}
+}

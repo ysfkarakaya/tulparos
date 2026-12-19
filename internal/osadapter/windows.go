@@ -232,7 +232,7 @@ func (w *NativeAdapter) StartService(_ context.Context, name string) error {
 	return s.Start()
 }
 
-func (w *NativeAdapter) StopService(_ context.Context, name string) error {
+func (w *NativeAdapter) StopService(ctx context.Context, name string) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -243,8 +243,25 @@ func (w *NativeAdapter) StopService(_ context.Context, name string) error {
 		return err
 	}
 	defer func() { _ = s.Close() }()
-	_, err = s.Control(svc.Stop)
-	return err
+	if _, err = s.Control(svc.Stop); err != nil {
+		if st, qErr := s.Query(); qErr == nil && st.State == svc.Stopped {
+			return nil
+		}
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	for {
+		st, err := s.Query()
+		if err != nil || st.State == svc.Stopped {
+			return err
+		}
+		select {
+		case <-wait.Done():
+			return wait.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func (w *NativeAdapter) RestartService(ctx context.Context, name string) error {

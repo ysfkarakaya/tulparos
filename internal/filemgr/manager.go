@@ -189,7 +189,8 @@ func WriteFile(rootDir, relPath, content string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 		return err
 	}
-	return os.WriteFile(target, []byte(content), 0o640)
+	_, err = replaceStream(target, strings.NewReader(content), 2<<20, int64(len(content)))
+	return err
 }
 
 // Mkdir creates a directory inside rootDir.
@@ -291,16 +292,10 @@ func Unzip(rootDir, zipRel, destDirRel string) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
-		if err != nil {
-			_ = rc.Close()
+		_, copyErr := replaceStream(target, rc, 50<<20, int64(f.UncompressedSize64))
+		closeErr := rc.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
 			return err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, 50*1024*1024))
-		_ = out.Close()
-		_ = rc.Close()
-		if copyErr != nil {
-			return copyErr
 		}
 	}
 	return nil
@@ -498,14 +493,8 @@ func ExtractArchive(rootDir, archiveRel, destDirRel string) error {
 				_ = os.MkdirAll(target, 0o750)
 			case tar.TypeReg:
 				_ = os.MkdirAll(filepath.Dir(target), 0o750)
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
-				if err != nil {
+				if _, err := replaceStream(target, tr, 100<<20, hdr.Size); err != nil {
 					return err
-				}
-				_, copyErr := io.Copy(out, io.LimitReader(tr, 100*1024*1024))
-				_ = out.Close()
-				if copyErr != nil {
-					return copyErr
 				}
 			}
 		}
@@ -531,22 +520,12 @@ func SaveUpload(rootDir, dirRel, filename string, r io.Reader, maxBytes int64) (
 	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 		return Entry{}, err
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if maxBytes <= 0 {
+		maxBytes = 100 << 20
+	}
+	n, err := replaceStream(target, r, maxBytes, -1)
 	if err != nil {
 		return Entry{}, err
-	}
-	if maxBytes <= 0 {
-		maxBytes = 100 * 1024 * 1024
-	}
-	n, copyErr := io.Copy(out, io.LimitReader(r, maxBytes+1))
-	_ = out.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return Entry{}, copyErr
-	}
-	if n > maxBytes {
-		_ = os.Remove(target)
-		return Entry{}, fmt.Errorf("file exceeds upload limit (%d MB)", maxBytes/(1024*1024))
 	}
 	info, _ := os.Stat(target)
 	absRoot, _ := filepath.Abs(rootDir)
@@ -578,4 +557,37 @@ func DirUsage(rootDir string) (totalBytes int64, fileCount int) {
 		return nil
 	})
 	return totalBytes, fileCount
+}
+
+// replaceStream publishes only complete files. A negative expected size means
+// that the length is unknown until EOF (multipart uploads).
+func replaceStream(target string, src io.Reader, limit, expected int64) (int64, error) {
+	if expected > limit {
+		return 0, fmt.Errorf("file exceeds %d byte limit", limit)
+	}
+	mode := os.FileMode(0o640)
+	if st, err := os.Stat(target); err == nil {
+		mode = st.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return 0, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(target), ".tulpar-write-*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(f.Name())
+	n, err := io.Copy(f, io.LimitReader(src, limit+1))
+	if err == nil && (n > limit || expected >= 0 && n != expected) {
+		err = fmt.Errorf("invalid file length %d (limit %d, expected %d)", n, limit, expected)
+	}
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return 0, err
+	}
+	return n, os.Rename(f.Name(), target)
 }

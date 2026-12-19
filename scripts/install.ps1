@@ -4,7 +4,7 @@
 .EXAMPLE
     irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
 .EXAMPLE
-    $env:TULPAR_PROFILE="standard"; $env:TULPAR_PORT="8443"; irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
+    $env:TULPAR_PROFILE="web"; $env:TULPAR_PORT="8443"; irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.ps1 | iex
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -72,10 +72,7 @@ try {
     }
 
     $ServerIP = '127.0.0.1'
-    try {
-        $ServerIP = (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 4).Trim()
-    } catch { }
-
+    Write-Host "Use the local browser or a secure management tunnel. Configure HTTPS before external access."
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Green
     Write-Host "  TulparOS installation completed!" -ForegroundColor Green

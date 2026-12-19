@@ -2,7 +2,7 @@
 # TulparOS 1-Line Smart Installer for Linux (Ubuntu / Debian / RHEL / Rocky / Alma)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo bash
-#   curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo PROFILE=standard PORT=8443 bash
+#   curl -fsSL https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.sh | sudo PROFILE=web PORT=8443 bash
 set -euo pipefail
 
 REPO="${TULPAR_REPO:-ysfkarakaya/tulparos}"
@@ -38,6 +38,11 @@ esac
 
 ASSET_NAME="tulpar-linux-${ARCH}.tar.gz"
 
+case "$PROFILE" in core|minimal|web|full) ;; *) fail "Unknown profile" ;; esac
+if [[ "$ARCH" == "arm64" && ( "$PROFILE" == "web" || "$PROFILE" == "full" ) ]]; then
+  command -v mariadbd >/dev/null || fail "ARM64 needs dedicated MariaDB binaries. Use PROFILE=minimal if unavailable."
+  systemctl is-active --quiet mariadb && fail "Existing MariaDB is active. No changes made."
+fi
 log "Checking system prerequisites (${OS}/${ARCH})..."
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -47,16 +52,8 @@ if command -v apt-get >/dev/null 2>&1; then
   apt-get install -y -qq libaio1t64 >/dev/null 2>&1 || apt-get install -y -qq libaio1 >/dev/null 2>&1 || true
   # Install php-cgi + standard extensions so Caddy FastCGI serves WordPress, phpMyAdmin & Roundcube with full HTTP/POST/Cookie SAPI
   apt-get install -y -qq php-cgi php-mysql php-mbstring php-xml php-curl php-zip php-gd php-intl >/dev/null 2>&1 || true
-  if [[ "$ARCH" == "arm64" ]]; then
-    apt-get install -y -qq mariadb-server >/dev/null 2>&1 || true
-    systemctl disable --now mariadb >/dev/null 2>&1 || true
-  fi
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y -q curl tar xz ca-certificates libaio ncurses-compat-libs php-cli php-mysqlnd php-mbstring php-xml php-gd php-intl php-zip >/dev/null 2>&1 || true
-  if [[ "$ARCH" == "arm64" ]]; then
-    dnf install -y -q mariadb-server >/dev/null 2>&1 || true
-    systemctl disable --now mariadb >/dev/null 2>&1 || true
-  fi
 elif command -v yum >/dev/null 2>&1; then
   yum install -y -q curl tar xz ca-certificates libaio php-cli php-mysqlnd php-mbstring php-xml >/dev/null 2>&1 || true
 fi
@@ -95,7 +92,7 @@ TULPAR_BIN="$(find "${TMP_DIR}" -maxdepth 2 -type f -name tulpar | head -n 1)"
 log "Installing TulparOS (profile=${PROFILE}, port=${PORT}, root=${ROOT_DIR})..."
 "${TULPAR_BIN}" install --profile "${PROFILE}" --port "${PORT}" --root "${ROOT_DIR}"
 
-SERVER_IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}' || echo 'SERVER_IP')"
+SERVER_IP=127.0.0.1
 
 echo ""
 echo "=================================================================="
@@ -106,7 +103,7 @@ echo "  Profile     : ${PROFILE}"
 echo "  Install Dir : ${ROOT_DIR}"
 echo ""
 echo "  Next Steps:"
-echo "    1. Open the Panel URL above and paste the one-time Setup Token printed above"
+echo "    1. Use an SSH tunnel (ssh -L $PORT:127.0.0.1:$PORT user@server). Open the local Panel URL and paste the one-time Setup Token printed above"
 echo "       (or read it anytime before first login via: cat ${ROOT_DIR}/data/setup.token)."
 echo "    2. Set your Panel HTTPS Domain (e.g. panel.yourdomain.com) in TulparOS -> About."
 echo "    3. Update anytime : ${ROOT_DIR}/bin/tulpar update --latest"
