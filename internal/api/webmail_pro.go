@@ -452,12 +452,12 @@ func (s *Server) handleProWebmailListMessages(w http.ResponseWriter, r *http.Req
 			return
 		}
 		imapCfg := webmail.IMAPConfig{IMAPHost: cfg.IMAPHost, IMAPPort: cfg.IMAPPort, IMAPTLS: cfg.IMAPTLS}
-		msgs, iErr := webmail.IMAPListMessages(imapCfg, address, pw, folder, query, 40)
+		msgs, total, iErr := webmail.IMAPListMessages(imapCfg, address, pw, folder, query, filter, page, 30)
 		if iErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": iErr.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "total": len(msgs), "page": 1, "page_size": 40})
+		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "total": total, "page": page, "page_size": 30})
 		return
 	}
 
@@ -684,22 +684,27 @@ func (s *Server) handleProWebmailSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Otherwise try TulparOS global SMTP Relay if enabled
-	if deliveryMode == "local" {
-		if rEnabled, rHost, rPort, rUser, rPass := s.hostingSvc.GetSMTPRelayCredentials(r.Context()); rEnabled && rHost != "" && rPort > 0 {
-			if sErr := webmail.SendViaSMTP(r.Context(), rHost, rPort, rPort == 465, rUser, rPass, address, allRcpts, rawMIME); sErr == nil {
-				deliveryMode = "smtp-relay"
-				deliveryNote = "SMTP Relay üzerinden gönderildi (" + rHost + ")"
-			} else {
-				_, _ = s.hostingSvc.EnqueueMail(r.Context(), domainID, address, strings.Join(to, ", "), subject)
-				deliveryNote = "SMTP Relay başarısız, kuyruğa alındı: " + sErr.Error()
-			}
-		}
-	}
-
 	rawHeaders := fmt.Sprintf("Message-ID: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n",
 		msgIDHeader, address, strings.Join(to, ", "), subject, time.Now().UTC().Format(time.RFC1123Z))
 
 	// Store in sender's Sent folder & deliver copies to any local TulparOS recipient mailboxes
+	if deliveryMode=="local" {
+		local,external,err:=store.DeliverRecipients(r.Context(),payload,rawHeaders)
+		if err!=nil {writeJSON(w,500,map[string]string{"error":"local delivery failed"});return}
+		deliveryNote=fmt.Sprintf("Yerel teslimat (%d alıcı)",local)
+		if len(external)>0 {
+			item,err:=s.hostingSvc.QueueMIME(r.Context(),domainID,address,external,subject,rawMIME)
+			if err!=nil {writeJSON(w,500,map[string]string{"error":"mail queue unavailable"});return}
+			deliveryMode="queued"
+			deliveryNote="Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
+			if enabled,_,_,_,_:=s.hostingSvc.GetSMTPRelayCredentials(r.Context());enabled {
+				if err=s.hostingSvc.RetryMailQueueItem(r.Context(),item.ID);err==nil {
+					deliveryMode="smtp-relay"
+					deliveryNote="SMTP sunucusu iletiyi kabul etti."
+				}
+			}
+		}
+	}
 	sentMsg, err := store.StoreMessage(r.Context(), id, "sent", payload, true, false, rawHeaders)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -708,15 +713,7 @@ func (s *Server) handleProWebmailSend(w http.ResponseWriter, r *http.Request) {
 	if draftID != "" {
 		store.DeleteDraft(r.Context(), id, draftID)
 	}
-	localDelivered := store.DeliverLocalCopy(r.Context(), payload, rawHeaders)
-	if deliveryMode == "local" {
-		if localDelivered > 0 {
-			deliveryNote = fmt.Sprintf("Yerel posta kutusuna anında teslim edildi (%d alıcı)", localDelivered)
-		} else {
-			_, _ = s.hostingSvc.EnqueueMail(r.Context(), domainID, address, strings.Join(to, ", "), subject)
-			deliveryNote = "Gönderilenlere kaydedildi ve dış teslimat için mail kuyruğuna eklendi"
-		}
-	}
+
 
 	ac := getAuth(r)
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "webmail.pro.sent", address, r.RemoteAddr, deliveryMode)

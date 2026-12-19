@@ -110,11 +110,36 @@ func TestPaketAWorkersDispatcherDDNSAgentAndQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RetryMailQueueItem(ctx, mq.ID); err != nil {
-		t.Fatal(err)
+	if err := svc.RetryMailQueueItem(ctx, mq.ID); err == nil {
+		t.Fatal("SMTP acceptance required")
 	}
 	list, err := svc.ListMailQueue(ctx, dom.ID)
-	if err != nil || len(list) != 1 || list[0].Status != "sent" {
+	if err != nil || len(list) != 1 || list[0].Status != "deferred" || list[0].Attempts != 1 {
 		t.Fatalf("mail queue mismatch: %v %+v", err, list)
 	}
+}
+
+func TestDurableMailRetry(t *testing.T) {
+	h,_,d:=schedulerFixture(t)
+	ctx:=t.Context()
+	item,err:=h.QueueMIME(ctx,d.ID,"a@example.test",[]string{"b@example.test","c@example.test"},"hello",[]byte("body and attachments"))
+	if err!=nil {t.Fatal(err)}
+	calls:=0
+	submit:=func(sender string,m queuedMessage)error{
+		calls++
+		if sender!="a@example.test" || len(m.Recipients)!=2 || string(m.MIME)!="body and attachments"{t.Fatal("incomplete MIME envelope")}
+		if calls==1 {return context.DeadlineExceeded}
+		return nil
+	}
+	if h.submitQueued(ctx,item.ID,submit)==nil {t.Fatal("failed submission marked sent")}
+	if err=h.submitQueued(ctx,item.ID,submit); err!=nil {t.Fatal(err)}
+	if h.submitQueued(ctx,item.ID,submit)==nil || calls!=2 {t.Fatal("duplicate delivery")}
+	if h.submitQueued(ctx,"absent",submit)==nil { t.Fatal("unknown mail accepted") }
+}
+
+func TestCronRejectsInvalidSchedule(t *testing.T) {
+	h,u,_:=schedulerFixture(t)
+	if _,err:=h.CreateCron(t.Context(),u,"job","61 * * * *","echo x");err==nil {t.Fatal("invalid schedule")}
+	var log cronLog
+	if n,_:=log.Write(make([]byte,1<<20));n!=1<<20 || log.buf.Len()!=2049 {t.Fatal("unbounded output")}
 }

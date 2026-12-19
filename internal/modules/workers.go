@@ -447,35 +447,9 @@ func (h *HostingService) ListMailQueue(ctx context.Context, domainID string) ([]
 	return out, nil
 }
 
-func (h *HostingService) EnqueueMail(ctx context.Context, domainID, sender, recipient, subject string) (*MailQueueItem, error) {
-	if strings.TrimSpace(sender) == "" || strings.TrimSpace(recipient) == "" {
-		return nil, errors.New("sender and recipient are required")
-	}
-	id := newModID("mq")
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := h.store.Writer.ExecContext(ctx, `
-		INSERT INTO mail_queue (id, domain_id, sender, recipient, subject, status, attempts, last_error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'queued', 0, '', ?, ?)
-	`, id, domainID, strings.TrimSpace(sender), strings.TrimSpace(recipient), strings.TrimSpace(subject), now, now)
-	if err != nil {
-		return nil, err
-	}
-	return &MailQueueItem{
-		ID: id, DomainID: domainID, Sender: sender, Recipient: recipient, Subject: subject,
-		Status: "queued", CreatedAt: now, UpdatedAt: now,
-	}, nil
-}
-
-func (h *HostingService) RetryMailQueueItem(ctx context.Context, id string) error {
-	_, err := h.store.Writer.ExecContext(ctx, `
-		UPDATE mail_queue SET status = 'sent', attempts = attempts + 1, last_error = '', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-		WHERE id = ?
-	`, id)
-	return err
-}
-
 func (h *HostingService) DeleteMailQueueItem(ctx context.Context, id string) error {
-	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mail_queue WHERE id = ?`, id)
+	res, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mail_queue WHERE id = ? AND submitting=0`, id)
+	if err==nil { if n,_:=res.RowsAffected();n!=1 {return errors.New("unknown or in-flight message")} }
 	return err
 }
 

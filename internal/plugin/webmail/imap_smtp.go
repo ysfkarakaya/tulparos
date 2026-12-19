@@ -261,6 +261,9 @@ func SendViaSMTP(ctx context.Context, host string, port int, implicitTLS bool, u
 	if err != nil {
 		return fmt.Errorf("smtp connect failed: %w", err)
 	}
+	_ = conn.SetDeadline(time.Now().Add(45*time.Second))
+	stop := context.AfterFunc(ctx,func(){ _=conn.Close() })
+	defer stop()
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
@@ -304,7 +307,9 @@ func SendViaSMTP(ctx context.Context, host string, port int, implicitTLS bool, u
 	if err := wc.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// DATA was accepted. A lost QUIT response must not trigger a duplicate.
+	_ = client.Quit()
+	return nil
 }
 
 // --- Real IMAP Client Operations (powered by emersion/go-imap/v2) ---
@@ -385,14 +390,30 @@ func IMAPListFolders(cfg IMAPConfig, username, password string) ([]ProFolder, er
 	return out, nil
 }
 
-// IMAPListMessages lists recent messages in the selected IMAP mailbox.
-func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query string, limit int) ([]ProMessage, error) {
+func imapPage(ids []imap.UID, page, size int) []imap.UID {
+	if page < 1 || size < 1 || len(ids)==0 || page-1 > (len(ids)-1)/size { return nil }
+	end:=len(ids)-(page-1)*size
+	return ids[max(end-size,0):end]
+}
+
+func imapAttachment(body imap.BodyStructure) bool {
+	if body==nil {return false}
+	found:=false
+	body.Walk(func(_ []int, part imap.BodyStructure) bool {
+		if single,ok:=part.(*imap.BodyStructureSinglePart);ok && single.Filename()!="" { found=true }
+		if d:=part.Disposition();d!=nil && strings.EqualFold(d.Value,"attachment"){found=true}
+		return !found
+	})
+	return found
+}
+
+func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query, filter string, page, limit int) ([]ProMessage, int, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 35
 	}
 	c, err := dialIMAP(cfg, username, password)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() {
 		_ = c.Logout().Wait()
@@ -404,21 +425,41 @@ func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query str
 	}
 	sel, err := c.Select(mailboxName, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if sel.NumMessages == 0 {
-		return []ProMessage{}, nil
+		return []ProMessage{}, 0, nil
 	}
 
-	var seqSet imap.SeqSet
-	start := uint32(1)
-	if sel.NumMessages > uint32(limit) {
-		start = sel.NumMessages - uint32(limit) + 1
+	criteria:=&imap.SearchCriteria{}
+	if q:=strings.TrimSpace(query); q!="" {criteria.Text=[]string{q}}
+	switch filter {
+	case "unread": criteria.NotFlag=[]imap.Flag{imap.FlagSeen}
+	case "starred": criteria.Flag=[]imap.Flag{imap.FlagFlagged}
 	}
-	seqSet.AddRange(start, sel.NumMessages)
-
+	found,err:=c.UIDSearch(criteria,nil).Wait()
+	if err!=nil { return nil,0,err }
+	ids:=found.AllUIDs()
+	structure:=&imap.FetchItemBodyStructure{Extended:true}
+	if filter=="attachments" {
+		var with []imap.UID
+		for len(ids)>0 {
+			n:=min(100,len(ids))
+			batch,e:=c.Fetch(imap.UIDSetNum(ids[:n]...),&imap.FetchOptions{UID:true, BodyStructure:structure}).Collect()
+			if e!=nil{return nil,0,e}
+			for _,m:=range batch { if imapAttachment(m.BodyStructure) {with=append(with,m.UID)} }
+			ids=ids[n:]
+		}
+		ids=with
+	}
+	sort.Slice(ids,func(i,j int)bool{return ids[i]<ids[j]})
+	total:=len(ids)
+	selected:=imapPage(ids,page,limit)
+	if len(selected)==0{return []ProMessage{},total,nil}
+	seqSet:=imap.UIDSetNum(selected...)
 	fetchOpts := &imap.FetchOptions{
 		UID:         true,
+		BodyStructure: structure,
 		Flags:       true,
 		Envelope:    true,
 		RFC822Size:  true,
@@ -426,9 +467,8 @@ func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query str
 	}
 	msgs, err := c.Fetch(seqSet, fetchOpts).Collect()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	qLower := strings.ToLower(strings.TrimSpace(query))
 	out := make([]ProMessage, 0, len(msgs))
 	for _, m := range msgs {
 		if m.Envelope == nil {
@@ -458,16 +498,11 @@ func IMAPListMessages(cfg IMAPConfig, username, password, mailboxName, query str
 				pm.IsDraft = true
 			}
 		}
-		if qLower != "" {
-			hay := strings.ToLower(pm.Subject + " " + pm.FromName + " " + pm.FromAddr)
-			if !strings.Contains(hay, qLower) {
-				continue
-			}
-		}
+		pm.HasAttachments=imapAttachment(m.BodyStructure)
 		out = append(out, pm)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ReceivedAt > out[j].ReceivedAt })
-	return out, nil
+	return out, total, nil
 }
 
 // IMAPReadMessage fetches and MIME-parses an individual IMAP message by UID.

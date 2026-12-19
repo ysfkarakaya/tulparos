@@ -447,12 +447,12 @@ func (s *Server) handleWMClientListMessages(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		imapCfg := webmail.IMAPConfig{IMAPHost: cfg.IMAPHost, IMAPPort: cfg.IMAPPort, IMAPTLS: cfg.IMAPTLS}
-		msgs, iErr := webmail.IMAPListMessages(imapCfg, sess.Address, sess.IMAPPass, folder, query, 40)
+		msgs, total, iErr := webmail.IMAPListMessages(imapCfg, sess.Address, sess.IMAPPass, folder, query, filter, page, 30)
 		if iErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": iErr.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "total": len(msgs), "page": 1, "page_size": 40})
+		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "total": total, "page": page, "page_size": 30})
 		return
 	}
 	store := s.webmailStore()
@@ -565,19 +565,25 @@ func (s *Server) handleWMClientSend(w http.ResponseWriter, r *http.Request) {
 		deliveryMode = "smtp"
 		deliveryNote = "SMTP sunucusu üzerinden gönderildi (" + cfg.SMTPHost + ")"
 	}
-	if deliveryMode == "local" {
-		if rEnabled, rHost, rPort, rUser, rPass := s.hostingSvc.GetSMTPRelayCredentials(r.Context()); rEnabled && rHost != "" && rPort > 0 {
-			if sErr := webmail.SendViaSMTP(r.Context(), rHost, rPort, rPort == 465, rUser, rPass, sess.Address, allRcpts, rawMIME); sErr == nil {
-				deliveryMode = "smtp-relay"
-				deliveryNote = "SMTP Relay üzerinden gönderildi (" + rHost + ")"
-			} else {
-				_, _ = s.hostingSvc.EnqueueMail(r.Context(), sess.DomainID, sess.Address, strings.Join(to, ", "), subject)
-				deliveryNote = "SMTP Relay başarısız, kuyruğa alındı: " + sErr.Error()
+	rawHeaders := fmt.Sprintf("Message-ID: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n",
+		msgIDHeader, sess.Address, strings.Join(to, ", "), subject, time.Now().UTC().Format(time.RFC1123Z))
+	if deliveryMode=="local" {
+		local,external,err:=store.DeliverRecipients(r.Context(),payload,rawHeaders)
+		if err!=nil {writeJSON(w,500,map[string]string{"error":"local delivery failed"});return}
+		deliveryNote=fmt.Sprintf("Yerel teslimat (%d alıcı)",local)
+		if len(external)>0 {
+			item,err:=s.hostingSvc.QueueMIME(r.Context(),sess.DomainID,sess.Address,external,subject,rawMIME)
+			if err!=nil {writeJSON(w,500,map[string]string{"error":"mail queue unavailable"});return}
+			deliveryMode="queued"
+			deliveryNote="Dış teslimat bekliyor. Posta kuyruğunu kontrol edin."
+			if enabled,_,_,_,_:=s.hostingSvc.GetSMTPRelayCredentials(r.Context());enabled {
+				if err=s.hostingSvc.RetryMailQueueItem(r.Context(),item.ID);err==nil {
+					deliveryMode="smtp-relay"
+					deliveryNote="SMTP sunucusu iletiyi kabul etti."
+				}
 			}
 		}
 	}
-	rawHeaders := fmt.Sprintf("Message-ID: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n",
-		msgIDHeader, sess.Address, strings.Join(to, ", "), subject, time.Now().UTC().Format(time.RFC1123Z))
 	sentMsg, err := store.StoreMessage(r.Context(), sess.MailboxID, "sent", payload, true, false, rawHeaders)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -586,15 +592,7 @@ func (s *Server) handleWMClientSend(w http.ResponseWriter, r *http.Request) {
 	if draftID != "" {
 		store.DeleteDraft(r.Context(), sess.MailboxID, draftID)
 	}
-	localDelivered := store.DeliverLocalCopy(r.Context(), payload, rawHeaders)
-	if deliveryMode == "local" {
-		if localDelivered > 0 {
-			deliveryNote = fmt.Sprintf("Yerel posta kutusuna anında teslim edildi (%d alıcı)", localDelivered)
-		} else {
-			_, _ = s.hostingSvc.EnqueueMail(r.Context(), sess.DomainID, sess.Address, strings.Join(to, ", "), subject)
-			deliveryNote = "Gönderilenlere kaydedildi ve dış teslimat için mail kuyruğuna eklendi"
-		}
-	}
+
 	s.coreSvc.RecordAudit(r.Context(), sess.Address, "", "webmail.standalone.sent", sess.MailboxID, r.RemoteAddr, deliveryMode)
 	writeJSON(w, http.StatusOK, map[string]any{"message": sentMsg, "delivery_mode": deliveryMode, "detail": deliveryNote})
 }

@@ -726,7 +726,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                                 type="button"
                                 className="btn btn-primary"
                                 onClick={async () => {
-                                  await fetch(`/api/v1/mail/queue/${q.id}/retry`, { method: 'POST' });
+                                  const result = await fetch(`/api/v1/mail/queue/${q.id}/retry`, { method: 'POST' });
+                                  if (!result.ok) onToast((await result.json()).error);
                                   void loadModuleData();
                                 }}
                               >
