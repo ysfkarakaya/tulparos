@@ -168,24 +168,38 @@ func TestKeepDataIndependentAndComplete(t *testing.T) {
 	}
 }
 
-func TestCandidateProbe(t *testing.T){
-	binary:=os.Getenv("TULPAR_TEST_CANDIDATE")
-	if binary=="" { t.Skip("requires freshly built CI binary") }
-	if err:=probeCandidate(t.Context(),binary,"");err!=nil{t.Fatal(err)}
-	if err:=probeCandidate(t.Context(),binary,"0.0.0-invalid");err==nil{t.Fatal("wrong version accepted")}
+func TestCandidateProbe(t *testing.T) {
+	binary := os.Getenv("TULPAR_TEST_CANDIDATE")
+	if binary == "" {
+		t.Skip("requires freshly built CI binary")
+	}
+	if err := probeCandidate(t.Context(), binary, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeCandidate(t.Context(), binary, "0.0.0-invalid"); err == nil {
+		t.Fatal("wrong version accepted")
+	}
 }
 
 func TestBootstrapReusesCredentials(t *testing.T) {
-	mgr:=NewManager(osadapter.NewSandbox())
-	root:=t.TempDir()
-	for _,comp:=range []string{"stalwart","sftpgo"} {
-		r,err:=mgr.BootstrapStackComponent(t.Context(),nil,root,comp,false,false,false)
-		if err!=nil{t.Fatal(err)}
-		key:=map[string]string{"stalwart":"mail.admin.stalwart","sftpgo":"sftp.admin.sftpgo"}[comp]
-		before,err:=componentPassword(t.Context(),root,key,r.ConfigPath)
-		if err!=nil{t.Fatal(err)}
-		if _,err=mgr.BootstrapStackComponent(t.Context(),nil,root,comp,false,false,false);err!=nil{t.Fatal(err)}
-		after,err:=componentPassword(t.Context(),root,key,r.ConfigPath)
-		if err!=nil || before!=after{t.Fatal("credential changed",err)}
+	mgr := NewManager(osadapter.NewSandbox())
+	root := t.TempDir()
+	for _, comp := range []string{"stalwart", "sftpgo"} {
+		r, err := mgr.BootstrapStackComponent(t.Context(), nil, root, comp, false, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := map[string]string{"stalwart": "mail.admin.stalwart", "sftpgo": "sftp.admin.sftpgo"}[comp]
+		before, err := componentPassword(t.Context(), root, key, r.ConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = mgr.BootstrapStackComponent(t.Context(), nil, root, comp, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		after, err := componentPassword(t.Context(), root, key, r.ConfigPath)
+		if err != nil || before != after {
+			t.Fatal("credential changed", err)
+		}
 	}
 }

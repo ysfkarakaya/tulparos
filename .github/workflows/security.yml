@@ -2,7 +2,7 @@ name: TulparOS Security & Dependency Scan
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/production-readiness"]
   pull_request:
     branches: [main]
   schedule:
@@ -53,9 +53,9 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: Audit High/Critical Vulnerabilities
+      - name: Audit Moderate/High/Critical Vulnerabilities
         working-directory: web
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=moderate
 
   security-and-supply-chain-tests:
     name: Security Hardening & Supply-Chain Integrity

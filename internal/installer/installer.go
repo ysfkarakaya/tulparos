@@ -329,27 +329,47 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 
 	currentBin := filepath.Join(absRoot, "bin", BinaryName())
 	f, err := os.CreateTemp(filepath.Dir(currentBin), ".candidate-*-"+BinaryName())
-	if err != nil { return err }
-	stage:=f.Name()
+	if err != nil {
+		return err
+	}
+	stage := f.Name()
 	defer os.Remove(stage)
-	if err=f.Close();err!=nil{return err}
-	if err=copyFile(opts.CandidateBinary,stage,0700);err!=nil{return err}
-	if err=os.Chmod(stage,0755);err!=nil{return err}
-	if err=VerifySHA256(stage,opts.ExpectedSHA256);err!=nil{return err}
-	if m.adapter.Mode()!="sandbox" {
-		if err=probeCandidate(ctx,stage,opts.ExpectedVersion);err!=nil{return err}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = copyFile(opts.CandidateBinary, stage, 0700); err != nil {
+		return err
+	}
+	if err = os.Chmod(stage, 0755); err != nil {
+		return err
+	}
+	if err = VerifySHA256(stage, opts.ExpectedSHA256); err != nil {
+		return err
+	}
+	if m.adapter.Mode() != "sandbox" {
+		if err = probeCandidate(ctx, stage, opts.ExpectedVersion); err != nil {
+			return err
+		}
 	}
 	oldBin := currentBin + ".old"
 	hadPrevious := false
 	if _, err := os.Stat(currentBin); err == nil {
-		if _,err:=os.Stat(oldBin);err==nil {
-			if err=os.Rename(oldBin,fmt.Sprintf("%s.%d",oldBin,time.Now().UnixNano()));err!=nil{return err}
+		if _, err := os.Stat(oldBin); err == nil {
+			if err = os.Rename(oldBin, fmt.Sprintf("%s.%d", oldBin, time.Now().UnixNano())); err != nil {
+				return err
+			}
 		}
-		if err := os.Rename(currentBin, oldBin); err != nil {return err}
+		if err := os.Rename(currentBin, oldBin); err != nil {
+			return err
+		}
 		hadPrevious = true
-	} else if !os.IsNotExist(err){return err}
-	if err:=os.Rename(stage,currentBin);err!=nil{
-		if hadPrevious {return errors.Join(err,os.Rename(oldBin,currentBin))}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(stage, currentBin); err != nil {
+		if hadPrevious {
+			return errors.Join(err, os.Rename(oldBin, currentBin))
+		}
 		return err
 	}
 
@@ -377,10 +397,12 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if err := probe(probeCtx); err != nil {
-			undo:=os.Remove(currentBin)
-			if hadPrevious { undo=errors.Join(undo,os.Rename(oldBin,currentBin)) }
+			undo := os.Remove(currentBin)
+			if hadPrevious {
+				undo = errors.Join(undo, os.Rename(oldBin, currentBin))
+			}
 			// No migrations were run against the live DB. Never overwrite an open WAL.
-			return errors.Join(fmt.Errorf("health probe failed: %w",err),undo)
+			return errors.Join(fmt.Errorf("health probe failed: %w", err), undo)
 		}
 	}
 	// Retain the previous binary until after the service has been restarted.

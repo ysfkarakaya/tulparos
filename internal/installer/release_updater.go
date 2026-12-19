@@ -356,7 +356,9 @@ func (m *Manager) UpdateFromLatestRelease(ctx context.Context, opts LatestReleas
 		if mf.RootDir == "" {
 			mf.RootDir = opts.RootDir
 		}
-		if err:=mf.Save();err!=nil{return nil,fmt.Errorf("binary staged, manifest save failed: %w",err)}
+		if err := mf.Save(); err != nil {
+			return nil, fmt.Errorf("binary staged, manifest save failed: %w", err)
+		}
 	}
 
 	return &ReleaseUpdateResult{
