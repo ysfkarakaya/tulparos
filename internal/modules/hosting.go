@@ -536,6 +536,12 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 	if !h.sandbox && !provisioned {
 		return nil, errors.New("database engine not configured or unsupported")
 	}
+	return h.recordCreatedDatabase(ctx, ownerID, domainID, engine, dbName, dbUser, password, remoteAccess, provisioned)
+}
+
+// Called only after provisioning or a completed tenant-side restore. Registering
+// a restore must not issue another CREATE or change the original user's password.
+func (h *HostingService) recordCreatedDatabase(ctx context.Context, ownerID, domainID, engine, dbName, dbUser, password string, remoteAccess, provisioned bool) (*HostedDatabase, error) {
 	encPass, err := h.vault.Encrypt(password)
 	if err != nil {
 		return nil, err
@@ -565,14 +571,25 @@ func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, re
 }
 
 func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
-	var engine, dbName, dbUser string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser); err == nil {
-		if err := h.dropDatabaseEngine(ctx, engine, dbName, dbUser); err != nil {
-			return err
-		}
+	tx, err := h.store.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id)
-	return err
+	defer tx.Rollback()
+	var engine, dbName, dbUser string
+	var shared bool
+	if err := tx.QueryRowContext(ctx, `SELECT engine, db_name, db_user, EXISTS(
+		SELECT 1 FROM hosted_databases other WHERE other.id<>hd.id AND other.engine=hd.engine AND other.db_user=hd.db_user
+	) FROM hosted_databases hd WHERE id=?`, id).Scan(&engine, &dbName, &dbUser, &shared); err != nil {
+		return err
+	}
+	if err := h.dropDatabaseEngine(ctx, engine, dbName, dbUser, shared); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- 4. SFTP Module (SFTPGo Chroot) ---

@@ -95,7 +95,7 @@ func (h *HostingService) provisionDatabaseEngine(ctx context.Context, engine, db
 
 	switch engine {
 	case "mariadb":
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false", creds.Username, creds.Password, creds.Host, creds.Port)
+		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false&interpolateParams=true", creds.Username, creds.Password, creds.Host, creds.Port)
 		db, err := sql.Open("mysql", dsn)
 		if err != nil {
 			return false, "", fmt.Errorf("mariadb open failed: %w", err)
@@ -104,24 +104,20 @@ func (h *HostingService) provisionDatabaseEngine(ctx context.Context, engine, db
 		if err := db.PingContext(pCtx); err != nil {
 			return false, "", fmt.Errorf("mariadb unreachable at %s:%s: %w", creds.Host, creds.Port, err)
 		}
-		hostScope := "127.0.0.1"
-		if remoteAccess {
-			hostScope = "%"
-		}
-		if _, err := db.ExecContext(pCtx, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", dbName)); err != nil {
+		if _, err := db.ExecContext(pCtx, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", dbName)); err != nil {
 			return false, "", fmt.Errorf("mariadb CREATE DATABASE failed: %w", err)
 		}
-		if _, err := db.ExecContext(pCtx, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY ?", dbUser, hostScope), password); err != nil {
-			return false, "", fmt.Errorf("mariadb CREATE USER failed: %w", err)
+		scopes := []string{"127.0.0.1"}
+		if remoteAccess {
+			scopes = append(scopes, "%")
 		}
-		if _, err := db.ExecContext(pCtx, fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY ?", dbUser, hostScope), password); err != nil {
-			return false, "", fmt.Errorf("mariadb ALTER USER failed: %w", err)
-		}
-		if _, err := db.ExecContext(pCtx, fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s'", dbName, dbUser, hostScope)); err != nil {
-			return false, "", fmt.Errorf("mariadb GRANT failed: %w", err)
-		}
-		if _, err := db.ExecContext(pCtx, "FLUSH PRIVILEGES"); err != nil {
-			return false, "", err
+		for _, scope := range scopes {
+			if _, err := db.ExecContext(pCtx, fmt.Sprintf("CREATE USER '%s'@'%s' IDENTIFIED BY ?", dbUser, scope), password); err != nil {
+				return false, "", fmt.Errorf("mariadb CREATE USER failed: %w", err)
+			}
+			if _, err := db.ExecContext(pCtx, fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s'", dbName, dbUser, scope)); err != nil {
+				return false, "", fmt.Errorf("mariadb GRANT failed: %w", err)
+			}
 		}
 		return true, fmt.Sprintf("mariadb %s:%s", creds.Host, creds.Port), nil
 
@@ -142,23 +138,11 @@ func (h *HostingService) provisionDatabaseEngine(ctx context.Context, engine, db
 		}
 		// Safely escape single quotes in password literal (PostgreSQL DDL does not support $1 params for CREATE ROLE)
 		pgPass := "'" + strings.ReplaceAll(password, "'", "''") + "'"
-		var roleExists int
-		_ = db.QueryRowContext(pCtx, `SELECT 1 FROM pg_roles WHERE rolname = $1`, dbUser).Scan(&roleExists)
-		if roleExists == 0 {
-			if _, err := db.ExecContext(pCtx, fmt.Sprintf(`CREATE ROLE "%s" LOGIN PASSWORD %s`, dbUser, pgPass)); err != nil {
-				return false, "", fmt.Errorf("postgresql CREATE ROLE failed: %w", err)
-			}
-		} else {
-			if _, err := db.ExecContext(pCtx, fmt.Sprintf(`ALTER ROLE "%s" WITH LOGIN PASSWORD %s`, dbUser, pgPass)); err != nil {
-				return false, "", fmt.Errorf("postgresql ALTER ROLE failed: %w", err)
-			}
+		if _, err := db.ExecContext(pCtx, fmt.Sprintf(`CREATE ROLE "%s" LOGIN PASSWORD %s`, dbUser, pgPass)); err != nil {
+			return false, "", fmt.Errorf("postgresql CREATE ROLE failed: %w", err)
 		}
-		var dbExists int
-		_ = db.QueryRowContext(pCtx, `SELECT 1 FROM pg_database WHERE datname = $1`, dbName).Scan(&dbExists)
-		if dbExists == 0 {
-			if _, err := db.ExecContext(pCtx, fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s"`, dbName, dbUser)); err != nil {
-				return false, "", fmt.Errorf("postgresql CREATE DATABASE failed: %w", err)
-			}
+		if _, err := db.ExecContext(pCtx, fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s"`, dbName, dbUser)); err != nil {
+			return false, "", fmt.Errorf("postgresql CREATE DATABASE failed: %w", err)
 		}
 		return true, fmt.Sprintf("postgresql %s:%s", creds.Host, creds.Port), nil
 	default:
@@ -167,7 +151,7 @@ func (h *HostingService) provisionDatabaseEngine(ctx context.Context, engine, db
 }
 
 // dropDatabaseEngine removes the database and user from MariaDB/PostgreSQL when live mode is active.
-func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName, dbUser string) error {
+func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName, dbUser string, shared bool) error {
 	if h.sandbox {
 		return nil
 	}
@@ -183,7 +167,7 @@ func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName,
 
 	switch engine {
 	case "mariadb":
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false", creds.Username, creds.Password, creds.Host, creds.Port)
+		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false&interpolateParams=true", creds.Username, creds.Password, creds.Host, creds.Port)
 		db, err := sql.Open("mysql", dsn)
 		if err != nil {
 			return err
@@ -194,6 +178,9 @@ func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName,
 		}
 		if _, err := db.ExecContext(pCtx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName)); err != nil {
 			return fmt.Errorf("mariadb DROP DATABASE failed: %w", err)
+		}
+		if shared {
+			return nil
 		}
 		if _, err := db.ExecContext(pCtx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'127.0.0.1'", dbUser)); err != nil {
 			return err
@@ -227,6 +214,9 @@ func (h *HostingService) dropDatabaseEngine(ctx context.Context, engine, dbName,
 		if _, err := db.ExecContext(pCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS "%s"`, dbName)); err != nil {
 			return fmt.Errorf("postgresql DROP DATABASE failed: %w", err)
 		}
+		if shared {
+			return nil
+		}
 		if _, err := db.ExecContext(pCtx, fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, dbUser)); err != nil {
 			return err
 		}
@@ -252,7 +242,7 @@ func (h *HostingService) syncDatabaseAccessEngine(ctx context.Context, engine, d
 
 	switch engine {
 	case "mariadb":
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false", creds.Username, creds.Password, creds.Host, creds.Port)
+		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&multiStatements=false&interpolateParams=true", creds.Username, creds.Password, creds.Host, creds.Port)
 		db, err := sql.Open("mysql", dsn)
 		if err != nil {
 			return err

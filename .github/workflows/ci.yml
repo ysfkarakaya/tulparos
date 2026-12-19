@@ -184,8 +184,19 @@ jobs:
           test -s "$root/config/stalwart.toml"
           test -s "$root/config/sftpgo.json"
           "$root/bin/restic" version
-          "$exe" uninstall --sandbox --root "$root" --yes
+          backup="$PWD/tulpar-preserved"
+          mkdir -p "$root/data/stalwart" "$root/data/mariadb" "$root/sites/a" "$root/sites/b"
+          for file in data/stalwart/test.eml data/mariadb/test.sql sites/a/index.html sites/b/index.html; do
+            echo "$file" > "$root/$file"
+          done
+          "$exe" uninstall --sandbox --root "$root" --yes --keep-data --backup-dir "$backup"
           test ! -d "$root"
+          test -s "$backup/data/master.key"
+          test -s "$backup/data/tulpar.db"
+          test -s "$backup/config/Caddyfile"
+          for file in data/stalwart/test.eml data/mariadb/test.sql sites/a/index.html sites/b/index.html; do
+            grep -Fx "$file" "$backup/$file"
+          done
 
   formatting:
     runs-on: ubuntu-latest

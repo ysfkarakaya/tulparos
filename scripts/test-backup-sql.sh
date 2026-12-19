@@ -33,6 +33,8 @@ CREATE DATABASE source_postgresql OWNER tenant_test;
 SQL
 mariadb-install-db --no-defaults --basedir="$base" --datadir="$work/my" --auth-root-authentication-method=socket >"$work/install" 2>&1
 cat >"$work/init.sql" <<SQL
+CREATE USER 'fixture'@'127.0.0.1' IDENTIFIED BY '$pw';
+GRANT ALL PRIVILEGES ON *.* TO 'fixture'@'127.0.0.1' WITH GRANT OPTION;
 CREATE USER 'tenant_test'@'localhost' IDENTIFIED BY '$pw';
 CREATE DATABASE source_mariadb;
 GRANT ALL ON source_mariadb.* TO 'tenant_test'@'localhost';

@@ -167,7 +167,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("add firewall rule: %w", err)
 		}
 		manifest.RecordFirewallRule(ruleName)
-		_ = manifest.Save()
+		if err := manifest.Save(); err != nil {
+			return nil, fmt.Errorf("save install progress: %w", err)
+		}
 	}
 
 	// 5. Optional hosting stack profile provisioning (--profile minimal|web|full)
@@ -190,7 +192,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			if opts.OnStackComponent != nil {
 				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
 			}
-			_ = manifest.Save()
+			if err := manifest.Save(); err != nil {
+				return nil, fmt.Errorf("save install progress: %w", err)
+			}
 		}
 	}
 
@@ -220,7 +224,6 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("register core service: %w", err)
 		}
 		manifest.RecordService(svcName)
-		_ = manifest.Save()
 	}
 
 	if err := manifest.Save(); err != nil {

@@ -72,7 +72,7 @@ func (h *HostingService) restoreDatabaseCopy(ctx context.Context, d *core.Domain
 	if err = load.Run(); err != nil {
 		return copyName, err
 	}
-	if _, err = h.CreateDomainDatabase(ctx, d.UserID, d.ID, engine, copyName, user, pass, false); err != nil {
+	if _, err = h.recordCreatedDatabase(ctx, d.UserID, d.ID, engine, copyName, user, pass, false, true); err != nil {
 		return copyName, err
 	}
 	return copyName, nil

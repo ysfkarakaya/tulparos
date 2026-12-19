@@ -122,6 +122,13 @@ func (h *HostingService) UpdateDatabaseRecord(ctx context.Context, id string, do
 		if err := tx.QueryRowContext(ctx, "SELECT engine,db_name,db_user,password_enc,remote_access FROM hosted_databases WHERE id=?", id).Scan(&engine, &name, &user, &enc, &remote); err != nil {
 			return err
 		}
+		var shared bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hosted_databases WHERE id<>? AND engine=? AND db_user=?)", id, engine, user).Scan(&shared); err != nil {
+			return err
+		}
+		if shared {
+			return errors.New("database user shared with another database or restore copy")
+		}
 		if engine == "postgresql" && remote != previous {
 			return errors.New("configure PostgreSQL remote access on the server")
 		}

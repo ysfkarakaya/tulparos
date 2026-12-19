@@ -15,6 +15,7 @@ func TestIsolatedDatabaseRestore(t *testing.T) {
 	}
 	for _, engine := range []string{"mariadb", "postgresql"} {
 		t.Run(engine, func(t *testing.T) {
+			pass := pass
 			ctx := t.Context()
 			h, u, d := schedulerFixture(t)
 			name := "source_" + engine
@@ -65,6 +66,41 @@ func TestIsolatedDatabaseRestore(t *testing.T) {
 			}
 			if query(res.ImportedSQL[0], "SELECT v FROM sample") != "42" || query(name, "SELECT v FROM sample") != "99" {
 				t.Fatal("restore mismatch")
+			}
+
+			// The imported DB and source share a tenant role. Dropping just
+			// the copy must leave the source accessible to the same user.
+			t.Setenv("PGUSER", "fixture")
+			t.Setenv("PGPASSWORD", pass)
+			t.Setenv("TULPAR_MYSQL_ADMIN_USER", "fixture")
+			t.Setenv("TULPAR_MYSQL_ADMIN_PASS", pass)
+			var copyID string
+			if err := h.store.Reader.QueryRow("SELECT id FROM hosted_databases WHERE db_name=?", res.ImportedSQL[0]).Scan(&copyID); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.DeleteDatabase(ctx, copyID); err != nil {
+				t.Fatal(err)
+			}
+			if query(name, "SELECT v FROM sample") != "99" {
+				t.Fatal("source inaccessible after copy removal")
+			}
+			fresh, err := h.CreateDomainDatabase(ctx, u.ID, d.ID, engine, "fresh_db", "fresh_user", pass, false)
+			if err != nil || !fresh.Provisioned {
+				t.Fatal("live provision failed", err)
+			}
+			user = "fresh_user"
+			if query("fresh_db", "SELECT 1") != "1" {
+				t.Fatal("provisioned user cannot connect")
+			}
+			if err := h.UpdateDatabase(ctx, fresh.ID, false, pass+"x"); err != nil {
+				t.Fatal(err)
+			}
+			pass = pass + "x"
+			if query("fresh_db", "SELECT 1") != "1" {
+				t.Fatal("password rotation failed")
+			}
+			if err := h.DeleteDatabase(ctx, fresh.ID); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
