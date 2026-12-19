@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ysfkarakaya/tulparos/internal/core"
 )
 
 func TestDatabaseFailureKeepsPanelState(t *testing.T) {
@@ -53,5 +55,29 @@ func TestFailedBackupDeletionKeepsIndex(t *testing.T) {
 	items, err := h.ListBackups(ctx, u)
 	if err != nil || len(items) != 1 {
 		t.Fatal("missing index entry", err)
+	}
+}
+
+func TestPHPWriteRollbackAndAccountCleanup(t *testing.T) {
+	h, user, d := schedulerFixture(t)
+	svc := core.NewService(h.store, h.vault)
+	if err := os.MkdirAll(filepath.Join(d.EffectiveDocumentRoot(), ".user.ini"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := d.PHPSettings
+	cfg.MemoryLimit = "384M"
+	if _, err := svc.UpdateDomainPHPSettings(t.Context(), d, cfg); err == nil {
+		t.Fatal("invalid destination accepted")
+	}
+	after, err := svc.GetDomain(t.Context(), d.ID)
+	if err != nil || after.PHPSettings.MemoryLimit != d.PHPSettings.MemoryLimit {
+		t.Fatal("failed settings persisted", err)
+	}
+	if _, err := h.store.Writer.Exec("DELETE FROM users WHERE id=?", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := h.store.Reader.QueryRow("SELECT name FROM pending_domain_cleanup WHERE domain_id=?", d.ID).Scan(&name); err != nil || name != d.Name {
+		t.Fatal("account deletion lost the cleanup job", err)
 	}
 }

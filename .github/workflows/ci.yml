@@ -32,8 +32,11 @@ jobs:
 
       - name: Install & Build Frontend
         working-directory: web
+        shell: bash
         run: |
+          set -euo pipefail
           npm ci
+          npm test
           npm run build
 
       - name: Run Go Unit Tests
@@ -54,6 +57,19 @@ jobs:
           candidate="$PWD/bin/tulpar"
           if [ "$RUNNER_OS" = Windows ]; then candidate="$(cygpath -w "$candidate.exe")"; fi
           TULPAR_TEST_CANDIDATE="$candidate" go test -count=1 -v ./internal/installer -run '^TestCandidateProbe$'
+
+      - name: Check setup and backups in desktop and mobile Chromium
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          cp web/test/browser.mjs "$RUNNER_TEMP/ui/"
+          ./bin/tulpar serve --dev --sandbox --host 127.0.0.1 --port 9090 --data-dir "$RUNNER_TEMP/ui-data" > "$RUNNER_TEMP/panel.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9090/api/v1/health >/dev/null
+          node "$RUNNER_TEMP/ui/browser.mjs"
 
       - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
         if: runner.os == 'Linux'
@@ -143,7 +159,11 @@ jobs:
           done
 
   full-profile:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -151,17 +171,20 @@ jobs:
         with:
           go-version: stable
       - name: Install and remove all pinned components in isolation
+        shell: bash
         run: |
           set -euo pipefail
-          go build -o "$RUNNER_TEMP/tulpar" ./cmd/tulpar
-          root="$RUNNER_TEMP/tulpar-full"
-          "$RUNNER_TEMP/tulpar" install --sandbox --root "$root" --profile full
+          exe="$PWD/tulpar"
+          if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+          go build -o "$exe" ./cmd/tulpar
+          root="$PWD/tulpar-full"
+          "$exe" install --sandbox --root "$root" --profile full
           test -s "$root/config/Caddyfile"
           test -s "$root/config/mariadb.cnf"
           test -s "$root/config/stalwart.toml"
           test -s "$root/config/sftpgo.json"
           "$root/bin/restic" version
-          "$RUNNER_TEMP/tulpar" uninstall --sandbox --root "$root" --yes
+          "$exe" uninstall --sandbox --root "$root" --yes
           test ! -d "$root"
 
   formatting:
