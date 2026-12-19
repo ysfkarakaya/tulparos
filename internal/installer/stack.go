@@ -51,7 +51,7 @@ func InstallStackComponent(ctx context.Context, rootDir, name string, client *ht
 	}
 	art, ok := cat.Find(name, runtime.GOOS, runtime.GOARCH)
 	if !ok {
-		// MariaDB Foundation does not publish generic linux/arm64 bintars; allow system mariadbd installed by install.sh.
+		// MariaDB Foundation does not publish generic linux/arm64 bintars; allow an operator-provided mariadbd.
 		if name == "mariadb" && runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
 			if _, err := exec.LookPath("mariadbd"); err == nil {
 				return "system-mariadbd", 0, nil

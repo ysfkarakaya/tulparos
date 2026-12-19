@@ -419,7 +419,11 @@ func newStackCmd() *cobra.Command {
 					return err
 				}
 			}
-			fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:min(len(sha), 16)], installer.ComponentTargetDir(rootDir, name))
+			if sha == "system-mariadbd" {
+				fmt.Println("Using operator-provided system-mariadbd (no download)")
+			} else {
+				fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:min(len(sha), 16)], installer.ComponentTargetDir(rootDir, name))
+			}
 			return nil
 		},
 	}

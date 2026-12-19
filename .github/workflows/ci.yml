@@ -198,6 +198,27 @@ jobs:
             grep -Fx "$file" "$backup/$file"
           done
 
+  arm64-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Exercise system MariaDB detection under ARM64 emulation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$RUNNER_TEMP/tulpar-arm64" ./cmd/tulpar
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          ln -s /bin/false "$RUNNER_TEMP/fixtures/mariadbd"
+          export PATH="$RUNNER_TEMP/fixtures:$PATH"
+          qemu-aarch64 "$RUNNER_TEMP/tulpar-arm64" stack install mariadb --root "$RUNNER_TEMP/empty-root" | grep -F system-mariadbd
+          bash -n scripts/install.sh
+          bash -n scripts/test-backup-sql.sh
+
   formatting:
     runs-on: ubuntu-latest
     steps:

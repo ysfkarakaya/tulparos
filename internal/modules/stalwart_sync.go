@@ -89,7 +89,7 @@ func (h *HostingService) syncStalwartCreateMailbox(ctx context.Context, domainNa
 	}
 	creds, ok := h.resolveStalwartCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("stalwart is not configured")
 	}
 	// 1. Ensure domain principal exists (ignore 409 Conflict if already created)
 	status, err := stalwartRequest(ctx, creds, http.MethodPost, "/api/principal", map[string]any{
@@ -102,14 +102,14 @@ func (h *HostingService) syncStalwartCreateMailbox(ctx context.Context, domainNa
 
 	// 2. Create individual mailbox principal
 	quotaBytes := int64(quotaMB) * 1024 * 1024
-	status, err = stalwartRequest(ctx, creds, http.MethodPost, "/api/principal", map[string]any{
+	_, err = stalwartRequest(ctx, creds, http.MethodPost, "/api/principal", map[string]any{
 		"type":    "individual",
 		"name":    address,
 		"secrets": []string{password},
 		"emails":  []string{address},
 		"quota":   quotaBytes,
 	})
-	if err != nil && status != http.StatusConflict {
+	if err != nil {
 		return false, err
 	}
 	return true, nil
@@ -122,7 +122,7 @@ func (h *HostingService) syncStalwartUpdateMailbox(ctx context.Context, address,
 	}
 	creds, ok := h.resolveStalwartCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("stalwart is not configured")
 	}
 	ops := []map[string]any{
 		{"action": "set", "field": "quota", "value": int64(quotaMB) * 1024 * 1024},
@@ -144,7 +144,7 @@ func (h *HostingService) syncStalwartDeleteMailbox(ctx context.Context, address 
 	}
 	creds, ok := h.resolveStalwartCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("stalwart is not configured")
 	}
 	status, err := stalwartRequest(ctx, creds, http.MethodDelete, "/api/principal/"+url.PathEscape(address), nil)
 	if err != nil && status != http.StatusNotFound {

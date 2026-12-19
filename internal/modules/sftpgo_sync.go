@@ -123,7 +123,7 @@ func (h *HostingService) syncSFTPGoCreateUser(ctx context.Context, username, pas
 	}
 	creds, ok := h.resolveSFTPGoCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("sftpgo is not configured")
 	}
 	payload := map[string]any{
 		"status":      1,
@@ -133,8 +133,8 @@ func (h *HostingService) syncSFTPGoCreateUser(ctx context.Context, username, pas
 		"quota_size":  int64(quotaMB) * 1024 * 1024,
 		"permissions": sftpgoPerms(readOnly),
 	}
-	status, err := sftpgoRequest(ctx, creds, http.MethodPost, "/api/v2/users", payload)
-	if err != nil && status != http.StatusConflict {
+	_, err := sftpgoRequest(ctx, creds, http.MethodPost, "/api/v2/users", payload)
+	if err != nil {
 		return false, err
 	}
 	return true, nil
@@ -146,7 +146,7 @@ func (h *HostingService) syncSFTPGoUpdateUser(ctx context.Context, username, new
 	}
 	creds, ok := h.resolveSFTPGoCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("sftpgo is not configured")
 	}
 	payload := map[string]any{
 		"status":      1,
@@ -171,7 +171,7 @@ func (h *HostingService) syncSFTPGoDeleteUser(ctx context.Context, username stri
 	}
 	creds, ok := h.resolveSFTPGoCreds(ctx)
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("sftpgo is not configured")
 	}
 	status, err := sftpgoRequest(ctx, creds, http.MethodDelete, "/api/v2/users/"+url.PathEscape(username), nil)
 	if err != nil && status != http.StatusNotFound {
