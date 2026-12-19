@@ -284,10 +284,14 @@ func Unzip(rootDir, zipRel, destDirRel string) error {
 			return fmt.Errorf("zip-slip blocked: %s", f.Name)
 		}
 		if f.FileInfo().IsDir() {
-			_ = os.MkdirAll(target, 0o750)
+			if err := os.MkdirAll(target, 0o750); err != nil {
+				return err
+			}
 			continue
 		}
-		_ = os.MkdirAll(filepath.Dir(target), 0o750)
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			return err
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
@@ -490,9 +494,13 @@ func ExtractArchive(rootDir, archiveRel, destDirRel string) error {
 			}
 			switch hdr.Typeflag {
 			case tar.TypeDir:
-				_ = os.MkdirAll(target, 0o750)
+				if err := os.MkdirAll(target, 0o750); err != nil {
+					return err
+				}
 			case tar.TypeReg:
-				_ = os.MkdirAll(filepath.Dir(target), 0o750)
+				if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+					return err
+				}
 				if _, err := replaceStream(target, tr, 100<<20, hdr.Size); err != nil {
 					return err
 				}

@@ -729,7 +729,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 	}
 
 	if domain == nil && actor.Role != core.RoleAdmin {
-		return nil, errors.New("panel-wide backups require admin role")
+		return failJob(errors.New("panel-wide backups require admin role"))
 	}
 
 	// Determine source directory and verify it actually exists on disk before claiming success.

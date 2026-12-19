@@ -16,7 +16,21 @@
 
 ---
 
-## Tek Satır Canlı Sunucu Kurulumu
+## Kurulum ve yönetici erişimi
+
+Bu daldaki düzeltmeleri denemek için [doğrulama ve geçiş notlarını](docs/PRODUCTION_REVIEW.md) izleyin. Aşağıdaki tek satırlık komutlar yayımlanmış son sürümü indirir. Yayımlanmamış dalı içermez.
+
+Yeni kurulumlar paneli yalnızca `127.0.0.1:8443` üzerinde dinler. Uzak sunucudan erişmek için kendi bilgisayarınızda bir SSH tüneli açın ve tarayıcıda `http://127.0.0.1:8443` adresine gidin. Sunucudaki kurulum çıktısında verilen tek kullanımlık anahtarı kullanın.
+
+```bash
+ssh -N -L 8443:127.0.0.1:8443 kullanici@sunucu
+```
+
+Daha önce kurulmuş hizmetlerin dinleme ayarları ve güvenlik duvarı kendiliğinden değişmez. Genel erişim vermeden önce doğrulanmış TLS ve erişim denetimi yapılandırın.
+
+`core` yalnızca paneli, `minimal` Caddy ve PHP’yi de kurar. `web` MariaDB, phpMyAdmin ve Restic ekler. Varsayılan `full` ayrıca Roundcube, Stalwart, SFTPGo ve CoreDNS kurar. Linux ARM64 için `web` ve `full` ayrı MariaDB çalıştırılabilir dosyaları gerektirir.
+
+## Yayımlanmış sürümü yükleme
 
 Kurulum scriptleri en son GitHub sürümünü indirir, **`SHA256SUMS.txt`** kriptografik doğrulaması yapar ve tam hosting yığınını otomatik olarak kurar.
 
@@ -35,8 +49,8 @@ irm https://raw.githubusercontent.com/ysfkarakaya/tulparos/main/scripts/install.
 # En son GitHub sürümüne SHA-256 doğrulamalı + otomatik yedekli güncelleme
 tulpar update --latest
 
-# Tüm servis, firewall kuralı ve dosyaları ters sırayla temizleme (isteğe bağlı --keep-data)
-tulpar uninstall --yes
+# Kaldırmadan önce verileri kurulum dışındaki yeni bir dizinde sakla
+tulpar uninstall --yes --keep-data
 ```
 
 ---
@@ -53,7 +67,7 @@ tulpar uninstall --yes
   - **E-Posta:** Stalwart Mail (IMAP/SMTP/JMAP, otomatik TLS & DKIM) + bağımsız `/webmail` (dahili istemci, Roundcube, SnappyMail) + SMTP Relay.
   - **DNS, SFTP & Yedekleme:** CoreDNS canlı BIND zone yazıcı, birleşik Cloudflare DNS/Tünel otomasyonu, SFTPGo REST Admin API senkronu, Restic & Google Drive otomatik yedekleme + 1-tıkla geri yükleme.
   - **Güvenlik Kalkanı:** Gizli giriş yolu (Stealth Path), IP/CIDR whitelist, 2FA (TOTP), Aktif Oturumlar, Telegram'dan anlık geçici Cloudflare tüneli + şifresiz 2 dk Magic Login ve Çoklu-Rol RBAC (Admin / Bayi / Müşteri).
-- **Sıfır Telemetri (Privacy-First):** Varsayılan olarak dış sunuculara hiçbir veri gönderilmez.
+- **Sıfır Telemetri (Privacy-First):** Kurulum ve güncelleme GitHub’a, paket kaynaklarına ve bileşen sağlayıcılarına bağlanır. Kurulum herkese açık IP adresini sorgulamaz. Etkinleştirilen harici hizmetler kendi sunucularına bağlanabilir.
 
 ---
 
@@ -63,7 +77,7 @@ Geliştirme bilgisayarına (mevcut portlara, sistem servislerine veya Firewall'a
 
 ```bash
 # 1. Frontend bağımlılıklarını kur ve derle
-cd web && npm install && npm run build && cd ..
+cd web && npm ci && npm test && npm run build && cd ..
 
 # 2. TulparOS çekirdeğini Sandbox modunda başlat
 go run ./cmd/tulpar serve --dev --sandbox --port 9090

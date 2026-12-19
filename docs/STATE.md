@@ -1,6 +1,9 @@
 # TulparOS — Canlı Proje Durumu (STATE)
 - Site kurtarma provası ve doğrulama API’leri eklendi. TULPAR_BACKUP_DRILL=1 ile takvim provası etkinleşir. Yerel Restic testi geçti, Drive kopya kontrolü eklendi, gerçek bulut testi açık. DKIM anahtarı ve DNS karşılaştırması eklendi, posta sunucusu imzası henüz doğrulanmadı.
 - MariaDB ve PostgreSQL ayrı veritabanına geri yükleme testi geçti. scripts/test-backup-sql.sh ve sınırlamalar ROADMAP.md içinde. İşaretlenmemiş eski SQL elle aktarım bekler. WordPress yapılandırması ve Git geri dönüşü sınandı. Sınırlar ROADMAP.md içinde.
+## v0.6.0 sonrası düzeltme dalı
+- [28 bulgu ve geçiş notları](PRODUCTION_REVIEW.md) · Şema 026/027, yerel panel, alan adı bazlı DDNS, posta kuyruğu, SQL yedekleri ve hizmet hataları. Kaynak dal `fix/production-readiness`.
+- Sıradaki doğrulamalar ayrı sunucuya kurtarma, gerçek posta/SFTP sağlayıcıları ve çalışan hizmette sürüm geçişi.
 ## Proje durumu ve doğrulama
 - **Faz 0–5:** Çekirdek, OSAdapter (Win/Linux/Sandbox), Zero-Trace Kur/Kaldır, Multi-Tenant RBAC/2FA/Webhooks, WordPress tarzı 2 Katmanlı Eklenti Motoru, Domain Hub, DNS, Mail, MariaDB/PostgreSQL/Valkey, SFTP, Restic Backup, Firewall/Cron, PHP & Runtime Sürüm Yöneticisi, Tüneller, WordPress Toolkit & Staging, Git Auto-Deploy, cPanel/Plesk Göç, Security Advisor, Multi-Server RemoteAgent ve Kaynak İzolasyonu.
   - **UX Standartları:** Global `<Modal />`, `<ConfirmModal />`, aranabilir `<Select />` (`0` native select), `<PasswordInput />`, `<ToggleSwitch />`, minimalist `?` `<InfoTip />`, özel Dark/Light Scrollbar, History API URL Routing, global üst progress bar + yüzen `"İşlem yapılıyor..."` göstergesi, 10 sekmeli **Domain Hub (`DomainHubTabs.tsx` + akıllı Kurulum & DNS Yönlendirme Rehberi)** ve tüm modüllerde tam CRUD.
@@ -34,17 +37,14 @@
   - **Birleşik Güvenlik Merkezi, Canlı Topbar & Süper Global Arama (`EcosystemView.tsx`, `App.tsx`, `HostingModulesView.tsx`):** `/security` 4 sekmeli tek merkez (Skor & Öneriler | Giriş Kalkanı & Telegram | Güvenlik Duvarı | Uyarılar & Oturumlar), üst barda canlı `Router :8088` + aktif `Geçici Tünel` pill'leri, `Ctrl+K` / üst aramada **Domainler + Kullanıcılar/Bayiler + Hızlı Aksiyonlar + Sayfalar + Servisler** anlık arama ve global kaynaklardan doğrudan Domain Hub geçişi.
   - **Kurumsal Platform Paketi (`017_enterprise_platform.sql`, `enterprise_ops.go`, `enterprise_dev.go`, `enterprise_eco.go`, `EnterpriseModalsAndCards.tsx`):** 1-Tıkla Yedek Geri Yükleme (`RestoreBackup`) + Otomatik Yedek Takvimi (`backup_policies`), Domain Canlı Uptime & SSL Sertifika Bekçisi (Telegram uyarılı), Site Trafik/IP Analitiği & Tek Tıkla IP Engelleme, Dahili SQL Veritabanı Gezgini (Tablolar, Sorgu, `.sql` Export/Import), Node.js/Python Dahili Uygulama Süreç Yöneticisi (PM2 + şifreli `.env` + canlı log), JMAP Webmail (TULPAR_JMAP_ORIGIN, internal/plugin/webmail, 024_webmail.sql, yerel HTTPS benzetimiyle sınandı, gerçek sunucu eşitlemesi açık) ve Test Mail Gönderici, Topbar Bildirim Çanı, 1-Tıkla Uygulama Mağazası (Laravel/Next.js/FastAPI/n8n/Ghost/Uptime Kuma), White-Label Karşılama/404/Bakım Sayfaları ve AES-256-GCM Şifreli `.tulparpack` Sunucu Taşıma Paketi.
   - **Çoklu-Rol RBAC & Kiracı İzolasyonu (`rbac_guard.go`, `shield_and_rbac_test.go`):** Admin/Root, Reseller ve Customer rolleri için tüm modül uçlarında sıkı sahiplik/IDOR koruması ve rol bazlı temiz arayüz menüsü.
-
 ## Bilinen Ortam Notları
 - Repo: `https://github.com/ysfkarakaya/tulparos` (Commit mesajları **daima Türkçe**).
 - Yayın almak için: `git tag v0.1.0 && git push origin v0.1.0` → `.github/workflows/release.yml` otomatik çalışır.
-
 ## Yedek ve göç düzeltmeleri
 - DatabaseWorkspace genel liste ve Domain Hub için ortaktır. Eski kayıtlar elle bağlanır. Yönetici phpMyAdmin HTTPS adresini kaydedebilir. Yedek yalnızca aynı kullanıcıya ve domaine bağlı veritabanlarını içerir.
 - MariaDB için TULPAR_MYSQL_ADMIN_HOST / TULPAR_MYSQL_ADMIN_PORT, PostgreSQL için PGHOST / PGPORT kullanılır. Varsayılan bağlantı yerel sunucu ve standart porttur.
 - Uzak hedeflerde RESTIC_REPOSITORY_S3, RESTIC_REPOSITORY_R2 veya RESTIC_REPOSITORY_SFTP gerekir. Yerel snapshot için RESTIC_REPOSITORY kullanılabilir. Yeni snapshot içindeki /backup.zip geri okunarak doğrulanır. Geçici disk alanı gerekir.
 - SQL aktarılamadan dosya taşıma tamamlanırsa durum pending_import olur. Otomatik tekrar yoktur.
-
 ## Dosya yöneticisi ve kod editörü
 - DomainFileManager ile CodeEditor ortak FileExplorer kullanır. Ctrl+P yüklenen klasörleri filtreler. Ctrl+S etkin sekmeyi, Ctrl+Shift+S değişen sekmeleri kaydeder.
 - Dosya API'si ETag, If-Match ve If-None-Match destekler. Editör UTF-8 metin ve dosya başına 2 MiB ile sınırlıdır. Kaydedilmemiş içerik yalnızca açık sekmede tutulur.

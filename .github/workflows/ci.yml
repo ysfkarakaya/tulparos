@@ -83,6 +83,7 @@ jobs:
           sudo ./bin/tulpar status --root /opt/tulparos
 
           sleep 2
+          ss -lntH 'sport = :18443' | awk '{print $4}' | grep -Fx '127.0.0.1:18443'
           curl -fsS http://127.0.0.1:18443/api/v1/health | grep '"product":"TulparOS"'
 
           sudo ./bin/tulpar uninstall --root /opt/tulparos --yes
@@ -110,6 +111,10 @@ jobs:
           .\bin\tulpar.exe status --root C:\TulparOS-CI
 
           Start-Sleep -Seconds 3
+          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 18443)
+          if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne "127.0.0.1") {
+            throw "Panel must only listen on loopback"
+          }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:18443/api/v1/health" -TimeoutSec 10
           if ($health.product -ne "TulparOS") {
             throw "Health check failed: $($health | ConvertTo-Json)"
@@ -184,6 +189,32 @@ jobs:
           test -s "$root/config/stalwart.toml"
           test -s "$root/config/sftpgo.json"
           "$root/bin/restic" version
+          installed="$root/bin/$(basename "$exe")"
+          staged="$PWD/candidate-$(basename "$exe")"
+          go build -ldflags="-s -w" -o "$staged" ./cmd/tulpar
+          digest="$(sha256sum "$staged" | cut -d' ' -f1)"
+          if "$exe" update --root "$root" --binary "$staged" --sha256 "$digest" --health-url http://127.0.0.1:1/health > update.log 2>&1; then
+            echo "Update accepted a failed health check"
+            exit 1
+          fi
+          grep -F "health probe failed" update.log
+          cmp "$exe" "$installed"
+          "$exe" update --root "$root" --binary "$staged" --sha256 "$digest"
+          cmp "$staged" "$installed"
+          cmp "$exe" "$installed.old"
+          python - "$root" <<'PY'
+          from pathlib import Path
+          import sqlite3, sys
+          data = Path(sys.argv[1]) / "data"
+          snapshots = list(data.glob("tulpar.db.pre-update-*.bak"))
+          assert len(snapshots) >= 2
+          for path in [data / "tulpar.db", *snapshots]:
+              db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+              assert not db.execute("PRAGMA foreign_key_check").fetchall()
+              assert db.execute("SELECT count(*) FROM settings WHERE encrypted=1").fetchone()[0] >= 3
+              db.close()
+          PY
           backup="$PWD/tulpar-preserved"
           mkdir -p "$root/data/stalwart" "$root/data/mariadb" "$root/sites/a" "$root/sites/b"
           for file in data/stalwart/test.eml data/mariadb/test.sql sites/a/index.html sites/b/index.html; do
@@ -218,17 +249,3 @@ jobs:
           qemu-aarch64 "$RUNNER_TEMP/tulpar-arm64" stack install mariadb --root "$RUNNER_TEMP/empty-root" | grep -F system-mariadbd
           bash -n scripts/install.sh
           bash -n scripts/test-backup-sql.sh
-
-  formatting:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - name: Generate gofmt patch for reviewed Go files
-        run: |
-          git diff --name-only --diff-filter=AM origin/main...HEAD -- '*.go' | xargs -r gofmt -w
-          git diff -- '*.go' | gzip | base64 | sed 's/^/FORMAT_PATCH /'

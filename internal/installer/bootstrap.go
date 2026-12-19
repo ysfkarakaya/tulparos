@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -274,8 +275,14 @@ skip-name-resolve
 		res.ConfigPath = cnfPath
 
 		// Initialize MariaDB system tables if not initialized yet
-		if runInitExec && initBin != "" {
+		if runInitExec {
+			if bin == "" {
+				return res, errors.New("MariaDB server executable missing")
+			}
 			if _, err := os.Stat(filepath.Join(mariaData, "mysql")); os.IsNotExist(err) {
+				if initBin == "" {
+					return res, errors.New("MariaDB initialization tool missing")
+				}
 				iCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 				defer cancel()
 				var cmd *exec.Cmd

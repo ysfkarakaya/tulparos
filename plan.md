@@ -628,3 +628,12 @@ Bu projeye yeni bir sohbet oturumunda, farklı bir yapay zeka aracında veya ba�
 - [x] Şifreli DKIM anahtarı, DNS şablonu, anahtar karşılaştırması ve e-posta sağlık ekranı
 - [x] WordPress ayarlarını dosyaya uygulama, canlı yapılandırmayı koruma ve Git geri dönüşü
 - [ ] Canlı ortam ve kalan modül doğrulamaları için [geliştirme sırası](docs/ROADMAP.md)
+
+## v0.6.0 incelemesi sonrasında
+
+- [x] Kaldırma yedeği, atomik dosya yazma, yerel ilk bağlantı ve bileşen envanterini koruma
+- [x] DDNS alan adı seçimi, SQL kapsamı, Restic silme ve posta kuyruğu düzeltmeleri
+- [x] Caddy, PHP, posta, SFTP ve veritabanı hata sonuçlarını panele iletme
+- [x] Güncelleme adayını ayrı süreçte başlatma ve eski çalıştırılabilir dosyayı koruma
+- [x] Kurulum, tarayıcı, hata senaryoları ve gerçek SQL motorları için CI kapsamını genişletme
+- [ ] [Saha doğrulamaları](docs/PRODUCTION_REVIEW.md) ve ayrı sunucuda tam kurtarma provası
