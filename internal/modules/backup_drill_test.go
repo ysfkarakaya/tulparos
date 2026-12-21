@@ -71,4 +71,20 @@ func TestResticDrillRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	items, err := h.ListBackups(ctx, u)
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	repo := backupRepository("local")
+	t.Setenv("RESTIC_REPOSITORY", filepath.Join(root, "missing"))
+	if err = h.DeleteBackup(ctx, items[0].ID); err == nil {
+		t.Fatal("offline repository reported success")
+	}
+	t.Setenv("RESTIC_REPOSITORY", repo)
+	if err = h.DeleteBackup(ctx, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifyRemote(ctx, repo, previous, ""); err == nil {
+		t.Fatal("manual delete retained snapshot")
+	}
 }

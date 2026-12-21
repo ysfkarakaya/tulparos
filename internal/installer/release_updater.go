@@ -343,6 +343,7 @@ func (m *Manager) UpdateFromLatestRelease(ctx context.Context, opts LatestReleas
 		RootDir:         opts.RootDir,
 		CandidateBinary: candidatePath,
 		ExpectedSHA256:  candidateSHA,
+		ExpectedVersion: asset.TagName,
 		HealthCheckURL:  opts.HealthCheckURL,
 		HealthProbeFn:   opts.HealthProbeFn,
 	}); err != nil {
@@ -355,7 +356,9 @@ func (m *Manager) UpdateFromLatestRelease(ctx context.Context, opts LatestReleas
 		if mf.RootDir == "" {
 			mf.RootDir = opts.RootDir
 		}
-		_ = mf.Save()
+		if err := mf.Save(); err != nil {
+			return nil, fmt.Errorf("binary staged, manifest save failed: %w", err)
+		}
 	}
 
 	return &ReleaseUpdateResult{

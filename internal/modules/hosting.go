@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -373,9 +374,11 @@ func (h *HostingService) CreateMailbox(ctx context.Context, domain *core.Domain,
 
 func (h *HostingService) DeleteMailbox(ctx context.Context, id string) error {
 	var addr string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT address FROM mailboxes WHERE id = ?`, id).Scan(&addr)
-	if addr != "" {
-		_, _ = h.syncStalwartDeleteMailbox(ctx, addr)
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT address FROM mailboxes WHERE id=?", id).Scan(&addr); err != nil {
+		return err
+	}
+	if _, err := h.syncStalwartDeleteMailbox(ctx, addr); err != nil {
+		return err
 	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mailboxes WHERE id = ?`, id)
 	return err
@@ -524,12 +527,21 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 		return nil, errors.New("database password must be at least 8 characters")
 	}
 	if engine != "mariadb" && engine != "postgresql" && engine != "valkey" {
-		engine = "mariadb"
+		return nil, errors.New("invalid database engine")
 	}
 	provisioned, _, provErr := h.provisionDatabaseEngine(ctx, engine, dbName, dbUser, password, remoteAccess)
 	if provErr != nil {
 		return nil, provErr
 	}
+	if !h.sandbox && !provisioned {
+		return nil, errors.New("database engine not configured or unsupported")
+	}
+	return h.recordCreatedDatabase(ctx, ownerID, domainID, engine, dbName, dbUser, password, remoteAccess, provisioned)
+}
+
+// Called only after provisioning or a completed tenant-side restore. Registering
+// a restore must not issue another CREATE or change the original user's password.
+func (h *HostingService) recordCreatedDatabase(ctx context.Context, ownerID, domainID, engine, dbName, dbUser, password string, remoteAccess, provisioned bool) (*HostedDatabase, error) {
 	encPass, err := h.vault.Encrypt(password)
 	if err != nil {
 		return nil, err
@@ -555,35 +567,29 @@ func (h *HostingService) CreateDomainDatabase(ctx context.Context, ownerID, doma
 }
 
 func (h *HostingService) ToggleDatabaseRemote(ctx context.Context, id string, remote bool) error {
-	var engine, dbName, dbUser, passEnc string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user, password_enc FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser, &passEnc); err == nil {
-		plainPass := ""
-		if h.vault != nil && passEnc != "" {
-			if dec, dErr := h.vault.Decrypt(passEnc); dErr == nil {
-				plainPass = dec
-			}
-		}
-		if err := h.syncDatabaseAccessEngine(ctx, engine, dbName, dbUser, plainPass, remote); err != nil {
-			return err
-		}
-	}
-	v := 0
-	if remote {
-		v = 1
-	}
-	_, err := h.store.Writer.ExecContext(ctx, `UPDATE hosted_databases SET remote_access = ? WHERE id = ?`, v, id)
-	return err
+	return h.UpdateDatabaseRecord(ctx, id, nil, &remote, "")
 }
 
 func (h *HostingService) DeleteDatabase(ctx context.Context, id string) error {
-	var engine, dbName, dbUser string
-	if err := h.store.Reader.QueryRowContext(ctx, `SELECT engine, db_name, db_user FROM hosted_databases WHERE id = ?`, id).Scan(&engine, &dbName, &dbUser); err == nil {
-		if err := h.dropDatabaseEngine(ctx, engine, dbName, dbUser); err != nil {
-			return err
-		}
+	tx, err := h.store.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id)
-	return err
+	defer tx.Rollback()
+	var engine, dbName, dbUser string
+	var shared bool
+	if err := tx.QueryRowContext(ctx, `SELECT engine, db_name, db_user, EXISTS(
+		SELECT 1 FROM hosted_databases other WHERE other.id<>hd.id AND other.engine=hd.engine AND other.db_user=hd.db_user
+	) FROM hosted_databases hd WHERE id=?`, id).Scan(&engine, &dbName, &dbUser, &shared); err != nil {
+		return err
+	}
+	if err := h.dropDatabaseEngine(ctx, engine, dbName, dbUser, shared); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hosted_databases WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- 4. SFTP Module (SFTPGo Chroot) ---
@@ -657,9 +663,11 @@ func (h *HostingService) CreateSFTP(ctx context.Context, actor *core.User, domai
 
 func (h *HostingService) DeleteSFTP(ctx context.Context, id string) error {
 	var uname string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT username FROM sftp_accounts WHERE id = ?`, id).Scan(&uname)
-	if uname != "" {
-		_, _ = h.syncSFTPGoDeleteUser(ctx, uname)
+	if err := h.store.Reader.QueryRowContext(ctx, "SELECT username FROM sftp_accounts WHERE id=?", id).Scan(&uname); err != nil {
+		return err
+	}
+	if _, err := h.syncSFTPGoDeleteUser(ctx, uname); err != nil {
+		return err
 	}
 	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM sftp_accounts WHERE id = ?`, id)
 	return err
@@ -721,7 +729,7 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 	}
 
 	if domain == nil && actor.Role != core.RoleAdmin {
-		return nil, errors.New("panel-wide backups require admin role")
+		return failJob(errors.New("panel-wide backups require admin role"))
 	}
 
 	// Determine source directory and verify it actually exists on disk before claiming success.
@@ -798,6 +806,8 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 			sitesDir := filepath.Join(filepath.Dir(h.backupsDir), "sites")
 			if st, sErr := os.Stat(sitesDir); sErr == nil && st.IsDir() {
 				buildErr = addDirToZip(sitesDir, "sites")
+			} else if sErr != nil && !os.IsNotExist(sErr) {
+				buildErr = sErr
 			}
 		}
 	}
@@ -810,6 +820,9 @@ func (h *HostingService) CreateBackup(ctx context.Context, actor *core.User, dom
 		escaped := strings.ReplaceAll(snapDB, "'", "''")
 		if _, vErr := h.store.Writer.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); vErr == nil {
 			buildErr = addFileToZip(snapDB, "panel/tulparos-panel.sqlite")
+			if buildErr == nil && scope != "database" {
+				_, buildErr = h.dumpTenantDatabasesToZip(ctx, "", "", zw, &filesArchived)
+			}
 			_ = os.Remove(snapDB)
 		} else {
 			buildErr = fmt.Errorf("panel SQLite WAL snapshot failed: %w", vErr)
@@ -902,7 +915,13 @@ func (h *HostingService) VerifyBackup(ctx context.Context, id string) (int64, er
 var ErrNoDomainDatabase = errors.New("no database linked to this domain")
 
 func (h *HostingService) dumpTenantDatabasesToZip(ctx context.Context, userID, domainID string, zw *zip.Writer, filesArchived *int) (int, error) {
-	rows, err := h.store.Reader.QueryContext(ctx, `SELECT engine,db_name,db_user,password_enc FROM hosted_databases WHERE user_id=? AND domain_id=? ORDER BY db_name`, userID, domainID)
+	query := `SELECT engine,db_name,db_user,password_enc FROM hosted_databases WHERE user_id=? AND domain_id=? ORDER BY db_name`
+	args := []any{userID, domainID}
+	if userID == "" && domainID == "" {
+		query = `SELECT engine,db_name,db_user,password_enc FROM hosted_databases ORDER BY engine,db_name`
+		args = nil
+	}
+	rows, err := h.store.Reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -1031,12 +1050,31 @@ func findExecutable(name string) (string, bool) {
 }
 
 func (h *HostingService) DeleteBackup(ctx context.Context, id string) error {
-	var archivePath string
-	_ = h.store.Reader.QueryRowContext(ctx, `SELECT archive_path FROM backups WHERE id = ? AND engine != 'restic'`, id).Scan(&archivePath)
-	if archivePath != "" {
-		_ = os.Remove(archivePath)
+	var path, engine, snapshot, target string
+	err := h.store.Reader.QueryRowContext(ctx, `SELECT archive_path,engine,snapshot_id,target FROM backups WHERE id=?`, id).Scan(&path, &engine, &snapshot, &target)
+	if err != nil {
+		return err
 	}
-	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM backups WHERE id = ?`, id)
+	switch engine {
+	case "restic":
+		repo := backupRepository(target)
+		if _, err = hex.DecodeString(snapshot); err != nil || len(snapshot) != 64 || repo == "" {
+			return errors.New("missing repository or invalid snapshot ID")
+		}
+		if err = resticCommand(ctx, repo, "forget", snapshot).Run(); err != nil {
+			return fmt.Errorf("restic forget: %w", err)
+		}
+	case "zip-local":
+		if filepath.Clean(filepath.Dir(path)) != filepath.Clean(h.backupsDir) || filepath.Ext(path) != ".zip" {
+			return errors.New("unexpected local backup path")
+		}
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	default:
+		return errors.New("unsupported backup engine")
+	}
+	_, err = h.store.Writer.ExecContext(ctx, `DELETE FROM backups WHERE id=?`, id)
 	return err
 }
 
@@ -1068,6 +1106,9 @@ func (h *HostingService) ListCrons(ctx context.Context, actor *core.User) ([]Cro
 }
 
 func (h *HostingService) CreateCron(ctx context.Context, actor *core.User, name, schedule, command string) (*CronJob, error) {
+	if !validBackupSchedule(schedule) {
+		return nil, errors.New("invalid cron schedule")
+	}
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(schedule) == "" || strings.TrimSpace(command) == "" {
 		return nil, errors.New("name, schedule, and command are required")
 	}

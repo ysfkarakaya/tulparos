@@ -153,7 +153,11 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Blueprint) != "" {
 		core.ApplyDomainBlueprint(created.DocumentRoot, created.Name, req.Blueprint)
 	}
-	caddyValidated, _ := s.syncDomainCaddy(r.Context(), created)
+	caddyValidated, applyErr := s.syncDomainCaddy(r.Context(), created)
+	if applyErr != nil {
+		writeJSON(w, 502, map[string]any{"error": "Caddy configuration not applied", "domain": created, "caddy_validated": false})
+		return
+	}
 
 	// Optional automatic Cloudflare Zone + DNS sync + Automatic Tunnel if connected
 	cfSynced := 0
@@ -264,7 +268,15 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	caddyValidated, _ := s.syncDomainCaddy(r.Context(), updated)
+	caddyValidated, applyErr := s.syncDomainCaddy(r.Context(), updated)
+	if applyErr != nil {
+		if _, err := s.coreSvc.UpdateDomain(r.Context(), d.ID, *d); err != nil {
+			writeJSON(w, 500, map[string]string{"error": "Caddy failed and saved configuration could not be restored"})
+			return
+		}
+		writeJSON(w, 502, map[string]any{"error": "Caddy configuration not applied", "domain": updated, "caddy_validated": false})
+		return
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.updated", updated.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]any{"domain": updated, "caddy_validated": caddyValidated})
 }
@@ -311,7 +323,11 @@ func (s *Server) handleCreateSubdomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	_, _ = s.syncDomainCaddy(r.Context(), created)
+	_, applyErr := s.syncDomainCaddy(r.Context(), created)
+	if applyErr != nil {
+		writeJSON(w, 502, map[string]any{"error": "Caddy configuration not applied", "domain": created, "caddy_validated": false})
+		return
+	}
 
 	// Automatically add local DNS CNAME record to parent zone unless disabled
 	wantDNS := req.AutoDNS == nil || *req.AutoDNS
@@ -424,7 +440,11 @@ func (s *Server) handleCreateDomainRedirect(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	_, _ = s.syncDomainCaddy(r.Context(), d)
+	_, applyErr := s.syncDomainCaddy(r.Context(), d)
+	if applyErr != nil {
+		writeJSON(w, 502, map[string]any{"error": "Caddy configuration not applied", "domain": d, "caddy_validated": false})
+		return
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.redirect_added", d.Name+" "+rec.SourcePath+" -> "+rec.TargetURL, r.RemoteAddr, "")
 	writeJSON(w, http.StatusCreated, map[string]any{"redirect": rec})
 }
@@ -439,7 +459,11 @@ func (s *Server) handleDeleteDomainRedirect(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-	_, _ = s.syncDomainCaddy(r.Context(), d)
+	_, applyErr := s.syncDomainCaddy(r.Context(), d)
+	if applyErr != nil {
+		writeJSON(w, 502, map[string]any{"error": "Caddy configuration not applied", "domain": d, "caddy_validated": false})
+		return
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "domain.redirect_deleted", d.Name, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
@@ -453,11 +477,9 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	_ = os.Remove(filepath.Join(s.cfg.DataDir, "caddy", "sites", d.Name+".caddy"))
-	_ = webstack.ReloadCaddyMain(r.Context(), s.cfg.DataDir, s.resolveLiveCaddyBinary())
-	s.hostingSvc.RemoveDomainZoneFile(s.cfg.DataDir, d.Name)
-	if d.Type == "subdomain" {
-		s.hostingSvc.RemoveHostnameFromCloudflare(r.Context(), d.Name)
+	if err := s.flushDomainCleanup(r.Context(), d.UserID); err != nil {
+		writeJSON(w, 502, map[string]string{"error": "domain removed, service cleanup pending"})
+		return
 	}
 	s.hookBus.DoAction(r.Context(), "domain.deleted", map[string]any{"id": d.ID, "name": d.Name})
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, "", "domain.deleted", d.Name, r.RemoteAddr, "")

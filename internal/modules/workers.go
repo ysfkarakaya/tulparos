@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ysfkarakaya/tulparos/internal/netguard"
@@ -169,7 +170,11 @@ func ExecuteCronCommand(ctx context.Context, command string, sandbox bool) (exit
 	} else {
 		cmd = exec.CommandContext(cctx, "sh", "-c", trimmed)
 	}
-	outBytes, err := cmd.CombinedOutput()
+	var buf cronLog
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	outBytes := buf.buf.Bytes()
 	dur := time.Since(start).Milliseconds()
 	outStr := strings.TrimSpace(string(outBytes))
 	if len(outStr) > 2048 {
@@ -207,15 +212,24 @@ func (h *HostingService) RunDueCrons(ctx context.Context, now time.Time, sandbox
 			due = append(due, j)
 		}
 	}
+	var group sync.WaitGroup
+	slots := make(chan struct{}, 4)
 	for _, j := range due {
-		code, dur, out := ExecuteCronCommand(ctx, j.command, sandbox)
-		_, _ = h.store.Writer.ExecContext(ctx, `
+		slots <- struct{}{}
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer func() { <-slots }()
+			code, dur, out := ExecuteCronCommand(ctx, j.command, sandbox)
+			_, _ = h.store.Writer.ExecContext(ctx, `
 			UPDATE cron_jobs
 			SET last_run_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
 			    last_exit_code = ?, last_duration_ms = ?, last_output = ?
 			WHERE id = ?
 		`, code, dur, out, j.id)
+		}()
 	}
+	group.Wait()
 	return len(due)
 }
 
@@ -248,33 +262,29 @@ func (h *HostingService) StartBackgroundWorkers(ctx context.Context, sandbox boo
 
 	// Cron scheduler tick every 60s
 	go func() {
-		t := time.NewTicker(60 * time.Second)
+		last := time.Now().Truncate(time.Minute)
+		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-t.C:
-				_ = h.RunDueCrons(ctx, now, sandbox)
-			}
-		}
-	}()
-
-	// Automatic periodic DDNS Watcher every 5 minutes (only fires when ddns_config.enabled == 1)
-	go func() {
-		t := time.NewTicker(5 * time.Minute)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if cfg, err := h.GetDDNSConfig(ctx); err == nil && cfg.Enabled {
-					_, _, _ = h.SyncDDNSIP(ctx, "")
+				// Recover up to an hour of missed minutes after slow commands.
+				if now.Sub(last) > time.Hour {
+					last = now.Truncate(time.Minute).Add(-time.Hour)
+				}
+				for last.Before(now.Truncate(time.Minute)) && ctx.Err() == nil {
+					last = last.Add(time.Minute)
+					_ = h.RunDueCrons(ctx, last, sandbox)
 				}
 			}
 		}
 	}()
+
+	if !sandbox {
+		go h.watchDDNS(ctx)
+	}
 }
 
 // --- 3. Real Outbound Alert & Webhook HTTP Dispatcher (Telegram / Discord / HMAC Webhook) ---
@@ -402,74 +412,6 @@ func (h *HostingService) VerifyAndRecordAgentHeartbeat(ctx context.Context, rawT
 	return nil, errors.New("node not found")
 }
 
-// --- 5. Dynamic DNS (DDNS) Watcher (plan.md §11.3) ---
-
-type DDNSConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Provider     string `json:"provider"`
-	LastIP       string `json:"last_ip"`
-	IntervalSec  int    `json:"interval_sec"`
-	LastChecked  string `json:"last_checked"`
-	UpdatedCount int    `json:"updated_count"`
-}
-
-func (h *HostingService) GetDDNSConfig(ctx context.Context) (*DDNSConfig, error) {
-	var cfg DDNSConfig
-	var en int
-	err := h.store.Reader.QueryRowContext(ctx, `
-		SELECT enabled, provider, last_ip, interval_sec, last_checked, updated_count FROM ddns_config WHERE id = 1
-	`).Scan(&en, &cfg.Provider, &cfg.LastIP, &cfg.IntervalSec, &cfg.LastChecked, &cfg.UpdatedCount)
-	if err != nil {
-		return &DDNSConfig{Enabled: false, Provider: "local", IntervalSec: 300}, nil
-	}
-	cfg.Enabled = en == 1
-	return &cfg, nil
-}
-
-func (h *HostingService) SaveDDNSConfig(ctx context.Context, enabled bool, provider string, intervalSec int) (*DDNSConfig, error) {
-	if strings.TrimSpace(provider) == "" {
-		provider = "local"
-	}
-	if intervalSec < 60 {
-		intervalSec = 300
-	}
-	en := 0
-	if enabled {
-		en = 1
-	}
-	_, err := h.store.Writer.ExecContext(ctx, `
-		INSERT INTO ddns_config (id, enabled, provider, interval_sec) VALUES (1, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, provider = excluded.provider, interval_sec = excluded.interval_sec
-	`, en, provider, intervalSec)
-	if err != nil {
-		return nil, err
-	}
-	return h.GetDDNSConfig(ctx)
-}
-
-func (h *HostingService) SyncDDNSIP(ctx context.Context, currentIP string) (int, *DDNSConfig, error) {
-	currentIP = strings.TrimSpace(currentIP)
-	if currentIP == "" {
-		return 0, nil, errors.New("IP address required")
-	}
-	res, err := h.store.Writer.ExecContext(ctx, `
-		UPDATE dns_records SET value = ? WHERE record_type = 'A' AND name IN ('@', 'www') AND value != ?
-	`, currentIP, currentIP)
-	if err != nil {
-		return 0, nil, err
-	}
-	changed, _ := res.RowsAffected()
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = h.store.Writer.ExecContext(ctx, `
-		INSERT INTO ddns_config (id, enabled, provider, last_ip, interval_sec, last_checked, updated_count)
-		VALUES (1, 1, 'local', ?, 300, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET last_ip = excluded.last_ip, last_checked = excluded.last_checked,
-			updated_count = ddns_config.updated_count + excluded.updated_count
-	`, currentIP, now, changed)
-	cfg, err := h.GetDDNSConfig(ctx)
-	return int(changed), cfg, err
-}
-
 // --- 6. Mail Queue Management (plan.md §11.1) ---
 
 type MailQueueItem struct {
@@ -509,34 +451,21 @@ func (h *HostingService) ListMailQueue(ctx context.Context, domainID string) ([]
 	return out, nil
 }
 
-func (h *HostingService) EnqueueMail(ctx context.Context, domainID, sender, recipient, subject string) (*MailQueueItem, error) {
-	if strings.TrimSpace(sender) == "" || strings.TrimSpace(recipient) == "" {
-		return nil, errors.New("sender and recipient are required")
-	}
-	id := newModID("mq")
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := h.store.Writer.ExecContext(ctx, `
-		INSERT INTO mail_queue (id, domain_id, sender, recipient, subject, status, attempts, last_error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'queued', 0, '', ?, ?)
-	`, id, domainID, strings.TrimSpace(sender), strings.TrimSpace(recipient), strings.TrimSpace(subject), now, now)
-	if err != nil {
-		return nil, err
-	}
-	return &MailQueueItem{
-		ID: id, DomainID: domainID, Sender: sender, Recipient: recipient, Subject: subject,
-		Status: "queued", CreatedAt: now, UpdatedAt: now,
-	}, nil
-}
-
-func (h *HostingService) RetryMailQueueItem(ctx context.Context, id string) error {
-	_, err := h.store.Writer.ExecContext(ctx, `
-		UPDATE mail_queue SET status = 'sent', attempts = attempts + 1, last_error = '', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-		WHERE id = ?
-	`, id)
-	return err
-}
-
 func (h *HostingService) DeleteMailQueueItem(ctx context.Context, id string) error {
-	_, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mail_queue WHERE id = ?`, id)
+	res, err := h.store.Writer.ExecContext(ctx, `DELETE FROM mail_queue WHERE id = ? AND submitting=0`, id)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errors.New("unknown or in-flight message")
+		}
+	}
 	return err
+}
+
+type cronLog struct{ buf bytes.Buffer }
+
+func (b *cronLog) Write(p []byte) (int, error) {
+	if b.buf.Len() < 2049 {
+		b.buf.Write(p[:min(len(p), 2049-b.buf.Len())])
+	}
+	return len(p), nil
 }

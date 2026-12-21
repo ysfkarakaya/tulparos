@@ -1,3 +1,4 @@
+import { backupTarget, PANEL } from '../backupSelection';
 import { MailClientConfigBtn, Webmail } from './Webmail';
 import { WebmailEngineModal } from './WebmailEngineModal';
 import { DatabaseWorkspace } from './DatabaseWorkspace';
@@ -111,13 +112,14 @@ interface Props {
 export function HostingModulesView({ page, currentUser, onToast, onGoDomains, onOpenDomainHub, routeTab, onTabChange }: Props) {
   const { t } = useTranslation();
   const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [backupSelection, setBackupSelection] = useState<string | null>(null);
   const [domainId, setDomainId] = useState('');
 
   // DNS
   const [dnsRecords, setDnsRecords] = useState<DNSRecord[]>([]);
   const [cfConnected, setCfConnected] = useState(false);
   const [cfSyncBusy, setCfSyncBusy] = useState<'push' | 'pull' | null>(null);
-  const [ddns, setDdns] = useState<{ enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
+  const [ddns, setDdns] = useState<{ domain_id: string; last_error?: string; enabled: boolean; provider: string; last_ip: string; last_checked: string; updated_count: number } | null>(null);
   const [editDns, setEditDns] = useState<DNSRecord | null>(null);
   const [bindModal, setBindModal] = useState<string | null>(null);
   const [dnsType, setDnsType] = useState('A');
@@ -196,15 +198,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
     if (res.ok) {
       const list = ((await res.json()) as { domains: DomainItem[] }).domains || [];
       setDomains(list);
-      if (list.length > 0 && !domainId) setDomainId(list[0].id);
+      setDomainId(prev => list.some(d => d.id === prev) ? prev : list[0]?.id || '');
     }
-  }, [domainId]);
+  }, [page]);
 
   const loadModuleData = useCallback(async () => {
     if (page === 'dns' && domainId) {
       const [r, dRes, cfRes] = await Promise.all([
         fetch(`/api/v1/domains/${domainId}/dns`),
-        fetch('/api/v1/dns/ddns'),
+        fetch('/api/v1/dns/ddns?domain_id=' + encodeURIComponent(domainId)),
         fetch('/api/v1/cloudflare/status'),
       ]);
       if (r.ok) setDnsRecords(((await r.json()) as { records: DNSRecord[] }).records || []);
@@ -248,6 +250,17 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
   useEffect(() => {
     void loadModuleData();
   }, [loadModuleData]);
+
+  async function deleteResource(url: string) {
+    try {
+      const response = await fetch(url, { method: 'DELETE' });
+      if (!response.ok) return onToast((await response.json()).error || t('restore.error'));
+      onToast(t('common.deletedOk'));
+      void loadModuleData();
+    } catch {
+      onToast(t('restore.error'));
+    }
+  }
 
   const needDomainBanner = (page === 'dns' || page === 'mail') && domains.length === 0;
   if (needDomainBanner) {
@@ -393,20 +406,22 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong>DDNS Watcher</strong>
             <span className="mono" style={{ color: 'var(--text-muted)' }}>
-              IP: {ddns?.last_ip || 'auto'} · updates: {ddns?.updated_count ?? 0}
+              {ddns?.domain_id === domainId && ddns.last_error} IP: {ddns?.last_ip || 'auto'} · updates: {ddns?.updated_count ?? 0}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {currentUser.role === 'admin' && (
               <ToggleSwitch
-                checked={Boolean(ddns?.enabled)}
+                checked={ddns?.domain_id === domainId && Boolean(ddns.enabled)}
                 ariaLabel="DDNS Watcher"
                 onChange={async (next) => {
-                  await fetch('/api/v1/dns/ddns', {
+                  if (next && !confirm(t('ops.ddns', {name: domains.find(d => d.id === domainId)?.name}))) return;
+                  const res = await fetch('/api/v1/dns/ddns', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ enabled: next, provider: ddns?.provider || 'local', interval_sec: 300 }),
+                    body: JSON.stringify({ domain_id: domainId, enabled: next, provider: ddns?.provider || 'local', interval_sec: 300 }),
                   });
+                  if (!res.ok) return onToast((await res.json()).error);
                   onToast(t('common.updatedOk'));
                   void loadModuleData();
                 }}
@@ -416,7 +431,9 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
               type="button"
               className="btn"
               onClick={async () => {
-                const res = await fetch('/api/v1/dns/ddns/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                if (!confirm(t('ops.ddns', {name: domains.find(d => d.id === domainId)?.name}))) return;
+                const res = await fetch('/api/v1/dns/ddns/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({domain_id: domainId}) });
+                if (!res.ok) return onToast((await res.json()).error);
                 if (res.ok) {
                   const data = (await res.json()) as { changed: number };
                   onToast(`DDNS IP synced (${data.changed} record(s))`);
@@ -463,7 +480,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                       <button type="button" className="btn" onClick={() => setEditDns({ ...r })} title={t('common.edit')}>
                         <Pencil size={12} />
                       </button>
-                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/dns/${r.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                      <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteResource(`/api/v1/dns/${r.id}`)} title={t('common.delete')}>
                         <Trash2 size={12} />
                       </button>
                     </div>
@@ -587,6 +604,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
         setRelayOpen(false);
         onToast(t('modules.relaySaved'));
         void loadModuleData();
+      } else {
+        onToast((await res.json()).error || t('restore.error'));
       }
     };
 
@@ -680,7 +699,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                   type="button"
                   className="btn"
                   onClick={async () => {
-                    await fetch('/api/v1/mail/queue', {
+                    const result = await fetch('/api/v1/mail/queue', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
@@ -690,6 +709,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                         subject: 'TulparOS SMTP Queue Health Check',
                       }),
                     });
+                    if (!result.ok) return onToast((await result.json()).error || t('restore.error'));
                     void loadModuleData();
                   }}
                 >
@@ -721,7 +741,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                                 type="button"
                                 className="btn btn-primary"
                                 onClick={async () => {
-                                  await fetch(`/api/v1/mail/queue/${q.id}/retry`, { method: 'POST' });
+                                  const result = await fetch(`/api/v1/mail/queue/${q.id}/retry`, { method: 'POST' });
+                                  if (!result.ok) onToast((await result.json()).error);
                                   void loadModuleData();
                                 }}
                               >
@@ -731,10 +752,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                             <button
                               type="button"
                               className="btn btn-icon btn-danger-ghost"
-                              onClick={async () => {
-                                await fetch(`/api/v1/mail/queue/${q.id}`, { method: 'DELETE' });
-                                void loadModuleData();
-                              }}
+                              onClick={() => void deleteResource(`/api/v1/mail/queue/${q.id}`)}
                             >
                               <Trash2 size={12} />
                             </button>
@@ -778,7 +796,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                         <button type="button" className="btn" onClick={() => setEditMb({ ...m, password: '' })} title={t('common.edit')}>
                           <Pencil size={12} />
                         </button>
-                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/mailboxes/${m.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteResource(`/api/v1/mailboxes/${m.id}`)} title={t('common.delete')}>
                           <Trash2 size={12} />
                         </button>
                       </div>
@@ -926,12 +944,14 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
 
   // --- BACKUPS (RESTIC) & SFTPGO VIEW ---
   if (page === 'backups') {
+    const { selection: backupDomain, requestDomain } = backupTarget(backupSelection, domainId, currentUser.role === 'admin');
     const createBk = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (requestDomain === null) return onToast(t('restore.error'));
       const res = await fetch('/api/v1/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain_id: domainId, target: bkTarget, scope: bkScope }),
+        body: JSON.stringify({ domain_id: requestDomain, target: bkTarget, scope: bkScope }),
       });
       if (res.ok) {
         onToast(t('modules.backupCreated'));
@@ -995,14 +1015,15 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
         {bkTab === 'backups' ? (
           <>
             <form style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} onSubmit={createBk}>
+              {backupDomain === PANEL && <small>{t('ops.coverage')}</small>}
               <Select
                 mono
                 size="sm"
                 width={200}
-                value={domainId}
-                onChange={setDomainId}
+                value={backupDomain}
+                onChange={setBackupSelection}
                 options={[
-                  ...(currentUser.role === 'admin' ? [{ value: '', label: 'All Panel Data' }] : []),
+                  ...(currentUser.role === 'admin' ? [{ value: PANEL, label: t('ops.panel') }] : []),
                   ...domains.map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />
@@ -1122,7 +1143,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                           <button type="button" className="btn" onClick={() => setEditSftp({ ...s, password: '' })} title={t('common.edit')}>
                             <Pencil size={12} />
                           </button>
-                          <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/sftp/${s.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                          <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteResource(`/api/v1/sftp/${s.id}`)} title={t('common.delete')}>
                             <Trash2 size={12} />
                           </button>
                         </div>
@@ -1164,6 +1185,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                       setEditSftp(null);
                       onToast(t('common.updatedOk'));
                       void loadModuleData();
+                    } else {
+                      onToast((await res.json()).error || t('restore.error'));
                     }
                   }}
                 >
@@ -1217,6 +1240,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
       setCronCmd('');
       onToast(t('modules.cronAdded'));
       void loadModuleData();
+    } else {
+      onToast((await res.json()).error || t('restore.error'));
     }
   };
 
@@ -1225,6 +1250,8 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
     if (res.ok) {
       onToast(t('modules.cronRan'));
       void loadModuleData();
+    } else {
+      onToast((await res.json()).error || t('restore.error'));
     }
   };
 
@@ -1298,7 +1325,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                     <td><span className="badge badge-ok mono">{r.action}</span></td>
                     <td style={{ textAlign: 'right' }}>
                       {currentUser.role === 'admin' && (
-                        <button type="button" className="btn" onClick={async () => { await fetch(`/api/v1/firewall/${encodeURIComponent(r.name)}`, { method: 'DELETE' }); void loadModuleData(); }}>
+                        <button type="button" className="btn" onClick={() => void deleteResource(`/api/v1/firewall/${encodeURIComponent(r.name)}`)}>
                           <Trash2 size={12} />
                         </button>
                       )}
@@ -1346,7 +1373,7 @@ export function HostingModulesView({ page, currentUser, onToast, onGoDomains, on
                         <button type="button" className="btn" onClick={() => setEditCron({ ...c, enabled: true })} title={t('common.edit')}>
                           <Pencil size={12} />
                         </button>
-                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={async () => { await fetch(`/api/v1/crons/${c.id}`, { method: 'DELETE' }); onToast(t('common.deletedOk')); void loadModuleData(); }} title={t('common.delete')}>
+                        <button type="button" className="btn btn-icon btn-danger-ghost" onClick={() => void deleteResource(`/api/v1/crons/${c.id}`)} title={t('common.delete')}>
                           <Trash2 size={12} />
                         </button>
                       </div>

@@ -2,7 +2,7 @@ name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/production-readiness"]
   pull_request:
     branches: [main]
 
@@ -32,8 +32,11 @@ jobs:
 
       - name: Install & Build Frontend
         working-directory: web
+        shell: bash
         run: |
-          npm ci || npm install
+          set -euo pipefail
+          npm ci
+          npm test
           npm run build
 
       - name: Run Go Unit Tests
@@ -48,6 +51,26 @@ jobs:
             go build -o bin/tulpar ./cmd/tulpar
           fi
 
+      - name: Verify isolated launch of the real update candidate
+        shell: bash
+        run: |
+          candidate="$PWD/bin/tulpar"
+          if [ "$RUNNER_OS" = Windows ]; then candidate="$(cygpath -w "$candidate.exe")"; fi
+          TULPAR_TEST_CANDIDATE="$candidate" go test -count=1 -v ./internal/installer -run '^TestCandidateProbe$'
+
+      - name: Check setup and backups in desktop and mobile Chromium
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          cp web/test/browser.mjs "$RUNNER_TEMP/ui/"
+          ./bin/tulpar serve --dev --sandbox --host 127.0.0.1 --port 9090 --data-dir "$RUNNER_TEMP/ui-data" > "$RUNNER_TEMP/panel.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9090/api/v1/health >/dev/null
+          node "$RUNNER_TEMP/ui/browser.mjs"
+
       - name: Zero-Trace Install -> Verify -> Uninstall E2E (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -60,6 +83,7 @@ jobs:
           sudo ./bin/tulpar status --root /opt/tulparos
 
           sleep 2
+          ss -lntH 'sport = :18443' | awk '{print $4}' | grep -Fx '127.0.0.1:18443'
           curl -fsS http://127.0.0.1:18443/api/v1/health | grep '"product":"TulparOS"'
 
           sudo ./bin/tulpar uninstall --root /opt/tulparos --yes
@@ -87,6 +111,10 @@ jobs:
           .\bin\tulpar.exe status --root C:\TulparOS-CI
 
           Start-Sleep -Seconds 3
+          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 18443)
+          if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne "127.0.0.1") {
+            throw "Panel must only listen on loopback"
+          }
           $health = Invoke-RestMethod -Uri "http://127.0.0.1:18443/api/v1/health" -TimeoutSec 10
           if ($health.product -ne "TulparOS") {
             throw "Health check failed: $($health | ConvertTo-Json)"
@@ -109,3 +137,115 @@ jobs:
           }
           Write-Host "Windows Zero-Trace E2E PASSED!" -ForegroundColor Green
           exit 0
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install disposable database, PHP and Restic fixtures
+        run: |
+          sudo add-apt-repository -y ppa:ondrej/php
+          sudo apt-get update -qq
+          sudo apt-get install -y restic postgresql mariadb-server php8.2-cgi php8.4-cgi
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Exercise actual backup and PHP engines
+        run: |
+          set -euo pipefail
+          export TULPAR_PHP_TEST_DIR="$RUNNER_TEMP/php-fixture"
+          mkdir -p "$TULPAR_PHP_TEST_DIR"
+          go test -count=1 -v ./internal/modules ./internal/webstack -run '^Test(ResticDrillRetention|ResticArchiveRoundTrip|DomainBackupContents|PHPSites)$' | tee "$RUNNER_TEMP/engines.log"
+          bash scripts/test-backup-sql.sh | tee -a "$RUNNER_TEMP/engines.log"
+          for t in ResticDrillRetention ResticArchiveRoundTrip DomainBackupContents PHPSites IsolatedDatabaseRestore; do
+            grep -F -- "--- PASS: Test$t (" "$RUNNER_TEMP/engines.log"
+          done
+
+  full-profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install and remove all pinned components in isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$PWD/tulpar"
+          if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+          go build -o "$exe" ./cmd/tulpar
+          root="$PWD/tulpar-full"
+          "$exe" install --sandbox --root "$root" --profile full
+          test -s "$root/config/Caddyfile"
+          test -s "$root/config/mariadb.cnf"
+          test -s "$root/config/stalwart.toml"
+          test -s "$root/config/sftpgo.json"
+          "$root/bin/restic" version
+          installed="$root/bin/$(basename "$exe")"
+          staged="$PWD/candidate-$(basename "$exe")"
+          go build -ldflags="-s -w" -o "$staged" ./cmd/tulpar
+          digest="$(sha256sum "$staged" | cut -d' ' -f1)"
+          if "$exe" update --root "$root" --binary "$staged" --sha256 "$digest" --health-url http://127.0.0.1:1/health > update.log 2>&1; then
+            echo "Update accepted a failed health check"
+            exit 1
+          fi
+          grep -F "health probe failed" update.log
+          cmp "$exe" "$installed"
+          "$exe" update --root "$root" --binary "$staged" --sha256 "$digest"
+          cmp "$staged" "$installed"
+          cmp "$exe" "$installed.old"
+          python - "$root" <<'PY'
+          from pathlib import Path
+          import sqlite3, sys
+          data = Path(sys.argv[1]) / "data"
+          snapshots = list(data.glob("tulpar.db.pre-update-*.bak"))
+          assert len(snapshots) >= 2
+          for path in [data / "tulpar.db", *snapshots]:
+              db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+              assert not db.execute("PRAGMA foreign_key_check").fetchall()
+              assert db.execute("SELECT count(*) FROM settings WHERE encrypted=1").fetchone()[0] >= 3
+              db.close()
+          PY
+          backup="$PWD/tulpar-preserved"
+          mkdir -p "$root/data/stalwart" "$root/data/mariadb" "$root/sites/a" "$root/sites/b"
+          for file in data/stalwart/test.eml data/mariadb/test.sql sites/a/index.html sites/b/index.html; do
+            echo "$file" > "$root/$file"
+          done
+          "$exe" uninstall --sandbox --root "$root" --yes --keep-data --backup-dir "$backup"
+          test ! -d "$root"
+          test -s "$backup/data/master.key"
+          test -s "$backup/data/tulpar.db"
+          test -s "$backup/config/Caddyfile"
+          for file in data/stalwart/test.eml data/mariadb/test.sql sites/a/index.html sites/b/index.html; do
+            grep -Fx "$file" "$backup/$file"
+          done
+
+  arm64-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Exercise system MariaDB detection under ARM64 emulation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$RUNNER_TEMP/tulpar-arm64" ./cmd/tulpar
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          ln -s /bin/false "$RUNNER_TEMP/fixtures/mariadbd"
+          export PATH="$RUNNER_TEMP/fixtures:$PATH"
+          qemu-aarch64 "$RUNNER_TEMP/tulpar-arm64" stack install mariadb --root "$RUNNER_TEMP/empty-root" | grep -F system-mariadbd
+          bash -n scripts/install.sh
+          bash -n scripts/test-backup-sql.sh

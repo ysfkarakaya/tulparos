@@ -71,6 +71,10 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cleanupTenantOSUser(r.Context(), targetUser)
+	if err := s.flushDomainCleanup(r.Context(), id); err != nil {
+		writeJSON(w, 502, map[string]string{"error": "account removed, service cleanup pending"})
+		return
+	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "user.deleted", id, r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

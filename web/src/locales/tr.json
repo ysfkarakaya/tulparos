@@ -1,4 +1,5 @@
 {
+  "ops": {"ddns": "{{name}} alanındaki @ ve www A kayıtları sunucunun yerel IPv4 adresine eşitlenecek. Devam edilsin mi?", "panel": "Panel ve siteler", "coverage": "Tam yedek site dosyalarını, panel veritabanını ve kayıtlı SQL veritabanlarını içerir. Posta deposunu ve kasa anahtarını ayrıca saklayın."},
   "wm": {
     "dismiss": "İletiyi kapat",
     "open": "Webmail",

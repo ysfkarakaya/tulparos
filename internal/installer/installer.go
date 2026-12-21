@@ -57,6 +57,7 @@ type UpdateOptions struct {
 	RootDir         string
 	CandidateBinary string
 	ExpectedSHA256  string
+	ExpectedVersion string
 	HealthCheckURL  string
 	HealthProbeFn   func(ctx context.Context) error
 }
@@ -101,6 +102,13 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		return nil, fmt.Errorf("resolve root dir: %w", err)
 	}
 
+	if _, err := ProfileComponents(opts.Profile); err != nil {
+		return nil, err
+	}
+	if existing, err := os.ReadDir(absRoot); !os.IsNotExist(err) && (err != nil || len(existing) > 0) {
+		return nil, errors.New("installation requires an empty directory; use update for an existing installation")
+	}
+
 	// 1. Create encapsulated TulparOS directory structure (plan.md §5.1).
 	dirs := []string{
 		"bin", "config", "data", filepath.Join("data", "certs"), filepath.Join("data", "backups"),
@@ -123,7 +131,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	// 3. Preserve pre-existing tulpar.yaml if present; otherwise write default config.
 	cfgPath := filepath.Join(absRoot, "config", "tulpar.yaml")
 	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
-		cfgYAML := fmt.Sprintf("host: 0.0.0.0\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
+		cfgYAML := fmt.Sprintf("host: 127.0.0.1\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
 			opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
 		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o640); err != nil {
 			return nil, fmt.Errorf("write tulpar.yaml: %w", err)
@@ -147,7 +155,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	}
 
 	// 4. Register firewall rules (recorded & saved incrementally in manifest for Zero-Trace rollback).
-	if opts.AddFirewall {
+	if opts.AddFirewall && m.adapter.Mode() == "sandbox" {
 		ruleName := fmt.Sprintf("TulparOS-Panel-%d", opts.PanelPort)
 		if err := m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
 			Name:     ruleName,
@@ -159,7 +167,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("add firewall rule: %w", err)
 		}
 		manifest.RecordFirewallRule(ruleName)
-		_ = manifest.Save()
+		if err := manifest.Save(); err != nil {
+			return nil, fmt.Errorf("save install progress: %w", err)
+		}
 	}
 
 	// 5. Optional hosting stack profile provisioning (--profile minimal|web|full)
@@ -182,7 +192,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			if opts.OnStackComponent != nil {
 				opts.OnStackComponent(comp, ComponentTargetDir(absRoot, comp))
 			}
-			_ = manifest.Save()
+			if err := manifest.Save(); err != nil {
+				return nil, fmt.Errorf("save install progress: %w", err)
+			}
 		}
 	}
 
@@ -196,7 +208,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			ExecPath:    targetBin,
 			Args: []string{
 				"serve",
-				"--host", "0.0.0.0",
+				"--host", "127.0.0.1",
 				"--port", fmt.Sprintf("%d", opts.PanelPort),
 				"--data-dir", filepath.Join(absRoot, "data"),
 			},
@@ -212,7 +224,6 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			return nil, fmt.Errorf("register core service: %w", err)
 		}
 		manifest.RecordService(svcName)
-		_ = manifest.Save()
 	}
 
 	if err := manifest.Save(); err != nil {
@@ -239,36 +250,12 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 
 	report := &UninstallReport{RootDir: absRoot}
 
-	// 1. Optional --keep-data backup of sites/, data/backups/, WAL-safe tulpar.db, master.key, and tulpar.yaml.
 	if opts.KeepData {
-		backupDir := opts.BackupDir
-		if backupDir == "" {
-			backupDir = absRoot + "-Backup-" + time.Now().Format("20060102-150405")
+		dir, err := m.preserveInstallation(ctx, absRoot, opts.BackupDir, manifest)
+		if err != nil {
+			return nil, fmt.Errorf("uninstall aborted before removal: %w", err)
 		}
-		if err := copyDirIfExists(filepath.Join(absRoot, "sites"), filepath.Join(backupDir, "sites")); err != nil {
-			return nil, fmt.Errorf("preserve sites: %w", err)
-		}
-		if err := copyDirIfExists(filepath.Join(absRoot, "data", "sites"), filepath.Join(backupDir, "sites")); err != nil {
-			return nil, fmt.Errorf("preserve data/sites: %w", err)
-		}
-		if err := copyDirIfExists(filepath.Join(absRoot, "data", "backups"), filepath.Join(backupDir, "backups")); err != nil {
-			return nil, fmt.Errorf("preserve backups: %w", err)
-		}
-		dbSrc := filepath.Join(absRoot, "data", "tulpar.db")
-		if _, statErr := os.Stat(dbSrc); statErr == nil {
-			if err := snapshotSQLiteWAL(ctx, dbSrc, filepath.Join(backupDir, "data", "tulpar.db")); err != nil {
-				return nil, fmt.Errorf("preserve tulpar.db: %w", err)
-			}
-		}
-		keySrc := filepath.Join(absRoot, "data", "master.key")
-		if _, statErr := os.Stat(keySrc); statErr == nil {
-			_ = copyFile(keySrc, filepath.Join(backupDir, "data", "master.key"), 0o600)
-		}
-		cfgSrc := filepath.Join(absRoot, "config", "tulpar.yaml")
-		if _, statErr := os.Stat(cfgSrc); statErr == nil {
-			_ = copyFile(cfgSrc, filepath.Join(backupDir, "config", "tulpar.yaml"), 0o640)
-		}
-		report.BackupSavedTo = backupDir
+		report.BackupSavedTo = dir
 	}
 
 	// 2. Stop & delete services in reverse order.
@@ -336,31 +323,57 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 
 	// 1. WAL-safe snapshot of tulpar.db before upgrading (plan.md §11.1).
 	dbFile := filepath.Join(absRoot, "data", "tulpar.db")
-	dbBackup := fmt.Sprintf("%s.pre-update-%d.bak", dbFile, time.Now().Unix())
+	dbBackup := fmt.Sprintf("%s.pre-update-%d.bak", dbFile, time.Now().UnixNano())
 	if _, err := os.Stat(dbFile); err == nil {
 		if err := snapshotSQLiteWAL(ctx, dbFile, dbBackup); err != nil {
 			return fmt.Errorf("backup tulpar.db: %w", err)
 		}
 	}
 
-	// 2. Rename-Swap binary (works even on Windows while executable is locked — plan.md §11.5 #2).
 	currentBin := filepath.Join(absRoot, "bin", BinaryName())
+	f, err := os.CreateTemp(filepath.Dir(currentBin), ".candidate-*-"+BinaryName())
+	if err != nil {
+		return err
+	}
+	stage := f.Name()
+	defer os.Remove(stage)
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = copyFile(opts.CandidateBinary, stage, 0700); err != nil {
+		return err
+	}
+	if err = os.Chmod(stage, 0755); err != nil {
+		return err
+	}
+	if err = VerifySHA256(stage, opts.ExpectedSHA256); err != nil {
+		return err
+	}
+	if m.adapter.Mode() != "sandbox" {
+		if err = probeCandidate(ctx, stage, opts.ExpectedVersion); err != nil {
+			return err
+		}
+	}
 	oldBin := currentBin + ".old"
-	_ = os.Remove(oldBin)
-
 	hadPrevious := false
 	if _, err := os.Stat(currentBin); err == nil {
+		if _, err := os.Stat(oldBin); err == nil {
+			if err = os.Rename(oldBin, fmt.Sprintf("%s.%d", oldBin, time.Now().UnixNano())); err != nil {
+				return err
+			}
+		}
 		if err := os.Rename(currentBin, oldBin); err != nil {
-			return fmt.Errorf("rename current binary to .old: %w", err)
+			return err
 		}
 		hadPrevious = true
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-
-	if err := copyFile(opts.CandidateBinary, currentBin, 0o755); err != nil {
+	if err := os.Rename(stage, currentBin); err != nil {
 		if hadPrevious {
-			_ = os.Rename(oldBin, currentBin)
+			return errors.Join(err, os.Rename(oldBin, currentBin))
 		}
-		return fmt.Errorf("place new binary: %w", err)
+		return err
 	}
 
 	// 3. Health probe (default HTTP check if HealthCheckURL provided).
@@ -387,19 +400,15 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if err := probe(probeCtx); err != nil {
-			// Automatic rollback!
-			_ = os.Remove(currentBin)
+			undo := os.Remove(currentBin)
 			if hadPrevious {
-				_ = os.Rename(oldBin, currentBin)
+				undo = errors.Join(undo, os.Rename(oldBin, currentBin))
 			}
-			if _, statErr := os.Stat(dbBackup); statErr == nil {
-				_ = copyFile(dbBackup, dbFile, 0o640)
-			}
-			return fmt.Errorf("health check failed after update (rolled back automatically): %w", err)
+			// No migrations were run against the live DB. Never overwrite an open WAL.
+			return errors.Join(fmt.Errorf("health probe failed: %w", err), undo)
 		}
 	}
-
-	_ = os.Remove(oldBin)
+	// Retain the previous binary until after the service has been restarted.
 	return nil
 }
 

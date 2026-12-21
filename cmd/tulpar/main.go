@@ -410,12 +410,20 @@ func newStackCmd() *cobra.Command {
 			if m, mErr := installer.LoadManifest(rootDir); mErr == nil {
 				m.RecordStackComponent(name)
 				mgr := installer.NewManager(osadapter.NewNative())
-				if res, bErr := mgr.BootstrapStackComponent(context.Background(), m, rootDir, name, osadapter.NewNative().IsElevated(), osadapter.NewNative().IsElevated(), true); bErr == nil && res != nil {
+				if res, bErr := mgr.BootstrapStackComponent(context.Background(), m, rootDir, name, osadapter.NewNative().IsElevated(), osadapter.NewNative().IsElevated(), true); bErr != nil {
+					return bErr
+				} else if res != nil {
 					fmt.Printf("Bootstrapped %s: %s\n", name, res.Detail)
 				}
-				_ = m.Save()
+				if err := m.Save(); err != nil {
+					return err
+				}
 			}
-			fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:16], installer.ComponentTargetDir(rootDir, name))
+			if sha == "system-mariadbd" {
+				fmt.Println("Using operator-provided system-mariadbd (no download)")
+			} else {
+				fmt.Printf("Installed %s (%d files, sha256=%s) into %s\n", name, n, sha[:min(len(sha), 16)], installer.ComponentTargetDir(rootDir, name))
+			}
 			return nil
 		},
 	}
@@ -474,7 +482,7 @@ func newUninstallCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm removal without interactive prompt")
-	cmd.Flags().BoolVar(&keepData, "keep-data", false, "Preserve sites/ and data/backups/ before removing root")
+	cmd.Flags().BoolVar(&keepData, "keep-data", false, "Stop managed services and verify an external copy of data, sites and configuration before removal")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "Custom directory for --keep-data backup")
 	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter")
 	return cmd

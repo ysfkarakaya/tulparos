@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -348,6 +349,8 @@ func ReloadCaddyMain(ctx context.Context, dataDir, caddyBin string) error {
 	return nil
 }
 
+var caddyPublish sync.Mutex
+
 // WriteValidateAndReload implements Validate-Before-Reload for Caddy site configs (plan.md §11.1):
 // writes candidate config to a temp file, runs `caddy validate` when caddyBin exists, atomically swaps,
 // and reloads the root Caddyfile (importing all sites) so other live domains are never dropped.
@@ -355,7 +358,13 @@ func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName,
 	if err := os.MkdirAll(sitesDir, 0o750); err != nil {
 		return false, err
 	}
+	caddyPublish.Lock()
+	defer caddyPublish.Unlock()
 	finalPath := filepath.Join(sitesDir, domainName+".caddy")
+	old, readErr := os.ReadFile(finalPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return false, readErr
+	}
 	tmpPath := finalPath + ".candidate"
 	if err := os.WriteFile(tmpPath, []byte(content), 0o640); err != nil {
 		return false, err
@@ -375,21 +384,32 @@ func WriteValidateAndReload(ctx context.Context, sitesDir, caddyBin, domainName,
 	}
 
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		// Fallback copy on cross-device rename
-		if wErr := os.WriteFile(finalPath, []byte(content), 0o640); wErr != nil {
-			return validated, wErr
+		return false, err
+	}
+	if !validated {
+		return false, nil
+	}
+	dataDir := filepath.Dir(filepath.Dir(sitesDir))
+	main := ResolveMainCaddyfile(dataDir)
+	if main == "" {
+		main = finalPath
+	}
+	for _, op := range []string{"validate", "reload"} {
+		child, cancel := context.WithTimeout(ctx, 10*time.Second)
+		out, err := exec.CommandContext(child, caddyBin, op, "--config", main, "--adapter", "caddyfile").CombinedOutput()
+		cancel()
+		if err != nil {
+			var undo error
+			if readErr == nil {
+				undo = os.WriteFile(tmpPath, old, 0640)
+				if undo == nil {
+					undo = os.Rename(tmpPath, finalPath)
+				}
+			} else {
+				undo = os.Remove(finalPath)
+			}
+			return false, errors.Join(fmt.Errorf("Caddy %s failed: %w (%s)", op, err, strings.TrimSpace(string(out))), undo)
 		}
 	}
-	if validated && caddyBin != "" {
-		// Prefer root <root>/config/Caddyfile (imports sites/*.caddy) so all domains remain served!
-		dataDir := filepath.Dir(filepath.Dir(sitesDir))
-		reloadTarget := ResolveMainCaddyfile(dataDir)
-		if reloadTarget == "" {
-			reloadTarget = finalPath
-		}
-		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		_ = exec.CommandContext(rctx, caddyBin, "reload", "--config", reloadTarget, "--adapter", "caddyfile").Run()
-	}
-	return validated, nil
+	return true, nil
 }

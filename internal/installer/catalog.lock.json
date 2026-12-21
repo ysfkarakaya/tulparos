@@ -129,16 +129,16 @@
       "license": "PHP-3.01",
       "artifacts": {
         "windows/amd64": {
-          "url": "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
+          "url": "https://windows.php.net/downloads/releases/archives/php-8.3.37-nts-Win32-vs16-x64.zip",
           "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6"
         },
         "linux/amd64": {
           "url": "https://github.com/php/frankenphp/releases/download/v1.14.1/frankenphp-linux-x86_64",
-          "sha256": "7effb0b087cb6a3489d8364f4ae9307eadd9284d494ad146a743a104a400bc40"
+          "sha256": "9638b3e3c0378c200df266d8135b07d117194d25e2529cb47c6747a39a048806"
         },
         "linux/arm64": {
           "url": "https://github.com/php/frankenphp/releases/download/v1.14.1/frankenphp-linux-aarch64",
-          "sha256": "3dc20844b2cc67669fb861c86a67e5e05232e7548304e70e3cf48f8b187b4f4a"
+          "sha256": "e0238fd590430577c866132b3843954c7bd54a1eed8ec02c945d4c88d4efc2dd"
         }
       }
     },
