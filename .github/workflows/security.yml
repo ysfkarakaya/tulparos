@@ -2,7 +2,7 @@ name: TulparOS Security & Dependency Scan
 
 on:
   push:
-    branches: [main, "fix/production-readiness"]
+    branches: [main]
   pull_request:
     branches: [main]
   schedule:

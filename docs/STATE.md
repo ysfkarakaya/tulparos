@@ -1,9 +1,9 @@
 # TulparOS — Canlı Proje Durumu (STATE)
 - Site kurtarma provası ve doğrulama API’leri eklendi. TULPAR_BACKUP_DRILL=1 ile takvim provası etkinleşir. Yerel Restic testi geçti, Drive kopya kontrolü eklendi, gerçek bulut testi açık. DKIM anahtarı ve DNS karşılaştırması eklendi, posta sunucusu imzası henüz doğrulanmadı.
 - MariaDB ve PostgreSQL ayrı veritabanına geri yükleme testi geçti. scripts/test-backup-sql.sh ve sınırlamalar ROADMAP.md içinde. İşaretlenmemiş eski SQL elle aktarım bekler. WordPress yapılandırması ve Git geri dönüşü sınandı. Sınırlar ROADMAP.md içinde.
-## v0.6.0 sonrası düzeltme dalı
-- [28 bulgu ve geçiş notları](PRODUCTION_REVIEW.md) · Şema 026/027, yerel panel, alan adı bazlı DDNS, posta kuyruğu, SQL yedekleri ve hizmet hataları. Kaynak dal `fix/production-readiness`.
-- Sıradaki doğrulamalar ayrı sunucuya kurtarma, gerçek posta/SFTP sağlayıcıları ve çalışan hizmette sürüm geçişi.
+## Üretim Sertleştirme & Etkileşimli İlk Kurulum (`main`)
+- [28 bulgu ve geçiş notları](PRODUCTION_REVIEW.md) `main` içine birleştirildi: Şema `026`/`027`, aday güncelleme probu, atomik dosya yazımı, şifreli posta kuyruğu, alan adı bazlı DDNS, domain temizlik outbox'ı, SQLite/Restic doğrulamaları ve gerçek motor CI testleri.
+- **Etkileşimli Kurulum Sihirbazı (`tulpar install -i` + `install.sh` / `install.ps1`):** İlk kurulumda kurulum profili, panel portu, panelin `127.0.0.1` (SSH tüneli) vs `0.0.0.0` (`--expose-panel` + Firewall) erişim modu, servis portları ve ekstra özel portlar (`--open-ports`) sorulur; açılan tüm portlar Zero-Trace `install-manifest.json`'a işlenir (`TULPAR_NON_INTERACTIVE=1` ile CI uyumlu).
 ## Proje durumu ve doğrulama
 - **Faz 0–5:** Çekirdek, OSAdapter (Win/Linux/Sandbox), Zero-Trace Kur/Kaldır, Multi-Tenant RBAC/2FA/Webhooks, WordPress tarzı 2 Katmanlı Eklenti Motoru, Domain Hub, DNS, Mail, MariaDB/PostgreSQL/Valkey, SFTP, Restic Backup, Firewall/Cron, PHP & Runtime Sürüm Yöneticisi, Tüneller, WordPress Toolkit & Staging, Git Auto-Deploy, cPanel/Plesk Göç, Security Advisor, Multi-Server RemoteAgent ve Kaynak İzolasyonu.
   - **UX Standartları:** Global `<Modal />`, `<ConfirmModal />`, aranabilir `<Select />` (`0` native select), `<PasswordInput />`, `<ToggleSwitch />`, minimalist `?` `<InfoTip />`, özel Dark/Light Scrollbar, History API URL Routing, global üst progress bar + yüzen `"İşlem yapılıyor..."` göstergesi, 10 sekmeli **Domain Hub (`DomainHubTabs.tsx` + akıllı Kurulum & DNS Yönlendirme Rehberi)** ve tüm modüllerde tam CRUD.

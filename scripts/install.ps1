@@ -8,17 +8,76 @@
 #>
 $ErrorActionPreference = 'Stop'
 
-$Repo    = if ($env:TULPAR_REPO)    { $env:TULPAR_REPO }    else { 'ysfkarakaya/tulparos' }
-$Profile = if ($env:TULPAR_PROFILE) { $env:TULPAR_PROFILE } else { 'full' }
-$Port    = if ($env:TULPAR_PORT)    { [int]$env:TULPAR_PORT } else { 8443 }
-$RootDir = if ($env:TULPAR_ROOT)    { $env:TULPAR_ROOT }    else { 'C:\TulparOS' }
-$Version = if ($env:TULPAR_VERSION) { $env:TULPAR_VERSION } else { 'latest' }
+$Repo           = if ($env:TULPAR_REPO)          { $env:TULPAR_REPO }          else { 'ysfkarakaya/tulparos' }
+$Profile        = if ($env:TULPAR_PROFILE)       { $env:TULPAR_PROFILE }       else { 'full' }
+$Port           = if ($env:TULPAR_PORT)          { [int]$env:TULPAR_PORT }     else { 8443 }
+$BindHost       = if ($env:TULPAR_HOST)          { $env:TULPAR_HOST }          else { '127.0.0.1' }
+$ExposePanel    = ($env:TULPAR_EXPOSE_PANEL -eq '1') -or ($BindHost -eq '0.0.0.0')
+$OpenPorts      = if ($env:TULPAR_OPEN_PORTS)    { $env:TULPAR_OPEN_PORTS }    else { '' }
+$NoFirewall     = ($env:TULPAR_NO_FIREWALL -eq '1')
+$RootDir        = if ($env:TULPAR_ROOT)          { $env:TULPAR_ROOT }          else { 'C:\TulparOS' }
+$Version        = if ($env:TULPAR_VERSION)       { $env:TULPAR_VERSION }       else { 'latest' }
+$NonInteractive = ($env:TULPAR_NON_INTERACTIVE -eq '1') -or [bool]$env:CI -or (-not [Environment]::UserInteractive)
 
 $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Error "Administrator privileges are required. Please open PowerShell as Administrator and re-run."
     exit 1
+}
+
+if (-not $NonInteractive) {
+    Write-Host ""
+    Write-Host "=== TulparOS Ilk Kurulum Yapilandirmasi / First-Run Setup ===" -ForegroundColor Cyan
+    Write-Host "  1) core     - Sadece TulparOS paneli"
+    Write-Host "  2) minimal  - Panel + Caddy Web + PHP"
+    Write-Host "  3) web      - Minimal + MariaDB + phpMyAdmin + Restic"
+    Write-Host "  4) full     - Tam Yigin (+ Webmail, Stalwart Mail, SFTPGo, CoreDNS)"
+    $pIn = (Read-Host "Kurulum profili (core/minimal/web/full) [$Profile]").Trim().ToLowerInvariant()
+    switch ($pIn) {
+        '1' { $Profile = 'core' }
+        'core' { $Profile = 'core' }
+        '2' { $Profile = 'minimal' }
+        'minimal' { $Profile = 'minimal' }
+        '3' { $Profile = 'web' }
+        'web' { $Profile = 'web' }
+        '4' { $Profile = 'full' }
+        'full' { $Profile = 'full' }
+    }
+
+    while ($true) {
+        $portIn = (Read-Host "Panel portu (1-65535) [$Port]").Trim()
+        if (-not $portIn) { break }
+        $parsed = 0
+        if ([int]::TryParse($portIn, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
+            $Port = $parsed
+            break
+        }
+        Write-Warning "Gecersiz port: $portIn"
+    }
+
+    Write-Host "Panel Erisim Modu: Hayir (n) = Sadece 127.0.0.1 | Evet (y) = 0.0.0.0 + Firewall acik"
+    $expDef = if ($ExposePanel) { 'y' } else { 'n' }
+    $expIn = (Read-Host "Panel portu dis erisime ve Windows Firewall'a acilsin mi? (y/n) [$expDef]").Trim().ToLowerInvariant()
+    if (-not $expIn) { $expIn = $expDef }
+    if ($expIn -in @('y','yes','e','evet','1')) {
+        $ExposePanel = $true
+        $BindHost = '0.0.0.0'
+    } else {
+        $ExposePanel = $false
+        if ($BindHost -eq '0.0.0.0') { $BindHost = '127.0.0.1' }
+    }
+
+    $fwDef = if ($NoFirewall) { 'n' } else { 'y' }
+    $fwIn = (Read-Host "Servis portlari (Web 80/443, Mail, SFTP, DNS) Firewall'da otomatik acilsin mi? (y/n) [$fwDef]").Trim().ToLowerInvariant()
+    if (-not $fwIn) { $fwIn = $fwDef }
+    $NoFirewall = ($fwIn -in @('n','no','h','hayir','0'))
+
+    if (-not $NoFirewall) {
+        $extraIn = (Read-Host "Ekstra acilacak ozel TCP portlari (orn: 22,3306 - bos = yok) [$OpenPorts]").Trim()
+        if ($extraIn) { $OpenPorts = $extraIn }
+    }
+    Write-Host ""
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -65,14 +124,25 @@ try {
     }
     Write-Host "[  OK  ] SHA-256 verified: $ActualSha" -ForegroundColor Green
 
-    Write-Host "[TulparOS] Running installer (profile=$Profile, port=$Port, root=$RootDir)..." -ForegroundColor Cyan
-    & $BinPath install --profile $Profile --port $Port --root $RootDir
+    Write-Host "[TulparOS] Running installer (profile=$Profile, host=$BindHost, port=$Port, expose=$ExposePanel, root=$RootDir)..." -ForegroundColor Cyan
+    $InstallArgs = @('install', '--profile', $Profile, '--host', $BindHost, '--port', "$Port", '--root', $RootDir)
+    if ($ExposePanel) { $InstallArgs += '--expose-panel' }
+    if ($NoFirewall) {
+        $InstallArgs += '--no-firewall'
+    } elseif ($OpenPorts) {
+        $InstallArgs += @('--open-ports', ($OpenPorts -replace '\s+', ''))
+    }
+    & $BinPath @InstallArgs
     if ($LASTEXITCODE -ne 0) {
         throw "tulpar install exited with code $LASTEXITCODE"
     }
 
     $ServerIP = '127.0.0.1'
-    Write-Host "Use the local browser or a secure management tunnel. Configure HTTPS before external access."
+    if ($ExposePanel) {
+        Write-Host "Panel exposed on $BindHost`:$Port (configure HTTPS & Stealth Path before production traffic)."
+    } else {
+        Write-Host "Use the local browser or an SSH tunnel (ssh -N -L ${Port}:127.0.0.1:${Port} user@server). Configure HTTPS before external access."
+    }
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Green
     Write-Host "  TulparOS installation completed!" -ForegroundColor Green

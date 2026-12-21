@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ysfkarakaya/tulparos/internal/osadapter"
@@ -200,6 +202,57 @@ func TestBootstrapReusesCredentials(t *testing.T) {
 		after, err := componentPassword(t.Context(), root, key, r.ConfigPath)
 		if err != nil || before != after {
 			t.Fatal("credential changed", err)
+		}
+	}
+}
+
+func TestInstallExposePanelAndCustomPortsZeroTrace(t *testing.T) {
+	ctx := context.Background()
+	sb := osadapter.NewSandbox()
+	mgr := NewManager(sb)
+
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "tulpar.bin")
+	if err := os.WriteFile(fakeBin, []byte("tulpar-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root := filepath.Join(tmp, "ExposedRoot")
+	mf, err := mgr.Install(ctx, InstallOptions{
+		RootDir:         root,
+		PanelPort:       9443,
+		ExposePanel:     true,
+		OpenPorts:       []int{80, 443, 9443, 22}, // 9443 duplicate skipped
+		SourceBinary:    fakeBin,
+		RegisterService: true,
+		AddFirewall:     true,
+		Profile:         "core",
+	})
+	if err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+
+	rawCfg, err := os.ReadFile(filepath.Join(root, "config", "tulpar.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawCfg), "host: 0.0.0.0") || !strings.Contains(string(rawCfg), "port: 9443") {
+		t.Fatalf("expected 0.0.0.0:9443 in tulpar.yaml, got:\n%s", rawCfg)
+	}
+	for _, rule := range []string{"TulparOS-Panel-9443", "TulparOS-Custom-80", "TulparOS-Custom-443", "TulparOS-Custom-22"} {
+		if !slices.Contains(mf.FirewallRules, rule) {
+			t.Fatalf("expected %q in manifest firewall rules, got %v", rule, mf.FirewallRules)
+		}
+	}
+
+	// Uninstall must cleanly remove all custom firewall rules as well as panel rule
+	rep, err := mgr.Uninstall(ctx, UninstallOptions{RootDir: root})
+	if err != nil {
+		t.Fatalf("Uninstall failed: %v", err)
+	}
+	for _, rule := range []string{"TulparOS-Panel-9443", "TulparOS-Custom-80", "TulparOS-Custom-443", "TulparOS-Custom-22"} {
+		if !slices.Contains(rep.FirewallRemoved, rule) {
+			t.Fatalf("expected %q removed in Zero-Trace uninstall, got %v", rule, rep.FirewallRemoved)
 		}
 	}
 }

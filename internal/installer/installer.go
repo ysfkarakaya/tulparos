@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,7 +25,10 @@ import (
 // InstallOptions configures a TulparOS installation.
 type InstallOptions struct {
 	RootDir          string
+	PanelHost        string // bind IP (default "127.0.0.1"; "0.0.0.0" or specific IP when ExposePanel is enabled)
 	PanelPort        int
+	ExposePanel      bool  // expose PanelPort publicly on 0.0.0.0 and add OS firewall rule
+	OpenPorts        []int // optional extra TCP ports to allow in OS firewall (tracked in manifest)
 	SourceBinary     string
 	RegisterService  bool
 	AddFirewall      bool
@@ -86,8 +90,21 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	if opts.RootDir == "" {
 		opts.RootDir = m.adapter.DefaultRootDir()
 	}
-	if opts.PanelPort <= 0 {
+	if opts.PanelPort <= 0 || opts.PanelPort > 65535 {
 		opts.PanelPort = 8443
+	}
+	panelHost := strings.TrimSpace(opts.PanelHost)
+	if panelHost == "" {
+		if opts.ExposePanel {
+			panelHost = "0.0.0.0"
+		} else {
+			panelHost = "127.0.0.1"
+		}
+	} else if net.ParseIP(panelHost) == nil {
+		return nil, fmt.Errorf("invalid panel bind host %q", opts.PanelHost)
+	}
+	if panelHost == "0.0.0.0" {
+		opts.ExposePanel = true
 	}
 	if opts.SourceBinary == "" {
 		exe, err := os.Executable()
@@ -131,8 +148,8 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	// 3. Preserve pre-existing tulpar.yaml if present; otherwise write default config.
 	cfgPath := filepath.Join(absRoot, "config", "tulpar.yaml")
 	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
-		cfgYAML := fmt.Sprintf("host: 127.0.0.1\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
-			opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
+		cfgYAML := fmt.Sprintf("host: %s\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
+			panelHost, opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
 		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o640); err != nil {
 			return nil, fmt.Errorf("write tulpar.yaml: %w", err)
 		}
@@ -155,7 +172,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	}
 
 	// 4. Register firewall rules (recorded & saved incrementally in manifest for Zero-Trace rollback).
-	if opts.AddFirewall && m.adapter.Mode() == "sandbox" {
+	// On live hosts, only expose the panel port when explicitly requested (ExposePanel or non-loopback PanelHost);
+	// sandbox runs record the standard panel rule so Zero-Trace CI verifies firewall tracking cleanly.
+	if opts.AddFirewall && (opts.ExposePanel || m.adapter.Mode() == "sandbox") {
 		ruleName := fmt.Sprintf("TulparOS-Panel-%d", opts.PanelPort)
 		if err := m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
 			Name:     ruleName,
@@ -169,6 +188,29 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 		manifest.RecordFirewallRule(ruleName)
 		if err := manifest.Save(); err != nil {
 			return nil, fmt.Errorf("save install progress: %w", err)
+		}
+	}
+	if opts.AddFirewall && len(opts.OpenPorts) > 0 {
+		seenPorts := map[int]bool{opts.PanelPort: true}
+		for _, p := range opts.OpenPorts {
+			if p <= 0 || p > 65535 || seenPorts[p] {
+				continue
+			}
+			seenPorts[p] = true
+			ruleName := fmt.Sprintf("TulparOS-Custom-%d", p)
+			if err := m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+				Name:     ruleName,
+				Port:     p,
+				Protocol: "tcp",
+				Action:   "allow",
+				Enabled:  true,
+			}); err != nil {
+				return nil, fmt.Errorf("add custom firewall rule on port %d: %w", p, err)
+			}
+			manifest.RecordFirewallRule(ruleName)
+		}
+		if err := manifest.Save(); err != nil {
+			return nil, fmt.Errorf("save custom firewall progress: %w", err)
 		}
 	}
 
@@ -208,7 +250,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 			ExecPath:    targetBin,
 			Args: []string{
 				"serve",
-				"--host", "127.0.0.1",
+				"--host", panelHost,
 				"--port", fmt.Sprintf("%d", opts.PanelPort),
 				"--data-dir", filepath.Join(absRoot, "data"),
 			},

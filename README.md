@@ -18,15 +18,17 @@
 
 ## Kurulum ve yönetici erişimi
 
-Bu daldaki düzeltmeleri denemek için [doğrulama ve geçiş notlarını](docs/PRODUCTION_REVIEW.md) izleyin. Aşağıdaki tek satırlık komutlar yayımlanmış son sürümü indirir. Yayımlanmamış dalı içermez.
+Kurulum sihirbazı (veya `tulpar install -i`), ilk kurulumda kullanıcıya sırayla **kurulum profilini**, **panel portunu**, **panel portunun dış erişime / güvenlik duvarına açılıp açılmayacağını** (`127.0.0.1` SSH tüneli vs `0.0.0.0` + OS Firewall) ve **ekstra açılacak özel portları** (`--open-ports`) sorar. Tekrarlı / otomasyon kurulumlarında `TULPAR_NON_INTERACTIVE=1` (veya `--host`, `--port`, `--expose-panel`, `--open-ports` bayrakları) ile soru sormadan çalışır.
 
-Yeni kurulumlar paneli yalnızca `127.0.0.1:8443` üzerinde dinler. Uzak sunucudan erişmek için kendi bilgisayarınızda bir SSH tüneli açın ve tarayıcıda `http://127.0.0.1:8443` adresine gidin. Sunucudaki kurulum çıktısında verilen tek kullanımlık anahtarı kullanın.
+- **Güvenli Varsayılan (`127.0.0.1`):** Panel yalnızca yerel döngü arayüzünde dinler. Uzak sunucuya erişmek için bilgisayarınızdan SSH tüneli açıp `http://127.0.0.1:8443` adresini açın ve terminalde verilen tek kullanımlık `Setup Token` anahtarını girin:
 
 ```bash
 ssh -N -L 8443:127.0.0.1:8443 kullanici@sunucu
 ```
 
-Daha önce kurulmuş hizmetlerin dinleme ayarları ve güvenlik duvarı kendiliğinden değişmez. Genel erişim vermeden önce doğrulanmış TLS ve erişim denetimi yapılandırın.
+- **Genel Erişim Modu (`--expose-panel` / Etkileşimli Seçim):** Panel `0.0.0.0` üzerinde dinler ve seçilen port işletim sistemi güvenlik duvarında otomatik açılır (`tulpar uninstall` ile sıfır-iz silinir). Genel erişimde ilk girişten sonra doğrulanmış Panel HTTPS alan adı ve Gizli Giriş Yolu (Stealth Path) yapılandırılması önerilir.
+
+Daha önce kurulmuş hizmetlerin dinleme ayarları ve güvenlik duvarı kendiliğinden değişmez; sürüm geçiş notları [PRODUCTION_REVIEW.md](docs/PRODUCTION_REVIEW.md) içindedir.
 
 `core` yalnızca paneli, `minimal` Caddy ve PHP’yi de kurar. `web` MariaDB, phpMyAdmin ve Restic ekler. Varsayılan `full` ayrıca Roundcube, Stalwart, SFTPGo ve CoreDNS kurar. Linux ARM64 için `web` ve `full` ayrı MariaDB çalıştırılabilir dosyaları gerektirir.
 

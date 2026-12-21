@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -270,20 +272,148 @@ func newSafeModeCmd() *cobra.Command {
 	return cmd
 }
 
+func parsePortList(raw string) ([]int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]int, 0, len(parts))
+	seen := map[int]bool{}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid port %q (expected 1-65535)", p)
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func isTTYStdin() bool {
+	st, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (st.Mode() & os.ModeCharDevice) != 0
+}
+
+func parseYesNoInput(raw string, defaultYes bool) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return defaultYes
+	}
+	switch v {
+	case "y", "yes", "e", "evet", "1", "true":
+		return true
+	case "n", "no", "h", "hayir", "hayır", "0", "false":
+		return false
+	default:
+		return defaultYes
+	}
+}
+
+func runInteractiveInstallWizard(r *bufio.Reader, profile, host *string, port *int, exposePanel, noFirewall *bool, openPortsRaw *string) {
+	ask := func(prompt, fallback string) string {
+		fmt.Printf("%s [%s]: ", prompt, fallback)
+		line, err := r.ReadString('\n')
+		if err != nil && strings.TrimSpace(line) == "" {
+			return fallback
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return fallback
+		}
+		return line
+	}
+
+	fmt.Println("")
+	fmt.Println("=== TulparOS Interactive Kurulum Sihirbazi / Setup Wizard ===")
+	fmt.Println("  1) core     — Sadece TulparOS paneli")
+	fmt.Println("  2) minimal  — Panel + Caddy Web + PHP")
+	fmt.Println("  3) web      — Minimal + MariaDB + phpMyAdmin + Restic")
+	fmt.Println("  4) full     — Tam Yigin (+ Roundcube Webmail, Stalwart Mail, SFTPGo, CoreDNS)")
+	pChoice := strings.ToLower(ask("Kurulum profili (1-4 veya ad)", *profile))
+	switch pChoice {
+	case "1", "core":
+		*profile = "core"
+	case "2", "minimal":
+		*profile = "minimal"
+	case "3", "web":
+		*profile = "web"
+	case "4", "full":
+		*profile = "full"
+	}
+
+	for {
+		pStr := ask("Panel portu (1-65535)", strconv.Itoa(*port))
+		if pNum, err := strconv.Atoi(pStr); err == nil && pNum >= 1 && pNum <= 65535 {
+			*port = pNum
+			break
+		}
+		fmt.Println("  ! Gecersiz port, tekrar deneyin.")
+	}
+
+	fmt.Println("")
+	fmt.Println("Panel Erisim Modu:")
+	fmt.Println("  - Hayir (N): Yalnizca 127.0.0.1 dinler (SSH tuneli veya HTTPS domain ile guvenli erisim — Onerilen)")
+	fmt.Println("  - Evet  (Y): 0.0.0.0 dinler ve panel portu Firewall'da acilir (http://SUNUCU_IP:PORT)")
+	expDefault := "N"
+	if *exposePanel || *host == "0.0.0.0" {
+		expDefault = "Y"
+	}
+	if parseYesNoInput(ask("Panel portu dis erisime ve Firewall'a acilsin mi? (y/N)", expDefault), expDefault == "Y") {
+		*exposePanel = true
+		*host = "0.0.0.0"
+	} else {
+		*exposePanel = false
+		if *host == "" || *host == "0.0.0.0" {
+			*host = "127.0.0.1"
+		}
+	}
+
+	fwDefault := "Y"
+	if *noFirewall {
+		fwDefault = "N"
+	}
+	if parseYesNoInput(ask("Servis portlari (Web 80/443, Mail, SFTP, DNS) Firewall'da otomatik acilsin mi? (Y/n)", fwDefault), fwDefault == "Y") {
+		*noFirewall = false
+	} else {
+		*noFirewall = true
+	}
+
+	if !*noFirewall {
+		extra := ask("Ekstra acilacak ozel TCP portlari var mi? (orn: 22,3306 — bos = yok)", *openPortsRaw)
+		*openPortsRaw = strings.TrimSpace(extra)
+	}
+	fmt.Println("")
+}
+
 func newInstallCmd() *cobra.Command {
 	var (
-		rootDir    string
-		port       int
-		sandbox    bool
-		noService  bool
-		noFirewall bool
-		profile    string
+		rootDir      string
+		host         string
+		port         int
+		exposePanel  bool
+		openPortsRaw string
+		interactive  bool
+		sandbox      bool
+		noService    bool
+		noFirewall   bool
+		profile      string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install TulparOS into a single encapsulated directory and record install-manifest.json",
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(c *cobra.Command, _ []string) error {
 			var adapter osadapter.OSAdapter
 			if sandbox {
 				adapter = osadapter.NewSandbox()
@@ -295,10 +425,32 @@ func newInstallCmd() *cobra.Command {
 				return errors.New("administrator/root privileges required for OS service registration (or pass --sandbox / --no-service)")
 			}
 
+			shouldWizard := interactive || (isTTYStdin() &&
+				!sandbox &&
+				os.Getenv("CI") == "" &&
+				os.Getenv("TULPAR_NON_INTERACTIVE") == "" &&
+				!c.Flags().Changed("root") &&
+				!c.Flags().Changed("host") &&
+				!c.Flags().Changed("port") &&
+				!c.Flags().Changed("expose-panel") &&
+				!c.Flags().Changed("open-ports") &&
+				!c.Flags().Changed("profile"))
+			if shouldWizard {
+				runInteractiveInstallWizard(bufio.NewReader(os.Stdin), &profile, &host, &port, &exposePanel, &noFirewall, &openPortsRaw)
+			}
+
+			openPorts, err := parsePortList(openPortsRaw)
+			if err != nil {
+				return err
+			}
+
 			mgr := installer.NewManager(adapter)
 			manifest, err := mgr.Install(context.Background(), installer.InstallOptions{
 				RootDir:         rootDir,
+				PanelHost:       host,
 				PanelPort:       port,
+				ExposePanel:     exposePanel,
+				OpenPorts:       openPorts,
 				RegisterService: !noService,
 				AddFirewall:     !noFirewall,
 				Profile:         profile,
@@ -331,11 +483,28 @@ func newInstallCmd() *cobra.Command {
 				}
 			}
 
+			displayHost := strings.TrimSpace(host)
+			if displayHost == "" {
+				if exposePanel {
+					displayHost = "0.0.0.0"
+				} else {
+					displayHost = "127.0.0.1"
+				}
+			}
+			urlHost := displayHost
+			if urlHost == "0.0.0.0" {
+				urlHost = "<SERVER_IP>"
+			}
+
 			fmt.Printf("TulparOS installed successfully!\n")
 			fmt.Printf("  Mode        : %s\n", adapter.Mode())
 			fmt.Printf("  Root Dir    : %s\n", manifest.RootDir)
 			fmt.Printf("  Manifest    : %s\n", installer.ManifestPath(manifest.RootDir))
-			fmt.Printf("  Panel URL   : http://127.0.0.1:%d\n", manifest.PanelPort)
+			fmt.Printf("  Bind Host   : %s\n", displayHost)
+			fmt.Printf("  Panel URL   : http://%s:%d\n", urlHost, manifest.PanelPort)
+			if displayHost == "127.0.0.1" {
+				fmt.Printf("  SSH Tunnel  : ssh -N -L %d:127.0.0.1:%d user@server\n", manifest.PanelPort, manifest.PanelPort)
+			}
 			if setupToken != "" {
 				fmt.Printf("  Setup Token : %s  (one-time, required to create the first admin account)\n", setupToken)
 			}
@@ -349,7 +518,11 @@ func newInstallCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory (default: C:\\TulparOS or /opt/tulparos)")
+	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Control panel bind address (127.0.0.1 for local/SSH tunnel, 0.0.0.0 for public access)")
 	cmd.Flags().IntVar(&port, "port", 8443, "Control panel listen port")
+	cmd.Flags().BoolVar(&exposePanel, "expose-panel", false, "Bind panel on 0.0.0.0 and open the panel port in OS firewall")
+	cmd.Flags().StringVar(&openPortsRaw, "open-ports", "", "Comma-separated extra TCP ports to allow in OS firewall (e.g. 22,3306)")
+	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "Run interactive setup wizard (profile, panel exposure, firewall ports)")
 	cmd.Flags().StringVar(&profile, "profile", "core", "Stack profile to install: core | minimal | web | full")
 	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter (zero host changes)")
 	cmd.Flags().BoolVar(&noService, "no-service", false, "Skip OS service registration")

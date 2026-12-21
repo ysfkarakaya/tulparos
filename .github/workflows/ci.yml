@@ -2,7 +2,7 @@ name: TulparOS CI & Zero-Trace E2E (Windows + Ubuntu)
 
 on:
   push:
-    branches: [main, "fix/production-readiness"]
+    branches: [main]
   pull_request:
     branches: [main]
 
