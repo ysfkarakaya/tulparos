@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -80,6 +82,33 @@ func (s *Server) handleSystemUpdateRelease(w http.ResponseWriter, r *http.Reques
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "system.release_updated", res.TagName, r.RemoteAddr, "")
 	info := modules.CheckForUpdates(r.Context(), s.serverModeLabel(), s.cfg.DataDir)
 	writeJSON(w, http.StatusOK, map[string]any{"result": res, "about": info, "job_id": jobID})
+}
+
+// handleSystemRestart triggers an asynchronous restart of TulparOS-Core so staged binary
+// updates become active with minimal downtime after responding cleanly to the browser.
+func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	if s.cfg.Sandbox {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "sandbox mode active: OS service restart is disabled",
+		})
+		return
+	}
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "system.restart_requested", "TulparOS-Core", extractClientIP(r), "")
+	writeJSON(w, http.StatusAccepted, map[string]any{"restarting": true, "service": "TulparOS-Core"})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = s.adapter.RestartService(ctx, "TulparOS-Core")
+	}()
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {

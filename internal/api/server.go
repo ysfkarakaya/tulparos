@@ -609,6 +609,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/system/update/check", s.handleSystemUpdateCheck)
 			r.Post("/system/update/apply", s.handleSystemUpdateApply)
 			r.Post("/system/update/release", s.handleSystemUpdateRelease)
+			r.Post("/system/restart", s.handleSystemRestart)
 			r.Get("/system/reconcile", s.handleSystemReconcile)
 			r.Get("/jobs", s.handleListJobs)
 			r.Post("/jobs/{id}/cancel", s.handleCancelJob)
@@ -647,6 +648,10 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isRequestHTTPS(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -875,8 +880,12 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required to control host services"})
 		return
 	}
-	name := chi.URLParam(r, "name")
-	action := chi.URLParam(r, "action")
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	action := strings.TrimSpace(chi.URLParam(r, "action"))
+	if !validServiceNameRe.MatchString(name) || !strings.HasPrefix(name, "TulparOS-") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only TulparOS-managed services may be controlled"})
+		return
+	}
 
 	var err error
 	switch action {

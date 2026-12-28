@@ -85,14 +85,13 @@ func (s *Server) setWMSessionCookie(w http.ResponseWriter, r *http.Request, sess
 	if err != nil {
 		return err
 	}
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     wmSessionCookieName,
 		Value:    enc,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS,
+		Secure:   isRequestHTTPS(r),
 		MaxAge:   8 * 3600,
 	})
 	return nil

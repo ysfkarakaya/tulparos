@@ -13,6 +13,7 @@ $Profile        = if ($env:TULPAR_PROFILE)       { $env:TULPAR_PROFILE }       e
 $Port           = if ($env:TULPAR_PORT)          { [int]$env:TULPAR_PORT }     else { 8443 }
 $BindHost       = if ($env:TULPAR_HOST)          { $env:TULPAR_HOST }          else { '127.0.0.1' }
 $ExposePanel    = ($env:TULPAR_EXPOSE_PANEL -eq '1') -or ($BindHost -eq '0.0.0.0')
+$EnableTLS      = ($env:TULPAR_TLS -eq '1')
 $OpenPorts      = if ($env:TULPAR_OPEN_PORTS)    { $env:TULPAR_OPEN_PORTS }    else { '' }
 $NoFirewall     = ($env:TULPAR_NO_FIREWALL -eq '1')
 $RootDir        = if ($env:TULPAR_ROOT)          { $env:TULPAR_ROOT }          else { 'C:\TulparOS' }
@@ -28,54 +29,66 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 if (-not $NonInteractive) {
     Write-Host ""
-    Write-Host "=== TulparOS Ilk Kurulum Yapilandirmasi / First-Run Setup ===" -ForegroundColor Cyan
-    Write-Host "  1) core     - Sadece TulparOS paneli"
-    Write-Host "  2) minimal  - Panel + Caddy Web + PHP"
-    Write-Host "  3) web      - Minimal + MariaDB + phpMyAdmin + Restic"
-    Write-Host "  4) full     - Tam Yigin (+ Webmail, Stalwart Mail, SFTPGo, CoreDNS)"
-    $pIn = (Read-Host "Kurulum profili (core/minimal/web/full) [$Profile]").Trim().ToLowerInvariant()
-    switch ($pIn) {
-        '1' { $Profile = 'core' }
-        'core' { $Profile = 'core' }
-        '2' { $Profile = 'minimal' }
-        'minimal' { $Profile = 'minimal' }
-        '3' { $Profile = 'web' }
-        'web' { $Profile = 'web' }
-        '4' { $Profile = 'full' }
-        'full' { $Profile = 'full' }
-    }
+    Write-Host "=== TulparOS Ilk Kurulum Sihirbazi / Setup Wizard ===" -ForegroundColor Cyan
+    Write-Host "  1) Tek Tikla Onerilen Kurulum ($Profile profil, 127.0.0.1:${Port} + SSH tuneli)"
+    Write-Host "  2) Ozellestirilebilir Kurulum (dizin, profil, port, dis erisim, HTTPS/TLS, firewall)"
+    $wizMode = (Read-Host "Kurulum modu (1 veya 2) [1]").Trim().ToLowerInvariant()
+    if ($wizMode -and $wizMode -ne '1' -and $wizMode -ne 'fast' -and $wizMode -ne 'hizli') {
+        $rootIn = (Read-Host "Kurulum dizini [$RootDir]").Trim()
+        if ($rootIn) { $RootDir = $rootIn }
 
-    while ($true) {
-        $portIn = (Read-Host "Panel portu (1-65535) [$Port]").Trim()
-        if (-not $portIn) { break }
-        $parsed = 0
-        if ([int]::TryParse($portIn, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
-            $Port = $parsed
-            break
+        Write-Host "  1) core     - Sadece TulparOS paneli"
+        Write-Host "  2) minimal  - Panel + Caddy Web + PHP"
+        Write-Host "  3) web      - Minimal + MariaDB + phpMyAdmin + Restic"
+        Write-Host "  4) full     - Tam Yigin (+ Webmail, Stalwart Mail, SFTPGo, CoreDNS)"
+        $pIn = (Read-Host "Kurulum profili (core/minimal/web/full) [$Profile]").Trim().ToLowerInvariant()
+        switch ($pIn) {
+            '1' { $Profile = 'core' }
+            'core' { $Profile = 'core' }
+            '2' { $Profile = 'minimal' }
+            'minimal' { $Profile = 'minimal' }
+            '3' { $Profile = 'web' }
+            'web' { $Profile = 'web' }
+            '4' { $Profile = 'full' }
+            'full' { $Profile = 'full' }
         }
-        Write-Warning "Gecersiz port: $portIn"
-    }
 
-    Write-Host "Panel Erisim Modu: Hayir (n) = Sadece 127.0.0.1 | Evet (y) = 0.0.0.0 + Firewall acik"
-    $expDef = if ($ExposePanel) { 'y' } else { 'n' }
-    $expIn = (Read-Host "Panel portu dis erisime ve Windows Firewall'a acilsin mi? (y/n) [$expDef]").Trim().ToLowerInvariant()
-    if (-not $expIn) { $expIn = $expDef }
-    if ($expIn -in @('y','yes','e','evet','1')) {
-        $ExposePanel = $true
-        $BindHost = '0.0.0.0'
+        while ($true) {
+            $portIn = (Read-Host "Panel portu (1-65535) [$Port]").Trim()
+            if (-not $portIn) { break }
+            $parsed = 0
+            if ([int]::TryParse($portIn, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
+                $Port = $parsed
+                break
+            }
+            Write-Warning "Gecersiz port: $portIn"
+        }
+
+        Write-Host "Panel Erisim Modu: Hayir (n) = Sadece 127.0.0.1 | Evet (y) = 0.0.0.0 + Firewall acik"
+        $expDef = if ($ExposePanel) { 'y' } else { 'n' }
+        $expIn = (Read-Host "Panel portu dis erisime ve Windows Firewall'a acilsin mi? (y/n) [$expDef]").Trim().ToLowerInvariant()
+        if (-not $expIn) { $expIn = $expDef }
+        if ($expIn -in @('y','yes','e','evet','1')) {
+            $ExposePanel = $true
+            $BindHost = '0.0.0.0'
+            $tlsIn = (Read-Host "Dis erisimde otomatik HTTPS/TLS (--tls) aktif edilsin mi? (Y/n) [y]").Trim().ToLowerInvariant()
+            $EnableTLS = -not ($tlsIn -in @('n','no','h','hayir','0'))
+        } else {
+            $ExposePanel = $false
+            if ($BindHost -eq '0.0.0.0') { $BindHost = '127.0.0.1' }
+        }
+
+        $fwDef = if ($NoFirewall) { 'n' } else { 'y' }
+        $fwIn = (Read-Host "Servis portlari (Web 80/443, Mail, SFTP, DNS) Firewall'da otomatik acilsin mi? (y/n) [$fwDef]").Trim().ToLowerInvariant()
+        if (-not $fwIn) { $fwIn = $fwDef }
+        $NoFirewall = ($fwIn -in @('n','no','h','hayir','0'))
+
+        if (-not $NoFirewall) {
+            $extraIn = (Read-Host "Ekstra acilacak ozel TCP portlari (orn: 22,3306 - bos = yok) [$OpenPorts]").Trim()
+            if ($extraIn) { $OpenPorts = $extraIn }
+        }
     } else {
-        $ExposePanel = $false
-        if ($BindHost -eq '0.0.0.0') { $BindHost = '127.0.0.1' }
-    }
-
-    $fwDef = if ($NoFirewall) { 'n' } else { 'y' }
-    $fwIn = (Read-Host "Servis portlari (Web 80/443, Mail, SFTP, DNS) Firewall'da otomatik acilsin mi? (y/n) [$fwDef]").Trim().ToLowerInvariant()
-    if (-not $fwIn) { $fwIn = $fwDef }
-    $NoFirewall = ($fwIn -in @('n','no','h','hayir','0'))
-
-    if (-not $NoFirewall) {
-        $extraIn = (Read-Host "Ekstra acilacak ozel TCP portlari (orn: 22,3306 - bos = yok) [$OpenPorts]").Trim()
-        if ($extraIn) { $OpenPorts = $extraIn }
+        Write-Host "[  OK  ] Tek tikla guvenli varsayilan kurulum secildi ($Profile, 127.0.0.1:${Port})." -ForegroundColor Green
     }
     Write-Host ""
 }
@@ -127,6 +140,7 @@ try {
     Write-Host "[TulparOS] Running installer (profile=$Profile, host=$BindHost, port=$Port, expose=$ExposePanel, root=$RootDir)..." -ForegroundColor Cyan
     $InstallArgs = @('install', '--profile', $Profile, '--host', $BindHost, '--port', "$Port", '--root', $RootDir)
     if ($ExposePanel) { $InstallArgs += '--expose-panel' }
+    if ($EnableTLS) { $InstallArgs += '--tls' }
     if ($NoFirewall) {
         $InstallArgs += '--no-firewall'
     } elseif ($OpenPorts) {
@@ -138,21 +152,22 @@ try {
     }
 
     $ServerIP = '127.0.0.1'
+    $Scheme = if ($EnableTLS) { 'https' } else { 'http' }
     if ($ExposePanel) {
-        Write-Host "Panel exposed on $BindHost`:$Port (configure HTTPS & Stealth Path before production traffic)."
+        Write-Host "Panel exposed on ${Scheme}://0.0.0.0:$Port (configure custom domain & Stealth Path before production traffic)."
     } else {
         Write-Host "Use the local browser or an SSH tunnel (ssh -N -L ${Port}:127.0.0.1:${Port} user@server). Configure HTTPS before external access."
     }
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Green
     Write-Host "  TulparOS installation completed!" -ForegroundColor Green
-    Write-Host "  Panel URL   : http://${ServerIP}:${Port}"
-    Write-Host "  Webmail URL : http://${ServerIP}:${Port}/webmail"
+    Write-Host "  Panel URL   : ${Scheme}://${ServerIP}:${Port}"
+    Write-Host "  Webmail URL : ${Scheme}://${ServerIP}:${Port}/webmail"
     Write-Host "  Profile     : $Profile"
     Write-Host "  Install Dir : $RootDir"
     Write-Host "  Setup Token : Printed above (or read $RootDir\data\setup.token)"
     Write-Host ""
-    Write-Host "  Update anytime       : $RootDir\bin\tulpar.exe update --latest"
+    Write-Host "  Update anytime       : $RootDir\bin\tulpar.exe update --latest --restart"
     Write-Host "  Zero-Trace uninstall : $RootDir\bin\tulpar.exe uninstall --yes"
     Write-Host "==================================================================" -ForegroundColor Green
 } finally {

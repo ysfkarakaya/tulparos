@@ -320,7 +320,7 @@ func parseYesNoInput(raw string, defaultYes bool) bool {
 	}
 }
 
-func runInteractiveInstallWizard(r *bufio.Reader, profile, host *string, port *int, exposePanel, noFirewall *bool, openPortsRaw *string) {
+func runInteractiveInstallWizard(r *bufio.Reader, rootDir *string, defaultRoot string, profile, host *string, port *int, exposePanel, enableTLS, noFirewall *bool, openPortsRaw *string) {
 	ask := func(prompt, fallback string) string {
 		fmt.Printf("%s [%s]: ", prompt, fallback)
 		line, err := r.ReadString('\n')
@@ -336,6 +336,26 @@ func runInteractiveInstallWizard(r *bufio.Reader, profile, host *string, port *i
 
 	fmt.Println("")
 	fmt.Println("=== TulparOS Interactive Kurulum Sihirbazi / Setup Wizard ===")
+	fmt.Println("  1) Tek Tikla Onerilen Kurulum (Varsayilan profil, 127.0.0.1:8443 + SSH tuneli)")
+	fmt.Println("  2) Ozellestirilebilir Kurulum (Dizin, profil, port, dis erisim, HTTPS/TLS, firewall)")
+	modeSel := strings.ToLower(ask("Kurulum modu (1 veya 2)", "1"))
+	if modeSel == "1" || modeSel == "fast" || modeSel == "hizli" {
+		fmt.Println("  -> Tek tikla guvenli varsayilan kurulum secildi.")
+		fmt.Println("")
+		return
+	}
+
+	if rootDir != nil {
+		shown := strings.TrimSpace(*rootDir)
+		if shown == "" {
+			shown = defaultRoot
+		}
+		chosenRoot := strings.TrimSpace(ask("Kurulum dizini", shown))
+		if chosenRoot != "" && chosenRoot != defaultRoot {
+			*rootDir = chosenRoot
+		}
+	}
+
 	fmt.Println("  1) core     — Sadece TulparOS paneli")
 	fmt.Println("  2) minimal  — Panel + Caddy Web + PHP")
 	fmt.Println("  3) web      — Minimal + MariaDB + phpMyAdmin + Restic")
@@ -364,7 +384,7 @@ func runInteractiveInstallWizard(r *bufio.Reader, profile, host *string, port *i
 	fmt.Println("")
 	fmt.Println("Panel Erisim Modu:")
 	fmt.Println("  - Hayir (N): Yalnizca 127.0.0.1 dinler (SSH tuneli veya HTTPS domain ile guvenli erisim — Onerilen)")
-	fmt.Println("  - Evet  (Y): 0.0.0.0 dinler ve panel portu Firewall'da acilir (http://SUNUCU_IP:PORT)")
+	fmt.Println("  - Evet  (Y): 0.0.0.0 dinler ve panel portu Firewall'da acilir (http(s)://SUNUCU_IP:PORT)")
 	expDefault := "N"
 	if *exposePanel || *host == "0.0.0.0" {
 		expDefault = "Y"
@@ -372,10 +392,21 @@ func runInteractiveInstallWizard(r *bufio.Reader, profile, host *string, port *i
 	if parseYesNoInput(ask("Panel portu dis erisime ve Firewall'a acilsin mi? (y/N)", expDefault), expDefault == "Y") {
 		*exposePanel = true
 		*host = "0.0.0.0"
+		tlsDef := "Y"
+		if enableTLS != nil {
+			if parseYesNoInput(ask("Dis erisimde otomatik HTTPS/TLS (--tls) etkinlestirilsin mi? (Y/n)", tlsDef), true) {
+				*enableTLS = true
+			} else {
+				*enableTLS = false
+			}
+		}
 	} else {
 		*exposePanel = false
 		if *host == "" || *host == "0.0.0.0" {
 			*host = "127.0.0.1"
+		}
+		if enableTLS != nil && *enableTLS {
+			*enableTLS = parseYesNoInput(ask("Yerel panel portu HTTPS/TLS (--tls) ile dinlesin mi? (y/N)", "Y"), true)
 		}
 	}
 
@@ -402,6 +433,7 @@ func newInstallCmd() *cobra.Command {
 		host         string
 		port         int
 		exposePanel  bool
+		enableTLS    bool
 		openPortsRaw string
 		interactive  bool
 		sandbox      bool
@@ -433,10 +465,11 @@ func newInstallCmd() *cobra.Command {
 				!c.Flags().Changed("host") &&
 				!c.Flags().Changed("port") &&
 				!c.Flags().Changed("expose-panel") &&
+				!c.Flags().Changed("tls") &&
 				!c.Flags().Changed("open-ports") &&
 				!c.Flags().Changed("profile"))
 			if shouldWizard {
-				runInteractiveInstallWizard(bufio.NewReader(os.Stdin), &profile, &host, &port, &exposePanel, &noFirewall, &openPortsRaw)
+				runInteractiveInstallWizard(bufio.NewReader(os.Stdin), &rootDir, adapter.DefaultRootDir(), &profile, &host, &port, &exposePanel, &enableTLS, &noFirewall, &openPortsRaw)
 			}
 
 			openPorts, err := parsePortList(openPortsRaw)
@@ -450,6 +483,7 @@ func newInstallCmd() *cobra.Command {
 				PanelHost:       host,
 				PanelPort:       port,
 				ExposePanel:     exposePanel,
+				EnableTLS:       enableTLS,
 				OpenPorts:       openPorts,
 				RegisterService: !noService,
 				AddFirewall:     !noFirewall,
@@ -495,13 +529,17 @@ func newInstallCmd() *cobra.Command {
 			if urlHost == "0.0.0.0" {
 				urlHost = "<SERVER_IP>"
 			}
+			scheme := "http"
+			if enableTLS {
+				scheme = "https"
+			}
 
 			fmt.Printf("TulparOS installed successfully!\n")
 			fmt.Printf("  Mode        : %s\n", adapter.Mode())
 			fmt.Printf("  Root Dir    : %s\n", manifest.RootDir)
 			fmt.Printf("  Manifest    : %s\n", installer.ManifestPath(manifest.RootDir))
 			fmt.Printf("  Bind Host   : %s\n", displayHost)
-			fmt.Printf("  Panel URL   : http://%s:%d\n", urlHost, manifest.PanelPort)
+			fmt.Printf("  Panel URL   : %s://%s:%d\n", scheme, urlHost, manifest.PanelPort)
 			if displayHost == "127.0.0.1" {
 				fmt.Printf("  SSH Tunnel  : ssh -N -L %d:127.0.0.1:%d user@server\n", manifest.PanelPort, manifest.PanelPort)
 			}
@@ -521,8 +559,9 @@ func newInstallCmd() *cobra.Command {
 	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Control panel bind address (127.0.0.1 for local/SSH tunnel, 0.0.0.0 for public access)")
 	cmd.Flags().IntVar(&port, "port", 8443, "Control panel listen port")
 	cmd.Flags().BoolVar(&exposePanel, "expose-panel", false, "Bind panel on 0.0.0.0 and open the panel port in OS firewall")
+	cmd.Flags().BoolVar(&enableTLS, "tls", false, "Serve panel over HTTPS with automatic ECDSA P-256 certificate")
 	cmd.Flags().StringVar(&openPortsRaw, "open-ports", "", "Comma-separated extra TCP ports to allow in OS firewall (e.g. 22,3306)")
-	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "Run interactive setup wizard (profile, panel exposure, firewall ports)")
+	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "Run interactive setup wizard (1-click default or customizable)")
 	cmd.Flags().StringVar(&profile, "profile", "core", "Stack profile to install: core | minimal | web | full")
 	cmd.Flags().BoolVar(&sandbox, "sandbox", false, "Use SandboxOSAdapter (zero host changes)")
 	cmd.Flags().BoolVar(&noService, "no-service", false, "Skip OS service registration")
@@ -692,17 +731,19 @@ func newStatusCmd() *cobra.Command {
 
 func newUpdateCmd() *cobra.Command {
 	var (
-		rootDir   string
-		binary    string
-		sha256Hex string
-		healthURL string
-		latest    bool
+		rootDir     string
+		binary      string
+		sha256Hex   string
+		healthURL   string
+		latest      bool
+		restartCore bool
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
-		Short: "Atomic SHA-256 verified update with automatic DB backup and rollback",
+		Short: "Atomic SHA-256 verified update with automatic DB backup, rollback, and optional service restart",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			mgr := installer.NewManager(osadapter.NewNative())
+			adapter := osadapter.NewNative()
+			mgr := installer.NewManager(adapter)
 			if latest {
 				res, err := mgr.UpdateFromLatestRelease(context.Background(), installer.LatestReleaseUpdateOptions{
 					RootDir:        rootDir,
@@ -714,15 +755,29 @@ func newUpdateCmd() *cobra.Command {
 				fmt.Printf("TulparOS updated to %s (%s)\n", res.TagName, res.AssetName)
 				fmt.Printf("  Binary  : %s\n", res.BinaryPath)
 				fmt.Printf("  SHA-256 : %s\n", res.AssetSHA256)
-				fmt.Println("  Note    : Restart the tulparos service to activate the new version.")
+				if restartCore {
+					fmt.Println("  Restarting TulparOS-Core service...")
+					if rErr := adapter.RestartService(context.Background(), "TulparOS-Core"); rErr != nil {
+						return fmt.Errorf("binary updated, but service restart failed: %w", rErr)
+					}
+					fmt.Println("  Service restarted cleanly — new version is now active!")
+				} else {
+					fmt.Println("  Note    : Run with --restart (or restart TulparOS-Core) to activate the new version.")
+				}
 				return nil
 			}
-			return mgr.Update(context.Background(), installer.UpdateOptions{
+			if err := mgr.Update(context.Background(), installer.UpdateOptions{
 				RootDir:         rootDir,
 				CandidateBinary: binary,
 				ExpectedSHA256:  sha256Hex,
 				HealthCheckURL:  healthURL,
-			})
+			}); err != nil {
+				return err
+			}
+			if restartCore {
+				return adapter.RestartService(context.Background(), "TulparOS-Core")
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&rootDir, "root", "", "Installation root directory")
@@ -730,6 +785,7 @@ func newUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected 64-char SHA-256 hex digest")
 	cmd.Flags().StringVar(&healthURL, "health-url", "", "Optional health URL to verify before committing update")
 	cmd.Flags().BoolVar(&latest, "latest", false, "Download, SHA-256 verify, and apply the latest GitHub Release automatically")
+	cmd.Flags().BoolVar(&restartCore, "restart", false, "Automatically restart TulparOS-Core service after updating binary")
 	return cmd
 }
 

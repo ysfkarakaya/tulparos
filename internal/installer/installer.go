@@ -28,6 +28,7 @@ type InstallOptions struct {
 	PanelHost        string // bind IP (default "127.0.0.1"; "0.0.0.0" or specific IP when ExposePanel is enabled)
 	PanelPort        int
 	ExposePanel      bool  // expose PanelPort publicly on 0.0.0.0 and add OS firewall rule
+	EnableTLS        bool  // enable built-in ECDSA P-256 HTTPS (--tls) on TulparOS-Core service
 	OpenPorts        []int // optional extra TCP ports to allow in OS firewall (tracked in manifest)
 	SourceBinary     string
 	RegisterService  bool
@@ -148,8 +149,8 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	// 3. Preserve pre-existing tulpar.yaml if present; otherwise write default config.
 	cfgPath := filepath.Join(absRoot, "config", "tulpar.yaml")
 	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
-		cfgYAML := fmt.Sprintf("host: %s\nport: %d\ndata_dir: %s\nzero_telemetry: true\n",
-			panelHost, opts.PanelPort, filepath.ToSlash(filepath.Join(absRoot, "data")))
+		cfgYAML := fmt.Sprintf("host: %s\nport: %d\ntls: %v\ndata_dir: %s\nzero_telemetry: true\n",
+			panelHost, opts.PanelPort, opts.EnableTLS, filepath.ToSlash(filepath.Join(absRoot, "data")))
 		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o640); err != nil {
 			return nil, fmt.Errorf("write tulpar.yaml: %w", err)
 		}
@@ -243,20 +244,24 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) (*Manifest, 
 	// 6. Register & start TulparOS-Core OS service last so it boots with the complete stack & manifest ready.
 	if opts.RegisterService {
 		svcName := "TulparOS-Core"
+		svcArgs := []string{
+			"serve",
+			"--host", panelHost,
+			"--port", fmt.Sprintf("%d", opts.PanelPort),
+			"--data-dir", filepath.Join(absRoot, "data"),
+		}
+		if opts.EnableTLS {
+			svcArgs = append(svcArgs, "--tls")
+		}
 		spec := osadapter.ServiceSpec{
 			Name:        svcName,
 			DisplayName: "TulparOS Control Panel Core",
 			Description: "TulparOS lightweight cross-platform hosting control plane",
 			ExecPath:    targetBin,
-			Args: []string{
-				"serve",
-				"--host", panelHost,
-				"--port", fmt.Sprintf("%d", opts.PanelPort),
-				"--data-dir", filepath.Join(absRoot, "data"),
-			},
-			WorkDir:  absRoot,
-			Category: "core",
-			Port:     opts.PanelPort,
+			Args:        svcArgs,
+			WorkDir:     absRoot,
+			Category:    "core",
+			Port:        opts.PanelPort,
 		}
 		if err := m.adapter.InstallService(ctx, spec); err != nil {
 			// Roll back firewall if service install failed.

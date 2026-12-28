@@ -164,6 +164,8 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus, onNavi
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [updatingRelease, setUpdatingRelease] = useState(false);
+  const [restartPendingTag, setRestartPendingTag] = useState('');
+  const [restartingCore, setRestartingCore] = useState(false);
   const [applyRes, setApplyRes] = useState<UpdateApplyResult | null>(null);
   const [panelDomainInfo, setPanelDomainInfo] = useState<PanelDomainInfo | null>(null);
   const [panelDomainInput, setPanelDomainInput] = useState('');
@@ -334,16 +336,46 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus, onNavi
   const applyReleaseBinaryUpdate = async () => {
     setUpdatingRelease(true);
     try {
-      const res = await api<{ result: { tag_name: string }; about: SystemAboutInfo }>('/api/v1/system/update/release', {
+      const res = await api<{ result: { tag_name: string; restart_pending?: boolean }; about: SystemAboutInfo }>('/api/v1/system/update/release', {
         method: 'POST',
       });
       setAbout(res.about);
+      if (res.result.restart_pending) {
+        setRestartPendingTag(res.result.tag_name);
+      }
       onToast(t('about.releaseUpdatedOk', { tag: res.result.tag_name }));
       void loadJobs();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Release update failed');
     } finally {
       setUpdatingRelease(false);
+    }
+  };
+
+  const restartCoreService = async () => {
+    setRestartingCore(true);
+    try {
+      await api('/api/v1/system/restart', { method: 'POST' });
+      onToast(t('about.restartingCore'));
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const h = await fetch('/api/v1/health');
+          if (h.ok) {
+            setRestartPendingTag('');
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // still restarting
+        }
+      }
+      onToast(t('about.restartTimeout'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Restart failed');
+    } finally {
+      setRestartingCore(false);
     }
   };
 
@@ -800,12 +832,23 @@ export function TulparOSAboutView({ currentUser, onToast, onUpdateStatus, onNavi
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{about.latest_release.name}</div>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                {isAdmin && (
+                {isAdmin && restartPendingTag && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={restartingCore || about.mode === 'sandbox'}
+                    onClick={() => void restartCoreService()}
+                  >
+                    {restartingCore ? <Loader2 size={12} className="t-spin" /> : <RefreshCw size={12} />}
+                    <span>{restartingCore ? t('about.restartingCore') : t('about.restartActivateBtn', { tag: restartPendingTag })}</span>
+                  </button>
+                )}
+                {isAdmin && !restartPendingTag && (
                   <button
                     type="button"
                     className="btn btn-primary"
                     disabled={updatingRelease || about.mode === 'sandbox'}
-                    title={about.mode === 'sandbox' ? 'Sandbox modunda canlı binary değiştirilmez (CLI: tulpar update --latest)' : undefined}
+                    title={about.mode === 'sandbox' ? 'Sandbox modunda canlı binary değiştirilmez (CLI: tulpar update --latest --restart)' : undefined}
                     onClick={() => void applyReleaseBinaryUpdate()}
                   >
                     {updatingRelease ? <Loader2 size={12} className="t-spin" /> : <Download size={12} />}

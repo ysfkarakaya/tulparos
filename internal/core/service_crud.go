@@ -105,9 +105,14 @@ func (s *Service) UpdateUser(ctx context.Context, actor *User, targetID, email, 
 		if _, err := s.store.Writer.ExecContext(ctx, `UPDATE users SET email = ?, role = ?, password_hash = ? WHERE id = ?`, email, nextRole, hash, targetID); err != nil {
 			return nil, err
 		}
+		// Revoke existing sessions whenever password changes so stolen tokens cannot persist.
+		_, _ = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, targetID)
 	} else {
 		if _, err := s.store.Writer.ExecContext(ctx, `UPDATE users SET email = ?, role = ? WHERE id = ?`, email, nextRole, targetID); err != nil {
 			return nil, err
+		}
+		if nextRole != target.Role {
+			_, _ = s.store.Writer.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, targetID)
 		}
 	}
 

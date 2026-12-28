@@ -222,6 +222,7 @@ func TestInstallExposePanelAndCustomPortsZeroTrace(t *testing.T) {
 		RootDir:         root,
 		PanelPort:       9443,
 		ExposePanel:     true,
+		EnableTLS:       true,
 		OpenPorts:       []int{80, 443, 9443, 22}, // 9443 duplicate skipped
 		SourceBinary:    fakeBin,
 		RegisterService: true,
@@ -236,8 +237,8 @@ func TestInstallExposePanelAndCustomPortsZeroTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawCfg), "host: 0.0.0.0") || !strings.Contains(string(rawCfg), "port: 9443") {
-		t.Fatalf("expected 0.0.0.0:9443 in tulpar.yaml, got:\n%s", rawCfg)
+	if !strings.Contains(string(rawCfg), "host: 0.0.0.0") || !strings.Contains(string(rawCfg), "port: 9443") || !strings.Contains(string(rawCfg), "tls: true") {
+		t.Fatalf("expected 0.0.0.0:9443 tls:true in tulpar.yaml, got:\n%s", rawCfg)
 	}
 	for _, rule := range []string{"TulparOS-Panel-9443", "TulparOS-Custom-80", "TulparOS-Custom-443", "TulparOS-Custom-22"} {
 		if !slices.Contains(mf.FirewallRules, rule) {

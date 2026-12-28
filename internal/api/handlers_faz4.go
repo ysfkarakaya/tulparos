@@ -269,6 +269,10 @@ func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireOwnedRow(w, r, "hosted_databases", id) {
+		return
+	}
 	var req struct {
 		RemoteAccess bool `json:"remote_access"`
 	}
@@ -276,7 +280,7 @@ func (s *Server) handleToggleDBRemote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	if err := s.hostingSvc.ToggleDatabaseRemote(r.Context(), chi.URLParam(r, "id"), req.RemoteAccess); err != nil {
+	if err := s.hostingSvc.ToggleDatabaseRemote(r.Context(), id, req.RemoteAccess); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

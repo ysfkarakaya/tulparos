@@ -10,6 +10,7 @@ PROFILE="${PROFILE:-full}"
 PORT="${PORT:-8443}"
 HOST="${HOST:-127.0.0.1}"
 EXPOSE_PANEL="${EXPOSE_PANEL:-0}"
+TLS="${TLS:-0}"
 OPEN_PORTS="${OPEN_PORTS:-}"
 NO_FIREWALL="${NO_FIREWALL:-0}"
 ROOT_DIR="${ROOT_DIR:-/opt/tulparos}"
@@ -55,51 +56,68 @@ ask_tty() {
 
 if [[ "$NON_INTERACTIVE" != "1" && -z "${CI:-}" ]] && ( : </dev/tty ) 2>/dev/null; then
   echo ""
-  echo "=== TulparOS Ilk Kurulum Yapilandirmasi / First-Run Setup ==="
-  echo "  1) core     — Sadece TulparOS paneli"
-  echo "  2) minimal  — Panel + Caddy Web + PHP"
-  echo "  3) web      — Minimal + MariaDB + phpMyAdmin + Restic"
-  echo "  4) full     — Tam Yigin (+ Webmail, Stalwart Mail, SFTPGo, CoreDNS)"
-  P_SEL="$(ask_tty "Kurulum profili (core/minimal/web/full)" "$PROFILE")"
-  case "${P_SEL,,}" in
-    1|core) PROFILE="core" ;;
-    2|minimal) PROFILE="minimal" ;;
-    3|web) PROFILE="web" ;;
-    4|full) PROFILE="full" ;;
-  esac
+  echo "=== TulparOS Ilk Kurulum Sihirbazi / Setup Wizard ==="
+  echo "  1) Tek Tikla Onerilen Kurulum (full profil, 127.0.0.1:${PORT} + SSH tuneli)"
+  echo "  2) Ozellestirilebilir Kurulum (dizin, profil, port, dis erisim, HTTPS/TLS, firewall)"
+  WIZ_MODE="$(ask_tty "Kurulum modu (1 veya 2)" "1")"
+  if [[ "${WIZ_MODE,,}" != "1" && "${WIZ_MODE,,}" != "fast" && "${WIZ_MODE,,}" != "hizli" ]]; then
+    ROOT_IN="$(ask_tty "Kurulum dizini" "$ROOT_DIR")"
+    [[ -n "${ROOT_IN// }" ]] && ROOT_DIR="$ROOT_IN"
 
-  while true; do
-    PORT_IN="$(ask_tty "Panel portu (1-65535)" "$PORT")"
-    if [[ "$PORT_IN" =~ ^[0-9]+$ ]] && (( PORT_IN >= 1 && PORT_IN <= 65535 )); then
-      PORT="$PORT_IN"
-      break
+    echo "  1) core     — Sadece TulparOS paneli"
+    echo "  2) minimal  — Panel + Caddy Web + PHP"
+    echo "  3) web      — Minimal + MariaDB + phpMyAdmin + Restic"
+    echo "  4) full     — Tam Yigin (+ Webmail, Stalwart Mail, SFTPGo, CoreDNS)"
+    P_SEL="$(ask_tty "Kurulum profili (core/minimal/web/full)" "$PROFILE")"
+    case "${P_SEL,,}" in
+      1|core) PROFILE="core" ;;
+      2|minimal) PROFILE="minimal" ;;
+      3|web) PROFILE="web" ;;
+      4|full) PROFILE="full" ;;
+    esac
+
+    while true; do
+      PORT_IN="$(ask_tty "Panel portu (1-65535)" "$PORT")"
+      if [[ "$PORT_IN" =~ ^[0-9]+$ ]] && (( PORT_IN >= 1 && PORT_IN <= 65535 )); then
+        PORT="$PORT_IN"
+        break
+      fi
+      warn "Gecersiz port: ${PORT_IN}"
+    done
+
+    EXP_DEF="n"
+    if [[ "$EXPOSE_PANEL" == "1" || "$HOST" == "0.0.0.0" ]]; then
+      EXP_DEF="y"
     fi
-    warn "Gecersiz port: ${PORT_IN}"
-  done
+    echo "Panel Erisim Modu:"
+    echo "  - Hayir (n): Sadece 127.0.0.1 dinler (SSH tuneli ile guvenli — Onerilen)"
+    echo "  - Evet  (y): 0.0.0.0 dinler ve panel portu Firewall'da acilir (dogrudan IP erisimi)"
+    EXP_IN="$(ask_tty "Panel portu dis erisime ve Firewall'a acilsin mi? (y/n)" "$EXP_DEF")"
+    case "${EXP_IN,,}" in
+      y|yes|e|evet|1)
+        EXPOSE_PANEL=1; HOST="0.0.0.0"
+        TLS_IN="$(ask_tty "Dis erisimde otomatik HTTPS/TLS (--tls) aktif edilsin mi? (Y/n)" "y")"
+        case "${TLS_IN,,}" in
+          n|no|h|hayir|0) TLS=0 ;;
+          *) TLS=1 ;;
+        esac
+        ;;
+      *) EXPOSE_PANEL=0; [[ "$HOST" == "0.0.0.0" ]] && HOST="127.0.0.1" ;;
+    esac
 
-  EXP_DEF="n"
-  if [[ "$EXPOSE_PANEL" == "1" || "$HOST" == "0.0.0.0" ]]; then
-    EXP_DEF="y"
-  fi
-  echo "Panel Erisim Modu:"
-  echo "  - Hayir (n): Sadece 127.0.0.1 dinler (SSH tuneli ile guvenli — Onerilen)"
-  echo "  - Evet  (y): 0.0.0.0 dinler ve panel portu Firewall'da acilir (dogrudan IP erisimi)"
-  EXP_IN="$(ask_tty "Panel portu dis erisime ve Firewall'a acilsin mi? (y/n)" "$EXP_DEF")"
-  case "${EXP_IN,,}" in
-    y|yes|e|evet|1) EXPOSE_PANEL=1; HOST="0.0.0.0" ;;
-    *) EXPOSE_PANEL=0; [[ "$HOST" == "0.0.0.0" ]] && HOST="127.0.0.1" ;;
-  esac
+    FW_DEF="y"
+    [[ "$NO_FIREWALL" == "1" ]] && FW_DEF="n"
+    FW_IN="$(ask_tty "Web (80/443), Mail, SFTP ve DNS portlari Firewall'da otomatik acilsin mi? (y/n)" "$FW_DEF")"
+    case "${FW_IN,,}" in
+      n|no|h|hayir|0) NO_FIREWALL=1 ;;
+      *) NO_FIREWALL=0 ;;
+    esac
 
-  FW_DEF="y"
-  [[ "$NO_FIREWALL" == "1" ]] && FW_DEF="n"
-  FW_IN="$(ask_tty "Web (80/443), Mail, SFTP ve DNS portlari Firewall'da otomatik acilsin mi? (y/n)" "$FW_DEF")"
-  case "${FW_IN,,}" in
-    n|no|h|hayir|0) NO_FIREWALL=1 ;;
-    *) NO_FIREWALL=0 ;;
-  esac
-
-  if [[ "$NO_FIREWALL" == "0" ]]; then
-    OPEN_PORTS="$(ask_tty "Ekstra acilacak ozel TCP portlari (orn: 22,3306 — bos = yok)" "$OPEN_PORTS")"
+    if [[ "$NO_FIREWALL" == "0" ]]; then
+      OPEN_PORTS="$(ask_tty "Ekstra acilacak ozel TCP portlari (orn: 22,3306 — bos = yok)" "$OPEN_PORTS")"
+    fi
+  else
+    ok "Tek tikla guvenli varsayilan kurulum secildi (${PROFILE}, 127.0.0.1:${PORT})."
   fi
   echo ""
 fi
@@ -159,13 +177,16 @@ INSTALL_ARGS=(--profile "${PROFILE}" --port "${PORT}" --host "${HOST}" --root "$
 if [[ "${EXPOSE_PANEL}" == "1" || "${HOST}" == "0.0.0.0" ]]; then
   INSTALL_ARGS+=(--expose-panel)
 fi
+if [[ "${TLS}" == "1" ]]; then
+  INSTALL_ARGS+=(--tls)
+fi
 if [[ "${NO_FIREWALL}" == "1" ]]; then
   INSTALL_ARGS+=(--no-firewall)
 elif [[ -n "${OPEN_PORTS// }" ]]; then
   INSTALL_ARGS+=(--open-ports "${OPEN_PORTS// /}")
 fi
 
-log "Installing TulparOS (profile=${PROFILE}, host=${HOST}, port=${PORT}, root=${ROOT_DIR})..."
+log "Installing TulparOS (profile=${PROFILE}, host=${HOST}, port=${PORT}, tls=${TLS}, root=${ROOT_DIR})..."
 "${TULPAR_BIN}" install "${INSTALL_ARGS[@]}"
 
 LOCAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo 'SERVER_IP')"
@@ -175,12 +196,14 @@ if [[ "${EXPOSE_PANEL}" == "1" || "${HOST}" == "0.0.0.0" ]]; then
 else
   DISPLAY_HOST="127.0.0.1"
 fi
+SCHEME="http"
+[[ "${TLS}" == "1" ]] && SCHEME="https"
 
 echo ""
 echo "=================================================================="
 ok "TulparOS installation completed!"
-echo "  Panel URL   : http://${DISPLAY_HOST}:${PORT}"
-echo "  Webmail URL : http://${DISPLAY_HOST}:${PORT}/webmail"
+echo "  Panel URL   : ${SCHEME}://${DISPLAY_HOST}:${PORT}"
+echo "  Webmail URL : ${SCHEME}://${DISPLAY_HOST}:${PORT}/webmail"
 echo "  Bind Host   : ${HOST}"
 echo "  Profile     : ${PROFILE}"
 echo "  Install Dir : ${ROOT_DIR}"
@@ -191,10 +214,10 @@ if [[ "${EXPOSE_PANEL}" == "1" || "${HOST}" == "0.0.0.0" ]]; then
   echo "       (or read it anytime before first login via: cat ${ROOT_DIR}/data/setup.token)."
   echo "    2. Recommended: Configure your Panel HTTPS Domain & Stealth Path in TulparOS -> Security / About."
 else
-  echo "    1. Use an SSH tunnel (ssh -N -L ${PORT}:127.0.0.1:${PORT} user@${LOCAL_IP}). Open http://127.0.0.1:${PORT} and paste the one-time Setup Token printed above"
+  echo "    1. Use an SSH tunnel (ssh -N -L ${PORT}:127.0.0.1:${PORT} user@${LOCAL_IP}). Open ${SCHEME}://127.0.0.1:${PORT} and paste the one-time Setup Token printed above"
   echo "       (or read it anytime before first login via: cat ${ROOT_DIR}/data/setup.token)."
   echo "    2. Set your Panel HTTPS Domain (e.g. panel.yourdomain.com) in TulparOS -> About."
 fi
-echo "    3. Update anytime : ${ROOT_DIR}/bin/tulpar update --latest"
+echo "    3. Update anytime       : ${ROOT_DIR}/bin/tulpar update --latest --restart"
 echo "    4. Zero-Trace uninstall : ${ROOT_DIR}/bin/tulpar uninstall --yes"
 echo "=================================================================="

@@ -186,7 +186,7 @@ func recomputeUpdateDiff(info *SystemAboutInfo) {
 	if info.LatestRelease != nil && info.LatestRelease.TagName != "" {
 		normCur := strings.TrimPrefix(strings.TrimSuffix(info.Version, "-dev"), "v")
 		normRel := strings.TrimPrefix(info.LatestRelease.TagName, "v")
-		if normRel != "" && normRel != normCur && info.CommitsBehind == 0 && !info.GitRepoDetected {
+		if normRel != "" && normRel != normCur && !info.GitRepoDetected {
 			info.UpdateAvailable = true
 		}
 	}
