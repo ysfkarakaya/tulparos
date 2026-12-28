@@ -75,20 +75,20 @@
       }
     },
     "stalwart": {
-      "version": "1.2.4",
+      "version": "1.3.2",
       "license": "AGPL-3.0-isolated-binary",
       "artifacts": {
         "windows/amd64": {
-          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.2.4/stalwart-x86_64-pc-windows-msvc.zip",
-          "sha256": "57b195c89bbea2b31266c3339abd1b39e15e3aa326863fcb32e4b2149b376a29"
+          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.3.2/stalwart-x86_64-pc-windows-msvc.zip",
+          "sha256": "8a1684a48ee6ea7de04218f1e02f8ce0c3a55cb4dc74e4aa27838ba056d4cac3"
         },
         "linux/amd64": {
-          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.2.4/stalwart-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "4e81b666be57e99945b151de8dfca69c491e0feba64b8af98485a520acc5dc7d"
+          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.3.2/stalwart-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "93f67daa04f446db3ed077549e116f0aa8cd25e23fc8d26616fcfcdc5c56aa45"
         },
         "linux/arm64": {
-          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.2.4/stalwart-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "bb185799bd07d8c0b5f70b9505872f1916b8e10b805a794733e129e9cf9b8ed4"
+          "url": "https://github.com/stalwartlabs/stalwart/releases/download/v1.3.2/stalwart-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "b5d5b44c1280932595ca14d01ce7114dff4c6c5a51c52fc487ef7a63cbf916f9"
         }
       }
     },
