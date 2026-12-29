@@ -29,7 +29,11 @@ type AccessShieldConfig struct {
 	HasTelegramToken    bool   `json:"has_telegram_token"`
 	TelegramChatID      string `json:"telegram_chat_id"`
 	TelegramNotifyLogin bool   `json:"telegram_notify_login"`
-	EphemeralTTLMin     int    `json:"ephemeral_ttl_min"`
+	EphemeralTTLMin     int    `json:"ephemeral_ttl_min"` // 0 = indefinite (open until manually closed)
+	PortLockEnabled     bool   `json:"port_lock_enabled"`
+	PortLockPortsCSV    string `json:"port_lock_ports_csv"`
+	BreakGlassIPsCSV    string `json:"break_glass_ips_csv"`
+	PortLockConfirmed   bool   `json:"port_lock_confirmed"`
 	UpdatedAt           string `json:"updated_at"`
 }
 
@@ -46,7 +50,10 @@ type AccessShieldUpdate struct {
 	TelegramBotToken    string `json:"telegram_bot_token,omitempty"`
 	TelegramChatID      string `json:"telegram_chat_id"`
 	TelegramNotifyLogin bool   `json:"telegram_notify_login"`
-	EphemeralTTLMin     int    `json:"ephemeral_ttl_min"`
+	EphemeralTTLMin     int    `json:"ephemeral_ttl_min"` // 0 = indefinite (until closed from Telegram/Panel)
+	PortLockEnabled     bool   `json:"port_lock_enabled"`
+	PortLockPortsCSV    string `json:"port_lock_ports_csv"`
+	BreakGlassIPsCSV    string `json:"break_glass_ips_csv"`
 }
 
 // EphemeralTunnelState describes an active on-demand knock-to-open panel tunnel.
@@ -108,22 +115,29 @@ func (h *HostingService) GetAccessShieldConfig(ctx context.Context) (*AccessShie
 
 func (h *HostingService) reloadAccessShieldConfig(ctx context.Context) (*AccessShieldConfig, error) {
 	var cfg AccessShieldConfig
-	var stEn, ipEn, tunOnly, tgEn, tgNotif int
+	var stEn, ipEn, tunOnly, tgEn, tgNotif, plEn, plConf int
 	var tokEnc string
 	err := h.store.Reader.QueryRowContext(ctx, `
 		SELECT stealth_enabled, stealth_path, stealth_drop_mode, ip_whitelist_enabled,
 		       ip_whitelist_csv, country_whitelist_csv, tunnel_only_mode,
 		       telegram_enabled, telegram_bot_token_enc, telegram_chat_id, telegram_notify_login,
-		       ephemeral_ttl_min, updated_at
+		       ephemeral_ttl_min, port_lock_enabled, port_lock_ports_csv, break_glass_ips_csv,
+		       port_lock_confirmed, updated_at
 		FROM panel_access_shield WHERE id = 1
 	`).Scan(
 		&stEn, &cfg.StealthPath, &cfg.StealthDropMode, &ipEn,
 		&cfg.IPWhitelistCSV, &cfg.CountryWhitelistCSV, &tunOnly,
 		&tgEn, &tokEnc, &cfg.TelegramChatID, &tgNotif,
-		&cfg.EphemeralTTLMin, &cfg.UpdatedAt,
+		&cfg.EphemeralTTLMin, &plEn, &cfg.PortLockPortsCSV, &cfg.BreakGlassIPsCSV,
+		&plConf, &cfg.UpdatedAt,
 	)
 	if err != nil {
-		return &AccessShieldConfig{StealthDropMode: "404", EphemeralTTLMin: 30, TelegramNotifyLogin: true}, nil
+		return &AccessShieldConfig{
+			StealthDropMode:     "404",
+			EphemeralTTLMin:     0,
+			TelegramNotifyLogin: true,
+			PortLockPortsCSV:    DetectDefaultLockPorts(8443),
+		}, nil
 	}
 	cfg.StealthEnabled = stEn == 1
 	cfg.IPWhitelistEnabled = ipEn == 1
@@ -131,8 +145,13 @@ func (h *HostingService) reloadAccessShieldConfig(ctx context.Context) (*AccessS
 	cfg.TelegramEnabled = tgEn == 1
 	cfg.HasTelegramToken = strings.TrimSpace(tokEnc) != ""
 	cfg.TelegramNotifyLogin = tgNotif == 1
-	if cfg.EphemeralTTLMin < 5 {
-		cfg.EphemeralTTLMin = 30
+	cfg.PortLockEnabled = plEn == 1
+	cfg.PortLockConfirmed = plConf == 1
+	if cfg.EphemeralTTLMin < 0 {
+		cfg.EphemeralTTLMin = 0
+	}
+	if strings.TrimSpace(cfg.PortLockPortsCSV) == "" {
+		cfg.PortLockPortsCSV = DetectDefaultLockPorts(8443)
 	}
 	if cfg.StealthDropMode != "drop" {
 		cfg.StealthDropMode = "404"
@@ -147,6 +166,8 @@ func (h *HostingService) reloadAccessShieldConfig(ctx context.Context) (*AccessS
 
 // SaveAccessShieldConfig validates and persists Panel Access Shield settings (encrypting Telegram Bot Token via Vault).
 func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessShieldUpdate) (*AccessShieldConfig, error) {
+	prevCfg, _ := h.GetAccessShieldConfig(ctx)
+
 	stealthPath := NormalizeStealthPath(upd.StealthPath)
 	if upd.StealthEnabled && stealthPath == "" {
 		return nil, errors.New("stealth path is required when Stealth Path Gate is enabled (e.g. /secret-door-42)")
@@ -155,33 +176,44 @@ func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessS
 	if upd.StealthDropMode == "drop" {
 		dropMode = "drop"
 	}
+	// 0 = indefinite (open until closed from Telegram/Panel); otherwise 5..240 minutes
 	ttl := upd.EphemeralTTLMin
-	if ttl < 5 {
+	if ttl < 0 {
+		ttl = 0
+	} else if ttl > 0 && ttl < 5 {
 		ttl = 5
-	}
-	if ttl > 240 {
+	} else if ttl > 240 {
 		ttl = 240
 	}
 
 	// Validate IP/CIDR entries when IP Whitelist is enabled
-	cleanIPs := []string{}
-	for _, part := range strings.Split(upd.IPWhitelistCSV, ",") {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			continue
-		}
-		if strings.Contains(p, "/") {
-			if _, _, err := net.ParseCIDR(p); err != nil {
-				return nil, fmt.Errorf("invalid CIDR in IP whitelist: %q", p)
-			}
-		} else if net.ParseIP(p) == nil {
-			return nil, fmt.Errorf("invalid IP address in whitelist: %q", p)
-		}
-		cleanIPs = append(cleanIPs, p)
+	cleanIPs, err := ParseIPListCSV(upd.IPWhitelistCSV)
+	if err != nil {
+		return nil, fmt.Errorf("invalid IP whitelist entry: %w", err)
 	}
 	if upd.IPWhitelistEnabled && len(cleanIPs) == 0 {
 		return nil, errors.New("at least one IP or CIDR must be listed when IP Whitelist is enabled")
 	}
+
+	// Validate Break-Glass IPs (always-open emergency admin IPs)
+	cleanBreakGlassIPs, err := ParseIPListCSV(upd.BreakGlassIPsCSV)
+	if err != nil {
+		return nil, fmt.Errorf("invalid break-glass IP/CIDR: %w", err)
+	}
+
+	// Normalize Port-Lock ports list
+	rawPortsCSV := strings.TrimSpace(upd.PortLockPortsCSV)
+	if rawPortsCSV == "" && prevCfg != nil && strings.TrimSpace(prevCfg.PortLockPortsCSV) != "" {
+		rawPortsCSV = prevCfg.PortLockPortsCSV
+	}
+	if rawPortsCSV == "" {
+		rawPortsCSV = DetectDefaultLockPorts(8443)
+	}
+	parsedPorts, err := ParsePortListCSV(rawPortsCSV)
+	if err != nil {
+		return nil, err
+	}
+	cleanPortsCSV := FormatPortListCSV(parsedPorts)
 
 	// Normalize country codes (ISO-2 uppercase)
 	cleanCountries := []string{}
@@ -208,6 +240,33 @@ func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessS
 		}
 	}
 
+	// Normalize multi-admin Telegram Chat IDs
+	cleanChatIDs := strings.Join(ParseAuthorizedChatIDs(upd.TelegramChatID), ", ")
+	if cleanChatIDs == "" && strings.TrimSpace(upd.TelegramChatID) != "" {
+		// Keep raw value only when PortLock is off, otherwise ValidatePortLockActivation rejects it
+		cleanChatIDs = strings.TrimSpace(upd.TelegramChatID)
+	}
+
+	// Pre-flight validation before allowing Port-Lock Mode!
+	if upd.PortLockEnabled {
+		if err := ValidatePortLockActivation(upd.TelegramEnabled, strings.TrimSpace(tokEnc) != "", cleanChatIDs, cleanPortsCSV); err != nil {
+			return nil, err
+		}
+	}
+
+	// Determine whether Port-Lock Safe-Mode (5-min Telegram confirmation) must trigger
+	needSafeMode := false
+	keepConfirmed := false
+	if upd.PortLockEnabled {
+		if prevCfg == nil || !prevCfg.PortLockEnabled || !prevCfg.PortLockConfirmed {
+			needSafeMode = true
+		} else if prevCfg.PortLockPortsCSV != cleanPortsCSV || prevCfg.BreakGlassIPsCSV != strings.Join(cleanBreakGlassIPs, ", ") || prevCfg.TelegramChatID != cleanChatIDs {
+			needSafeMode = true
+		} else {
+			keepConfirmed = true
+		}
+	}
+
 	b2i := func(b bool) int {
 		if b {
 			return 1
@@ -215,36 +274,65 @@ func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessS
 		return 0
 	}
 
-	_, err := h.store.Writer.ExecContext(ctx, `
+	_, err = h.store.Writer.ExecContext(ctx, `
 		UPDATE panel_access_shield SET
 			stealth_enabled = ?, stealth_path = ?, stealth_drop_mode = ?,
 			ip_whitelist_enabled = ?, ip_whitelist_csv = ?, country_whitelist_csv = ?,
 			tunnel_only_mode = ?, telegram_enabled = ?, telegram_bot_token_enc = ?,
 			telegram_chat_id = ?, telegram_notify_login = ?, ephemeral_ttl_min = ?,
+			port_lock_enabled = ?, port_lock_ports_csv = ?, break_glass_ips_csv = ?,
+			port_lock_confirmed = ?,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = 1
 	`,
 		b2i(upd.StealthEnabled), stealthPath, dropMode,
 		b2i(upd.IPWhitelistEnabled), strings.Join(cleanIPs, ","), strings.Join(cleanCountries, ","),
 		b2i(upd.TunnelOnlyMode), b2i(upd.TelegramEnabled), tokEnc,
-		strings.TrimSpace(upd.TelegramChatID), b2i(upd.TelegramNotifyLogin), ttl,
+		cleanChatIDs, b2i(upd.TelegramNotifyLogin), ttl,
+		b2i(upd.PortLockEnabled), cleanPortsCSV, strings.Join(cleanBreakGlassIPs, ", "),
+		b2i(keepConfirmed),
 	)
 	if err != nil {
 		return nil, err
 	}
-	return h.reloadAccessShieldConfig(ctx)
+	saved, err := h.reloadAccessShieldConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Apply OS Firewall transition for Port-Lock Mode
+	if upd.PortLockEnabled && needSafeMode {
+		if err := h.StartPortLockSafeMode(ctx); err != nil {
+			return nil, err
+		}
+		saved, _ = h.reloadAccessShieldConfig(ctx)
+	} else if !upd.PortLockEnabled && prevCfg != nil && prevCfg.PortLockEnabled {
+		// Operator explicitly disabled Port-Lock Mode -> stop Safe-Mode timer and re-open all locked ports
+		portLockMu.Lock()
+		if safeModeTimer != nil {
+			safeModeTimer.Stop()
+			safeModeTimer = nil
+		}
+		safeModeExpiresAt = time.Time{}
+		portLockMu.Unlock()
+		_ = h.UnlockManagedPorts(ctx, "disabled-in-panel")
+	}
+
+	return saved, nil
 }
 
-// ResetAccessShield disables all panel lockout gates (used by `tulpar unlock` CLI emergency recovery).
+// ResetAccessShield disables all panel lockout gates & Port-Lock Mode (used by `tulpar unlock` CLI emergency recovery).
 func (h *HostingService) ResetAccessShield(ctx context.Context) error {
 	_, err := h.store.Writer.ExecContext(ctx, `
 		UPDATE panel_access_shield SET
 			stealth_enabled = 0, ip_whitelist_enabled = 0, country_whitelist_csv = '', tunnel_only_mode = 0,
+			port_lock_enabled = 0, port_lock_confirmed = 0,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = 1
 	`)
 	if err == nil {
 		_, _ = h.reloadAccessShieldConfig(ctx)
+		_ = h.UnlockManagedPorts(ctx, "cli-unlock")
 	}
 	return err
 }
@@ -335,11 +423,14 @@ func GetEphemeralTunnelState() EphemeralTunnelState {
 	return ephemeralProc.state
 }
 
-// OpenEphemeralPanelTunnel starts a temporary knock-to-open Cloudflare Quick Tunnel to the panel's local port
-// with automatic TTL shutdown and a random gate token.
+// OpenEphemeralPanelTunnel starts a knock-to-open Cloudflare Quick Tunnel to the panel's local port
+// with optional TTL shutdown (ttlMin == 0 keeps it open until manually closed) and synchronized port unlock when Port-Lock is enabled.
 func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPanelURL string, ttlMin int, triggerSource string) (EphemeralTunnelState, error) {
-	if ttlMin < 5 {
-		ttlMin = 30
+	if ttlMin < 0 {
+		ttlMin = 0
+	}
+	if ttlMin > 0 && ttlMin < 5 {
+		ttlMin = 5
 	}
 	if ttlMin > 240 {
 		ttlMin = 240
@@ -348,12 +439,23 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		localPanelURL = "http://127.0.0.1:9090"
 	}
 
-	// Close any previous ephemeral tunnel first
-	h.CloseEphemeralPanelTunnel("replaced by new session")
+	// Close any previous ephemeral tunnel process without re-locking ports unnecessarily
+	h.closeEphemeralProcOnly()
+
+	// If Port-Lock Mode is enabled, open the configured management ports while the tunnel session is active!
+	cfg, _ := h.GetAccessShieldConfig(ctx)
+	if cfg != nil && cfg.PortLockEnabled {
+		if err := h.UnlockManagedPorts(ctx, triggerSource); err != nil {
+			return EphemeralTunnelState{}, fmt.Errorf("unlock managed ports: %w", err)
+		}
+	}
 
 	gateToken := randHex(16)
 	now := time.Now().UTC()
-	exp := now.Add(time.Duration(ttlMin) * time.Minute)
+	expiresAtStr := ""
+	if ttlMin > 0 {
+		expiresAtStr = now.Add(time.Duration(ttlMin) * time.Minute).Format(time.RFC3339)
+	}
 
 	// Locate or download cloudflared binary in TulparOS isolated bin directory
 	binPath := ""
@@ -377,13 +479,16 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 			GateToken:     gateToken,
 			TriggerSource: triggerSource,
 			StartedAt:     now.Format(time.RFC3339),
-			ExpiresAt:     exp.Format(time.RFC3339),
+			ExpiresAt:     expiresAtStr,
 			TTLMinutes:    ttlMin,
 			Simulated:     true,
 		}
-		timer := time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
-			h.CloseEphemeralPanelTunnel("TTL expired")
-		})
+		var timer *time.Timer
+		if ttlMin > 0 {
+			timer = time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
+				h.CloseEphemeralPanelTunnel("TTL expired")
+			})
+		}
 		ephemeralMu.Lock()
 		ephemeralProc = &ephemeralSession{state: st, timer: timer}
 		ephemeralMu.Unlock()
@@ -391,8 +496,13 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	}
 
 	// Spawn real cloudflared quick tunnel: zero account/DNS footprint, instant random *.trycloudflare.com URL!
+	// Pass --no-tls-verify when targeting self-signed local HTTPS (e.g. https://127.0.0.1:8443).
 	runCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(runCtx, binPath, "tunnel", "--url", localPanelURL, "--no-autoupdate")
+	cfArgs := []string{"tunnel", "--url", localPanelURL, "--no-autoupdate"}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(localPanelURL)), "https://") {
+		cfArgs = append(cfArgs, "--no-tls-verify")
+	}
+	cmd := exec.CommandContext(runCtx, binPath, cfArgs...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
@@ -420,13 +530,19 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	var publicURL string
 	select {
 	case publicURL = <-urlCh:
-	case <-time.After(18 * time.Second):
+	case <-time.After(22 * time.Second):
 		cancel()
 		_ = cmd.Wait()
+		if cfg != nil && cfg.PortLockEnabled {
+			_ = h.LockManagedPorts(context.Background())
+		}
 		return EphemeralTunnelState{}, errors.New("timed out waiting for Cloudflare Quick Tunnel URL")
 	case <-ctx.Done():
 		cancel()
 		_ = cmd.Wait()
+		if cfg != nil && cfg.PortLockEnabled {
+			_ = h.LockManagedPorts(context.Background())
+		}
 		return EphemeralTunnelState{}, ctx.Err()
 	}
 
@@ -437,13 +553,16 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		GateToken:     gateToken,
 		TriggerSource: triggerSource,
 		StartedAt:     now.Format(time.RFC3339),
-		ExpiresAt:     exp.Format(time.RFC3339),
+		ExpiresAt:     expiresAtStr,
 		TTLMinutes:    ttlMin,
 		Simulated:     false,
 	}
-	timer := time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
-		h.CloseEphemeralPanelTunnel("TTL expired")
-	})
+	var timer *time.Timer
+	if ttlMin > 0 {
+		timer = time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
+			h.CloseEphemeralPanelTunnel("TTL expired")
+		})
+	}
 
 	ephemeralMu.Lock()
 	ephemeralProc = &ephemeralSession{state: st, cancel: cancel, timer: timer, cmd: cmd}
@@ -464,8 +583,7 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	return st, nil
 }
 
-// CloseEphemeralPanelTunnel immediately kills the temporary panel tunnel process and invalidates its gate token.
-func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
+func (h *HostingService) closeEphemeralProcOnly() bool {
 	ephemeralMu.Lock()
 	sess := ephemeralProc
 	ephemeralProc = nil
@@ -479,6 +597,22 @@ func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
 	if sess.cancel != nil {
 		sess.cancel()
 	}
-	_ = reason
 	return true
+}
+
+// CloseEphemeralPanelTunnel immediately kills the temporary panel tunnel process, invalidates its gate token,
+// and re-locks managed firewall ports when Port-Lock Mode is enabled.
+func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
+	closed := h.closeEphemeralProcOnly()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cfg, _ := h.GetAccessShieldConfig(ctx)
+	if cfg != nil && cfg.PortLockEnabled {
+		_ = h.LockManagedPorts(ctx)
+		if !closed {
+			closed = true
+		}
+	}
+	_ = reason
+	return closed
 }

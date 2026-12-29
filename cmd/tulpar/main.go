@@ -26,6 +26,7 @@ import (
 	"github.com/ysfkarakaya/tulparos/internal/db"
 	"github.com/ysfkarakaya/tulparos/internal/installer"
 	"github.com/ysfkarakaya/tulparos/internal/metrics"
+	"github.com/ysfkarakaya/tulparos/internal/modules"
 	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 	"github.com/ysfkarakaya/tulparos/internal/plugin/phpmyadmin"
 	"github.com/ysfkarakaya/tulparos/internal/plugin/webmail"
@@ -77,27 +78,45 @@ func newUnlockCmd() *cobra.Command {
 	var dataDir string
 	cmd := &cobra.Command{
 		Use:   "unlock",
-		Short: "Emergency recovery: disable Panel Access Shield (Stealth Path, IP Whitelist, Country Filter, Tunnel-Only)",
+		Short: "Emergency recovery: disable Panel Access Shield & re-open all Telegram-locked firewall ports",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := config.DefaultConfig()
 			if dataDir != "" {
 				cfg.DataDir = dataDir
+			} else if _, err := os.Stat(cfg.DBPath()); os.IsNotExist(err) {
+				// Auto-detect default installed data dir (e.g. /opt/tulparos/data) when invoked from console
+				nativeData := filepath.Join(osadapter.NewNative().DefaultRootDir(), "data")
+				if _, sErr := os.Stat(filepath.Join(nativeData, "tulpar.db")); sErr == nil {
+					cfg.DataDir = nativeData
+				}
 			}
 			store, err := db.Open(cfg.DBPath())
 			if err != nil {
 				return fmt.Errorf("open database: %w", err)
 			}
 			defer func() { _ = store.Close() }()
+
+			var savedPortsCSV string
+			_ = store.Reader.QueryRowContext(cmd.Context(), `SELECT port_lock_ports_csv FROM panel_access_shield WHERE id = 1`).Scan(&savedPortsCSV)
+			if strings.TrimSpace(savedPortsCSV) == "" {
+				savedPortsCSV = modules.DetectDefaultLockPorts(8443)
+			}
+			ports, _ := modules.ParsePortListCSV(savedPortsCSV + "," + modules.DetectDefaultLockPorts(8443))
+
 			_, err = store.Writer.ExecContext(cmd.Context(), `
 				UPDATE panel_access_shield SET
 					stealth_enabled = 0, ip_whitelist_enabled = 0, country_whitelist_csv = '', tunnel_only_mode = 0,
+					port_lock_enabled = 0, port_lock_confirmed = 0,
 					updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 				WHERE id = 1
 			`)
 			if err != nil {
 				return err
 			}
-			fmt.Println("TulparOS Access Shield unlocked cleanly (Stealth Path, IP Whitelist, Country Filter & Tunnel-Only disabled).")
+			if fwErr := modules.UnlockPortsViaAdapter(cmd.Context(), osadapter.NewNative(), ports); fwErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: firewall port unlock reported: %v\n", fwErr)
+			}
+			fmt.Printf("TulparOS Access Shield & Port Lock unlocked cleanly! Opened TCP ports: %s\n", modules.FormatPortListCSV(ports))
 			return nil
 		},
 	}

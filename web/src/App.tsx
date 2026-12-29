@@ -80,6 +80,11 @@ function fmtGB(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(1)} GB`;
 }
 
+function fmtMemShort(bytes: number): string {
+  if (bytes < 1073741824) return `${Math.round(bytes / 1048576)} MB`;
+  return fmtGB(bytes);
+}
+
 function fmtRate(kbps: number): string {
   if (kbps >= 1024) return `${(kbps / 1024).toFixed(2)} MB/s`;
   return `${kbps.toFixed(1)} KB/s`;
@@ -1387,6 +1392,36 @@ export function App() {
                       {metrics ? `${fmtGB(metrics.mem_used_bytes)} / ${fmtGB(metrics.mem_total_bytes)}` : '—'}
                     </span>
                   </div>
+                  {metrics && (metrics.mem_balloon_bytes || 0) >= 67108864 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        fontSize: 11,
+                        marginTop: 2,
+                      }}
+                      title={`${metrics.mem_balloon_src || 'Hipervizör Balloon'}: Fiziksel ana makine (sağlayıcı) boşta duran RAM'i geçici olarak geri çekmiş. Uygulamalarının gerçek kullanımı yalnızca ${fmtMemShort(metrics.mem_app_bytes || 0)}.`}
+                    >
+                      <span className="mono" style={{ color: '#10b981' }}>
+                        Bizim: {fmtMemShort(metrics.mem_app_bytes || 0)}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 5,
+                          background: 'rgba(245, 158, 11, 0.14)',
+                          border: '1px solid rgba(245, 158, 11, 0.35)',
+                          color: '#f59e0b',
+                        }}
+                      >
+                        {metrics.mem_balloon_src || 'Balloon'}: {fmtMemShort(metrics.mem_balloon_bytes || 0)}
+                      </span>
+                    </div>
+                  )}
                   <Sparkline values={memSeries} color="#10b981" max={100} />
                 </div>
 

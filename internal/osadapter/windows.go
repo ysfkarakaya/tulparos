@@ -282,18 +282,25 @@ func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	// Remove existing rule with same name to keep idempotent.
 	_ = w.RemoveFirewallRule(ctx, rule.Name)
 
-	cmd := exec.CommandContext(
-		ctx,
-		"netsh", "advfirewall", "firewall", "add", "rule",
-		"name="+rule.Name,
+	args := []string{
+		"advfirewall", "firewall", "add", "rule",
+		"name=" + rule.Name,
 		"dir=in",
-		"action="+action,
-		"protocol="+proto,
-		"localport="+strconv.Itoa(rule.Port),
-	)
+		"action=" + action,
+		"protocol=" + proto,
+		"localport=" + strconv.Itoa(rule.Port),
+	}
+	if src := strings.TrimSpace(rule.SourceIP); src != "" {
+		args = append(args, "remoteip="+src)
+	}
+	cmd := exec.CommandContext(ctx, "netsh", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("netsh add rule %s: %w (%s)", rule.Name, err, strings.TrimSpace(string(out)))
 	}
+	return nil
+}
+
+func (w *NativeAdapter) EnsureFirewallEnabled(_ context.Context) error {
 	return nil
 }
 

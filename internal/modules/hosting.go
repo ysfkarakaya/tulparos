@@ -23,6 +23,7 @@ import (
 	"github.com/ysfkarakaya/tulparos/internal/auth"
 	"github.com/ysfkarakaya/tulparos/internal/core"
 	"github.com/ysfkarakaya/tulparos/internal/db"
+	"github.com/ysfkarakaya/tulparos/internal/osadapter"
 	"github.com/ysfkarakaya/tulparos/internal/secrets"
 )
 
@@ -134,6 +135,7 @@ type CronJob struct {
 type HostingService struct {
 	store      *db.Store
 	vault      *secrets.Vault
+	adapter    osadapter.OSAdapter
 	backupsDir string
 	cfRunner   *CloudflaredManager
 	sandbox    bool
@@ -146,9 +148,17 @@ func NewHostingService(store *db.Store, vault *secrets.Vault, backupsDir string)
 	return &HostingService{
 		store:      store,
 		vault:      vault,
+		adapter:    osadapter.NewSandbox(),
 		backupsDir: backupsDir,
 		cfRunner:   NewCloudflaredManager(binDir, true),
 		sandbox:    true,
+	}
+}
+
+// SetAdapter binds the live or sandbox OSAdapter for firewall & system operations.
+func (h *HostingService) SetAdapter(adapter osadapter.OSAdapter) {
+	if adapter != nil {
+		h.adapter = adapter
 	}
 }
 

@@ -179,6 +179,10 @@ func (s *SandboxAdapter) UnbanIP(_ context.Context, ip string) error {
 	return nil
 }
 
+func (s *SandboxAdapter) EnsureFirewallEnabled(_ context.Context) error {
+	return nil
+}
+
 func (s *SandboxAdapter) EnsureUser(_ context.Context, username string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

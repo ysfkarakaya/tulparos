@@ -116,6 +116,9 @@ export interface SystemMetrics {
   mem_used_bytes: number;
   mem_total_bytes: number;
   mem_percent: number;
+  mem_app_bytes?: number;
+  mem_balloon_bytes?: number;
+  mem_balloon_src?: string;
   disk_used_bytes: number;
   disk_total_bytes: number;
   disk_percent: number;

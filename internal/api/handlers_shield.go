@@ -272,6 +272,14 @@ func (s *Server) accessShieldMiddleware(next http.Handler) http.Handler {
 
 // --- Access Shield & Ephemeral Tunnel API Handlers (Admin Only) ---
 
+func (s *Server) localPanelURL() string {
+	scheme := "http"
+	if s.cfg.TLSEnabled {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://127.0.0.1:%d", scheme, s.cfg.Port)
+}
+
 func (s *Server) handleGetAccessShield(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	if ac.User.Role != core.RoleAdmin {
@@ -284,9 +292,11 @@ func (s *Server) handleGetAccessShield(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"shield":    cfg,
-		"ephemeral": modules.GetEphemeralTunnelState(),
-		"your_ip":   extractClientIP(r),
+		"shield":              cfg,
+		"ephemeral":           modules.GetEphemeralTunnelState(),
+		"port_lock":           s.hostingSvc.GetPortLockState(r.Context()),
+		"detected_lock_ports": modules.DetectDefaultLockPorts(s.cfg.Port),
+		"your_ip":             extractClientIP(r),
 	})
 }
 
@@ -319,10 +329,11 @@ func (s *Server) handleSaveAccessShield(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.access_shield_updated",
-		fmt.Sprintf("stealth=%v ip_wl=%v tg=%v", cfg.StealthEnabled, cfg.IPWhitelistEnabled, cfg.TelegramEnabled), r.RemoteAddr, "")
+		fmt.Sprintf("stealth=%v ip_wl=%v tg=%v port_lock=%v ports=%s", cfg.StealthEnabled, cfg.IPWhitelistEnabled, cfg.TelegramEnabled, cfg.PortLockEnabled, cfg.PortLockPortsCSV), r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"shield":    cfg,
 		"ephemeral": modules.GetEphemeralTunnelState(),
+		"port_lock": s.hostingSvc.GetPortLockState(r.Context()),
 	})
 }
 
@@ -333,22 +344,26 @@ func (s *Server) handleOpenEphemeralTunnel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		TTLMinutes int `json:"ttl_minutes"`
+		TTLMinutes *int `json:"ttl_minutes"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context())
-	ttl := req.TTLMinutes
-	if ttl <= 0 && cfg != nil {
+	ttl := 0
+	if req.TTLMinutes != nil {
+		ttl = *req.TTLMinutes
+	} else if cfg != nil {
 		ttl = cfg.EphemeralTTLMin
 	}
-	panelURL := fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
-	st, err := s.hostingSvc.OpenEphemeralPanelTunnel(r.Context(), panelURL, ttl, "panel-ui")
+	st, err := s.hostingSvc.OpenEphemeralPanelTunnel(r.Context(), s.localPanelURL(), ttl, "panel-ui")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.ephemeral_tunnel_opened", st.PublicURL, r.RemoteAddr, "")
-	writeJSON(w, http.StatusOK, map[string]any{"ephemeral": st})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ephemeral": st,
+		"port_lock": s.hostingSvc.GetPortLockState(r.Context()),
+	})
 }
 
 func (s *Server) handleCloseEphemeralTunnel(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +374,10 @@ func (s *Server) handleCloseEphemeralTunnel(w http.ResponseWriter, r *http.Reque
 	}
 	s.hostingSvc.CloseEphemeralPanelTunnel("panel-ui")
 	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.ephemeral_tunnel_closed", "ephemeral", r.RemoteAddr, "")
-	writeJSON(w, http.StatusOK, map[string]any{"ephemeral": modules.GetEphemeralTunnelState()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ephemeral": modules.GetEphemeralTunnelState(),
+		"port_lock": s.hostingSvc.GetPortLockState(r.Context()),
+	})
 }
 
 func (s *Server) handleTestTelegramGuard(w http.ResponseWriter, r *http.Request) {

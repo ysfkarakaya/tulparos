@@ -128,6 +128,37 @@ func (l *NativeAdapter) RestartService(ctx context.Context, name string) error {
 	return exec.CommandContext(ctx, "systemctl", "restart", name+".service").Run()
 }
 
+func deleteUFWGlobalPortRules(ctx context.Context, port int, proto string) {
+	out, err := exec.CommandContext(ctx, "ufw", "status", "numbered").Output()
+	if err != nil {
+		return
+	}
+	target := fmt.Sprintf("%d/%s", port, proto)
+	var nums []string
+	for _, line := range strings.Split(string(out), "\n") {
+		start := strings.Index(line, "[")
+		end := strings.Index(line, "]")
+		if start < 0 || end <= start {
+			continue
+		}
+		num := strings.TrimSpace(line[start+1 : end])
+		rest := strings.TrimSpace(line[end+1:])
+		if idx := strings.Index(rest, "#"); idx >= 0 {
+			rest = strings.TrimSpace(rest[:idx])
+		}
+		fields := strings.Fields(rest)
+		if len(fields) < 4 || fields[0] != target {
+			continue
+		}
+		if strings.Contains(rest, "Anywhere") {
+			nums = append(nums, num)
+		}
+	}
+	for i := len(nums) - 1; i >= 0; i-- {
+		_ = exec.CommandContext(ctx, "ufw", "--force", "delete", nums[i]).Run()
+	}
+}
+
 func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error {
 	if _, err := exec.LookPath("ufw"); err != nil {
 		return nil // ufw not installed on host; skip gracefully
@@ -140,10 +171,54 @@ func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	if strings.EqualFold(rule.Action, "deny") {
 		action = "deny"
 	}
-	spec := fmt.Sprintf("%d/%s", rule.Port, proto)
-	cmd := exec.CommandContext(ctx, "ufw", action, spec, "comment", rule.Name)
+	srcIP := strings.TrimSpace(rule.SourceIP)
+	// UFW skips inserting a global DENY/ALLOW rule if an opposite global Anywhere rule already exists for the same port/proto.
+	// Clear conflicting global Anywhere rules first so Port-Lock DENY and Unlock ALLOW always take effect on both IPv4 and IPv6.
+	if rule.InsertTop && srcIP == "" {
+		deleteUFWGlobalPortRules(ctx, rule.Port, proto)
+	}
+	var args []string
+	if rule.InsertTop {
+		args = append(args, "insert", "1")
+	}
+	args = append(args, action)
+	if srcIP != "" {
+		args = append(args, "from", srcIP, "to", "any", "port", strconv.Itoa(rule.Port), "proto", proto)
+	} else if rule.InsertTop {
+		args = append(args, "proto", proto, "to", "any", "port", strconv.Itoa(rule.Port))
+	} else {
+		args = append(args, fmt.Sprintf("%d/%s", rule.Port, proto))
+	}
+	args = append(args, "comment", rule.Name)
+	cmd := exec.CommandContext(ctx, "ufw", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ufw %s %s: %w (%s)", action, spec, err, strings.TrimSpace(string(out)))
+		if rule.InsertTop && strings.Contains(strings.ToLower(string(out)), "invalid position") {
+			fallback := append([]string{}, args[2:]...)
+			if out2, err2 := exec.CommandContext(ctx, "ufw", fallback...).CombinedOutput(); err2 != nil {
+				return fmt.Errorf("ufw %s %d/%s: %w (%s)", action, rule.Port, proto, err2, strings.TrimSpace(string(out2)))
+			}
+			return nil
+		}
+		return fmt.Errorf("ufw %s %d/%s: %w (%s)", action, rule.Port, proto, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
+	if _, err := exec.LookPath("ufw"); err != nil {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "ufw", "status").Output()
+	if err == nil && strings.Contains(strings.ToLower(string(out)), "status: active") {
+		return nil
+	}
+	_ = exec.CommandContext(ctx, "ufw", "default", "deny", "incoming").Run()
+	_ = exec.CommandContext(ctx, "ufw", "default", "allow", "outgoing").Run()
+	for _, spec := range []string{"80/tcp", "443/tcp", "25/tcp", "465/tcp", "587/tcp", "993/tcp", "53/tcp", "53/udp"} {
+		_ = exec.CommandContext(ctx, "ufw", "allow", spec, "comment", "TulparOS-Hosting-Base").Run()
+	}
+	if enOut, enErr := exec.CommandContext(ctx, "ufw", "--force", "enable").CombinedOutput(); enErr != nil {
+		return fmt.Errorf("ufw enable: %w (%s)", enErr, strings.TrimSpace(string(enOut)))
 	}
 	return nil
 }

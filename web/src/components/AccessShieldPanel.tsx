@@ -179,7 +179,24 @@ interface ShieldConfig {
   has_telegram_token: boolean;
   telegram_chat_id: string;
   telegram_notify_login: boolean;
-  ephemeral_ttl_min: number;
+  ephemeral_ttl_min: number; // 0 = kapatılana kadar açık (süresiz)
+  port_lock_enabled: boolean;
+  port_lock_ports_csv: string;
+  break_glass_ips_csv: string;
+  port_lock_confirmed: boolean;
+}
+
+interface PortLockState {
+  enabled: boolean;
+  confirmed: boolean;
+  safe_mode_pending: boolean;
+  safe_mode_expires_at?: string;
+  ports_locked: boolean;
+  unlocked_by?: string;
+  unlocked_at?: string;
+  ports: number[];
+  break_glass_ips: string[];
+  last_error?: string;
 }
 
 interface EphemeralState {
@@ -207,19 +224,40 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
     has_telegram_token: false,
     telegram_chat_id: '',
     telegram_notify_login: true,
-    ephemeral_ttl_min: 30,
+    ephemeral_ttl_min: 0,
+    port_lock_enabled: false,
+    port_lock_ports_csv: '21,22,2022,8443,25416',
+    break_glass_ips_csv: '',
+    port_lock_confirmed: false,
   });
   const [tgToken, setTgToken] = useState('');
   const [ephemeral, setEphemeral] = useState<EphemeralState>({ active: false });
+  const [portLock, setPortLock] = useState<PortLockState>({
+    enabled: false,
+    confirmed: false,
+    safe_mode_pending: false,
+    ports_locked: false,
+    ports: [],
+    break_glass_ips: [],
+  });
+  const [detectedPorts, setDetectedPorts] = useState('21,22,2022,8443,25416');
   const [magicLink, setMagicLink] = useState<string>('');
   const [yourIP, setYourIP] = useState('127.0.0.1');
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await api<{ shield: ShieldConfig; ephemeral: EphemeralState; your_ip: string }>('/api/v1/security/shield');
+      const res = await api<{
+        shield: ShieldConfig;
+        ephemeral: EphemeralState;
+        port_lock?: PortLockState;
+        detected_lock_ports?: string;
+        your_ip: string;
+      }>('/api/v1/security/shield');
       setCfg(res.shield);
       setEphemeral(res.ephemeral || { active: false });
+      if (res.port_lock) setPortLock(res.port_lock);
+      if (res.detected_lock_ports) setDetectedPorts(res.detected_lock_ports);
       if (res.your_ip) setYourIP(res.your_ip);
     } catch {
       // ignore
@@ -248,13 +286,18 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
 
   const saveAll = () =>
     run('save', async () => {
-      const res = await api<{ shield: ShieldConfig; ephemeral: EphemeralState }>('/api/v1/security/shield', {
+      const res = await api<{ shield: ShieldConfig; ephemeral: EphemeralState; port_lock?: PortLockState }>('/api/v1/security/shield', {
         method: 'PUT',
         body: JSON.stringify({ ...cfg, telegram_bot_token: tgToken }),
       });
       setCfg(res.shield);
+      if (res.port_lock) setPortLock(res.port_lock);
       setTgToken('');
-      onToast('Panel Giriş Kalkanı ve Telegram ayarları kaydedildi.');
+      if (res.port_lock?.safe_mode_pending) {
+        onToast('Port Kilidi Safe Mode ile açıldı! Kalıcı olması için 5 dk içinde Telegram üzerinden onaylayın.');
+      } else {
+        onToast('Panel Giriş Kalkanı ve Telegram ayarları kaydedildi.');
+      }
     });
 
   const appendMyIP = () => {
@@ -265,6 +308,17 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
     if (!existing.includes(yourIP)) {
       existing.push(yourIP);
       setCfg((p) => ({ ...p, ip_whitelist_csv: existing.join(', ') }));
+    }
+  };
+
+  const appendMyBreakGlassIP = () => {
+    const existing = cfg.break_glass_ips_csv
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existing.includes(yourIP)) {
+      existing.push(yourIP);
+      setCfg((p) => ({ ...p, break_glass_ips_csv: existing.join(', ') }));
     }
   };
 
@@ -312,14 +366,15 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                 disabled={busy !== null}
                 onClick={() =>
                   void run('close-eph', async () => {
-                    const res = await api<{ ephemeral: EphemeralState }>('/api/v1/security/ephemeral-tunnel/close', { method: 'POST' });
+                    const res = await api<{ ephemeral: EphemeralState; port_lock?: PortLockState }>('/api/v1/security/ephemeral-tunnel/close', { method: 'POST' });
                     setEphemeral(res.ephemeral);
-                    onToast('Geçici panel tüneli kapatıldı.');
+                    if (res.port_lock) setPortLock(res.port_lock);
+                    onToast(cfg.port_lock_enabled ? 'Tünel kapatıldı ve yönetim portları tekrar kilitlendi.' : 'Geçici panel tüneli kapatıldı.');
                   })
                 }
               >
                 {busy === 'close-eph' ? <Loader2 size={12} className="t-spin" /> : <Power size={12} />}
-                <span>Tüneli Kapat</span>
+                <span>{cfg.port_lock_enabled ? 'Tüneli & Portları Kapat' : 'Tüneli Kapat'}</span>
               </button>
             ) : (
               <button
@@ -328,21 +383,51 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                 disabled={busy !== null}
                 onClick={() =>
                   void run('open-eph', async () => {
-                    const res = await api<{ ephemeral: EphemeralState }>('/api/v1/security/ephemeral-tunnel/open', {
+                    const res = await api<{ ephemeral: EphemeralState; port_lock?: PortLockState }>('/api/v1/security/ephemeral-tunnel/open', {
                       method: 'POST',
                       body: JSON.stringify({ ttl_minutes: cfg.ephemeral_ttl_min }),
                     });
                     setEphemeral(res.ephemeral);
-                    onToast('Geçici Cloudflare Panel Tüneli açıldı!');
+                    if (res.port_lock) setPortLock(res.port_lock);
+                    onToast(cfg.port_lock_enabled ? 'Cloudflare Tüneli ve yönetim portları açıldı!' : 'Geçici Cloudflare Panel Tüneli açıldı!');
                   })
                 }
               >
                 {busy === 'open-eph' ? <Loader2 size={12} className="t-spin" /> : <Zap size={12} />}
-                <span>Geçici Tünel Aç ({cfg.ephemeral_ttl_min} dk)</span>
+                <span>
+                  {cfg.ephemeral_ttl_min === 0 ? 'Tünel Aç (Süresiz)' : `Geçici Tünel Aç (${cfg.ephemeral_ttl_min} dk)`}
+                </span>
               </button>
             )}
           </div>
         </div>
+
+        {portLock.safe_mode_pending && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 14px',
+              borderRadius: 9,
+              border: '1px solid rgba(245,158,11,0.5)',
+              background: 'rgba(245,158,11,0.1)',
+              fontSize: 12.5,
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <ShieldAlert size={15} color="#f59e0b" />
+              <span>
+                <strong>Safe Mode Onayı Bekleniyor:</strong> Telegram botuna gönderilen onay butonuna 5 dk içinde basmazsan port kilidi otomatik geri alınır.
+              </span>
+            </span>
+            <button type="button" className="btn" onClick={() => void load()}>
+              <RefreshCw size={12} /> Durumu Yenile
+            </button>
+          </div>
+        )}
 
         {ephemeral.active && ephemeral.access_url && (
           <div
@@ -362,10 +447,12 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
               <CheckCircle2 size={15} color="var(--status-ok)" />
               <strong className="mono">{ephemeral.public_url}</strong>
               <span className="badge mono">{ephemeral.simulated ? 'simülasyon' : 'canlı cloudflared'}</span>
-              {ephemeral.expires_at && (
+              {ephemeral.expires_at ? (
                 <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                   Bitiş: {new Date(ephemeral.expires_at).toLocaleTimeString()}
                 </span>
+              ) : (
+                <span className="badge mono">Kapatılana kadar açık</span>
               )}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -573,7 +660,7 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
           <div className="form-grid-2">
             <label className="field">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <FieldLabel label="Yetkili Telegram Chat ID" />
+                <FieldLabel label="Yetkili Telegram Chat ID'leri (virgülle çoklu)" />
                 <button
                   type="button"
                   className="link-btn mono"
@@ -590,33 +677,113 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                         setCfg((p) => ({ ...p, telegram_chat_id: res.chat_id, telegram_enabled: true }));
                       }
                       setTgToken('');
-                      onToast(`Chat ID otomatik yakalandı: ${res.chat_id} (${res.sender})`);
+                      onToast(`Chat ID yakalandı ve yetkili listesine eklendi: ${res.chat_id} (${res.sender})`);
                     })
                   }
                   title="Önce Telegram'da botuna /start yaz, sonra bu butona bas"
                 >
                   {busy === 'detect-chat' ? <Loader2 size={11} className="t-spin" /> : <Radar size={11} />}
-                  <span>Chat ID'mi Yakala</span>
+                  <span>Chat ID Yakala</span>
                 </button>
               </div>
               <input
                 className="input mono"
-                placeholder="Önce bota /start yaz → Yakala"
+                placeholder="123456789, 987654321"
                 value={cfg.telegram_chat_id}
                 onChange={(e) => setCfg((p) => ({ ...p, telegram_chat_id: e.target.value }))}
               />
             </label>
-            <label className="field">
-              <FieldLabel label="Otomatik Kapanış Süresi (dk)" />
-              <input
-                className="input mono"
-                type="number"
-                min={5}
-                max={240}
-                value={cfg.ephemeral_ttl_min}
-                onChange={(e) => setCfg((p) => ({ ...p, ephemeral_ttl_min: Number(e.target.value) || 30 }))}
+            <div className="field">
+              <FieldLabel label="Tünel Açık Kalma Süresi" />
+              <Select
+                value={String(cfg.ephemeral_ttl_min)}
+                onChange={(v) => setCfg((p) => ({ ...p, ephemeral_ttl_min: Number(v) }))}
+                options={[
+                  { value: '0', label: 'Kapatılana Kadar Açık (Süresiz — Önerilen)' },
+                  { value: '15', label: '15 dakika' },
+                  { value: '30', label: '30 dakika' },
+                  { value: '60', label: '1 saat' },
+                  { value: '120', label: '2 saat' },
+                  { value: '240', label: '4 saat' },
+                ]}
               />
-            </label>
+            </div>
+          </div>
+
+          {/* Telegram Port-Lock (Zero-Exposure Management Mode) */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '12px',
+              borderRadius: 9,
+              border: cfg.port_lock_enabled ? '1px solid var(--border-accent)' : '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Lock size={13} color="var(--accent-primary)" />
+                  <span>Telegram Port Kilidi (Zero-Exposure Modu)</span>
+                  {cfg.port_lock_enabled && (
+                    <span className="badge mono">
+                      {portLock.safe_mode_pending ? 'Safe Mode (5 dk)' : portLock.ports_locked ? 'Kilitli' : 'Geçici Açık'}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Aktif edildiğinde aşağıdaki yönetim portları dışarıya kapatılır; yalnızca yetkili kişiler Telegram&apos;dan tünel açınca portlar + Cloudflare URL açılır, kapatınca tekrar kilitlenir.
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.port_lock_enabled}
+                onChange={(v) => setCfg((p) => ({ ...p, port_lock_enabled: v }))}
+              />
+            </div>
+
+            {cfg.port_lock_enabled && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <label className="field">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <FieldLabel label="Kilitlenecek Yönetim Portları (TCP)" />
+                    <button
+                      type="button"
+                      className="link-btn mono"
+                      onClick={() => setCfg((p) => ({ ...p, port_lock_ports_csv: detectedPorts }))}
+                    >
+                      Otomatik Doldur ({detectedPorts})
+                    </button>
+                  </div>
+                  <input
+                    className="input mono"
+                    placeholder="21,22,2022,8443,25416"
+                    value={cfg.port_lock_ports_csv}
+                    onChange={(e) => setCfg((p) => ({ ...p, port_lock_ports_csv: e.target.value }))}
+                  />
+                </label>
+
+                <label className="field">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <FieldLabel label="Her Zaman Açık Kurtarma IP'leri (Break-Glass IP/CIDR)" />
+                    <button type="button" className="link-btn mono" onClick={appendMyBreakGlassIP}>
+                      + Mevcut IP&apos;mi Ekle ({yourIP})
+                    </button>
+                  </div>
+                  <input
+                    className="input mono"
+                    placeholder="Opsiyonel — örn. ofis/VPN statik IP (boş = sadece Telegram + VNC)"
+                    value={cfg.break_glass_ips_csv}
+                    onChange={(e) => setCfg((p) => ({ ...p, break_glass_ips_csv: e.target.value }))}
+                  />
+                </label>
+
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                  🛡️ <strong>Güvenlik Korumaları:</strong> Kaydettiğinde <strong>5 dk Safe Mode</strong> başlar (Telegram&apos;dan onaylamazsan portlar otomatik geri açılır). Web/Mail portları (80, 443, 25, 465, 587, 993, 53) açık kalır. Konsoldan acil çıkış: <code>tulpar unlock</code>
+                </div>
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

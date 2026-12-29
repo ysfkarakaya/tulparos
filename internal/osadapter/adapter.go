@@ -39,11 +39,13 @@ type ServiceStatus struct {
 
 // FirewallRule represents a managed port/IP rule.
 type FirewallRule struct {
-	Name     string `json:"name"`
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol"` // tcp | udp
-	Action   string `json:"action"`   // allow | deny
-	Enabled  bool   `json:"enabled"`
+	Name      string `json:"name"`
+	Port      int    `json:"port"`
+	Protocol  string `json:"protocol"` // tcp | udp
+	Action    string `json:"action"`   // allow | deny
+	SourceIP  string `json:"source_ip,omitempty"`
+	InsertTop bool   `json:"insert_top,omitempty"`
+	Enabled   bool   `json:"enabled"`
 }
 
 // SystemMetrics holds read-only host and TulparOS runtime telemetry.
@@ -56,10 +58,13 @@ type SystemMetrics struct {
 	UptimeSeconds  uint64  `json:"uptime_seconds"`
 	CPUPercent     float64 `json:"cpu_percent"`
 	CPUCores       int     `json:"cpu_cores"`
-	MemUsedBytes   uint64  `json:"mem_used_bytes"`
-	MemTotalBytes  uint64  `json:"mem_total_bytes"`
-	MemPercent     float64 `json:"mem_percent"`
-	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
+	MemUsedBytes    uint64  `json:"mem_used_bytes"`
+	MemTotalBytes   uint64  `json:"mem_total_bytes"`
+	MemPercent      float64 `json:"mem_percent"`
+	MemAppBytes     uint64  `json:"mem_app_bytes,omitempty"`
+	MemBalloonBytes uint64  `json:"mem_balloon_bytes,omitempty"`
+	MemBalloonSrc   string  `json:"mem_balloon_src,omitempty"`
+	DiskUsedBytes   uint64  `json:"disk_used_bytes"`
 	DiskTotalBytes uint64  `json:"disk_total_bytes"`
 	DiskPercent    float64 `json:"disk_percent"`
 	NetBytesRecv   uint64  `json:"net_bytes_recv"`
@@ -104,6 +109,7 @@ type OSAdapter interface {
 	RemoveFirewallRule(ctx context.Context, name string) error
 	ListFirewallRules(ctx context.Context) ([]FirewallRule, error)
 	UnbanIP(ctx context.Context, ip string) error
+	EnsureFirewallEnabled(ctx context.Context) error
 
 	// UserIsolator
 	EnsureUser(ctx context.Context, username string) error
@@ -144,6 +150,10 @@ func CollectHostMetrics(ctx context.Context, diskPath string) (SystemMetrics, er
 		m.MemUsedBytes = vm.Used
 		m.MemTotalBytes = vm.Total
 		m.MemPercent = vm.UsedPercent
+		hv := DetectHypervisorMemory(vm.Used)
+		m.MemAppBytes = hv.AppBytes
+		m.MemBalloonBytes = hv.BalloonBytes
+		m.MemBalloonSrc = hv.BalloonSrc
 	}
 
 	if diskPath == "" {
