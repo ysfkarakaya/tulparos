@@ -186,7 +186,7 @@ jobs:
           "$exe" install --sandbox --root "$root" --profile full
           test -s "$root/config/Caddyfile"
           test -s "$root/config/mariadb.cnf"
-          test -s "$root/config/stalwart.toml"
+          test -s "$root/config/stalwart.json"
           test -s "$root/config/sftpgo.json"
           "$root/bin/restic" version
           installed="$root/bin/$(basename "$exe")"
