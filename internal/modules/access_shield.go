@@ -514,6 +514,7 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	}
 
 	urlCh := make(chan string, 1)
+	regCh := make(chan struct{}, 1)
 	go func() {
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
@@ -521,6 +522,12 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 			if m := quickTunnelURLRe.FindString(line); m != "" {
 				select {
 				case urlCh <- m:
+				default:
+				}
+			}
+			if strings.Contains(line, "Registered tunnel connection") {
+				select {
+				case regCh <- struct{}{}:
 				default:
 				}
 			}
@@ -545,6 +552,15 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		}
 		return EphemeralTunnelState{}, ctx.Err()
 	}
+
+	// Wait briefly for the edge connection to register AND authoritative Cloudflare DNS to publish the A record,
+	// avoiding premature 60-second NXDOMAIN negative caching on user/ISP resolvers.
+	select {
+	case <-regCh:
+	case <-time.After(6 * time.Second):
+	case <-ctx.Done():
+	}
+	waitForQuickTunnelDNS(ctx, publicURL, 12*time.Second)
 
 	st := EphemeralTunnelState{
 		Active:        true,
@@ -615,4 +631,45 @@ func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
 	}
 	_ = reason
 	return closed
+}
+
+// waitForQuickTunnelDNS queries Cloudflare's authoritative trycloudflare.com nameserver directly
+// so we confirm the A record is live without poisoning any local/ISP recursive DNS cache with NXDOMAIN.
+func waitForQuickTunnelDNS(ctx context.Context, publicURL string, maxWait time.Duration) {
+	host := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(publicURL), "https://"), "http://")
+	if idx := strings.IndexByte(host, '/'); idx >= 0 {
+		host = host[:idx]
+	}
+	if !strings.HasSuffix(host, ".trycloudflare.com") {
+		return
+	}
+	authResolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(dCtx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 2 * time.Second}
+			return d.DialContext(dCtx, "udp", "kevin.ns.cloudflare.com:53")
+		},
+	}
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return
+		}
+		qCtx, qCancel := context.WithTimeout(ctx, 2*time.Second)
+		addrs, err := authResolver.LookupHost(qCtx, host)
+		qCancel()
+		if err == nil && len(addrs) > 0 {
+			// Give edge DNS propagation 1.5s grace before handing link to user
+			select {
+			case <-time.After(1500 * time.Millisecond):
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case <-time.After(1 * time.Second):
+		case <-ctx.Done():
+			return
+		}
+	}
 }

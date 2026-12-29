@@ -194,9 +194,11 @@ func sendTelegramBroadcast(ctx context.Context, token string, chatIDs []string, 
 
 func sendTelegramRaw(ctx context.Context, token, chatID, text string, inlineKeyboard [][]map[string]string) error {
 	payload := map[string]any{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": "HTML",
+		"chat_id":                  chatID,
+		"text":                     text,
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": true,
+		"link_preview_options":     map[string]any{"is_disabled": true},
 	}
 	if len(inlineKeyboard) > 0 {
 		payload["reply_markup"] = map[string]any{"inline_keyboard": inlineKeyboard}
