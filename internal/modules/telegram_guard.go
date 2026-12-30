@@ -22,7 +22,7 @@ var (
 	magicTokens = map[string]time.Time{}
 )
 
-// CreateMagicLoginToken generates a single-use 2-minute admin auto-login token.
+// CreateMagicLoginToken generates a single-use 5-minute admin auto-login token.
 func CreateMagicLoginToken() string {
 	tok := randHex(32)
 	magicMu.Lock()
@@ -32,7 +32,7 @@ func CreateMagicLoginToken() string {
 			delete(magicTokens, k)
 		}
 	}
-	magicTokens[tok] = now.Add(2 * time.Minute)
+	magicTokens[tok] = now.Add(5 * time.Minute)
 	magicMu.Unlock()
 	return tok
 }
@@ -450,8 +450,8 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 
 	case lower == "/giris" || lower == "/magic" || strings.HasPrefix(lower, "ephemeral:magic"):
 		ttl := defaultTTL
-		answerTelegramCallback(ctx, token, callbackID, "Tünel, portlar & tek kullanımlık giriş hazırlanıyor...")
-		_ = sendTelegramRaw(ctx, token, replyChatID, "⏳ Cloudflare Tüneli, yönetim portları ve tek kullanımlık giriş linki hazırlanıyor...", nil)
+		answerTelegramCallback(ctx, token, callbackID, "Portlar, tünel & tek kullanımlık giriş hazırlanıyor...")
+		_ = sendTelegramRaw(ctx, token, replyChatID, "⏳ Yönetim portları açılıyor ve Cloudflare Tüneli başlatılıyor...", nil)
 		st := GetEphemeralTunnelState()
 		if !st.Active {
 			var err error
@@ -463,8 +463,6 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		} else if portLockOn {
 			_ = h.UnlockManagedPorts(ctx, "telegram-magic:"+actor)
 		}
-		magicTok := CreateMagicLoginToken()
-		magicURL := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(st.PublicURL, "/"), magicTok, st.GateToken)
 		ttlDesc := "Kapatılana kadar açık (Süresiz)"
 		if st.TTLMinutes > 0 {
 			ttlDesc = fmt.Sprintf("%d dk (%s)", st.TTLMinutes, st.ExpiresAt)
@@ -473,8 +471,38 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		if portLockOn && portsCSV != "" {
 			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", portsCSV)
 		}
-		msg := fmt.Sprintf("⚡ <b>Erişim & Tek Tıkla Otomatik Giriş Hazır!</b>\n👤 <b>Açan:</b> %s%s\n\n🔗 <b>Şifresiz Admin Linki (2 dk / Tek Kullanım):</b>\n%s\n\n🌐 <b>Tünel URL:</b>\n%s\n⏱️ <b>Süre:</b> %s",
-			actor, portLine, magicURL, st.AccessURL, ttlDesc)
+
+		directBase := h.DirectPanelURL(ctx, localPanelURL)
+		directBlock := ""
+		if directBase != "" {
+			directTok := CreateMagicLoginToken()
+			directMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(directBase, "/"), directTok, st.GateToken)
+			directBlock = fmt.Sprintf("\n\n⚡ <b>Anında Direkt Giriş (0 sn / Tek Kullanım):</b>\n%s", directMagic)
+		}
+
+		tunnelBlock := ""
+		if st.DNSReady || st.Simulated {
+			cfTok := CreateMagicLoginToken()
+			cfMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(st.PublicURL, "/"), cfTok, st.GateToken)
+			tunnelBlock = fmt.Sprintf("\n\n🌐 <b>Cloudflare Tünel Otomatik Giriş:</b>\n%s", cfMagic)
+		} else {
+			tunnelBlock = "\n\n⏳ <b>Cloudflare Tüneli:</b> DNS yayılımı bekleniyor (1–3 dk); hazır olduğu saniye çalışan tünel linki ayrı mesajla gelecek."
+			targetsCopy := append([]string(nil), broadcastTargets...)
+			h.NotifyWhenQuickTunnelReady(st.PublicURL, func(readySt EphemeralTunnelState) {
+				cfTok := CreateMagicLoginToken()
+				cfMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(readySt.PublicURL, "/"), cfTok, readySt.GateToken)
+				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer nCancel()
+				readyMsg := fmt.Sprintf("✅ <b>Cloudflare Tüneli Hazır! (DNS Doğrulandı)</b>\n\n⚡ <b>Tek Tıkla Otomatik Giriş (5 dk / Tek Kullanım):</b>\n%s\n\n🌐 <b>Tünel URL:</b>\n%s",
+					cfMagic, readySt.AccessURL)
+				_ = sendTelegramBroadcast(nCtx, token, targetsCopy, readyMsg, [][]map[string]string{
+					{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}, {"text": "🚪 Oturumları Kapat", "callback_data": "sessions:revoke_all"}},
+				})
+			})
+		}
+
+		msg := fmt.Sprintf("⚡ <b>Erişim Açıldı!</b>\n👤 <b>Açan:</b> %s%s%s%s\n\n⏱️ <b>Süre:</b> %s",
+			actor, portLine, directBlock, tunnelBlock, ttlDesc)
 		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, msg, [][]map[string]string{
 			{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}, {"text": "🚪 Oturumları Kapat", "callback_data": "sessions:revoke_all"}},
 		})
@@ -496,15 +524,11 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 			ttl = 0
 		}
 		answerTelegramCallback(ctx, token, callbackID, "Tünel & portlar açılıyor...")
-		_ = sendTelegramRaw(ctx, token, replyChatID, "⏳ Cloudflare Tüneli başlatılıyor ve yönetim portları açılıyor...", nil)
+		_ = sendTelegramRaw(ctx, token, replyChatID, "⏳ Yönetim portları açılıyor ve Cloudflare Tüneli başlatılıyor...", nil)
 		st, err := h.OpenEphemeralPanelTunnel(ctx, localPanelURL, ttl, "telegram:"+actor)
 		if err != nil {
 			_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Erişim açılamadı: "+err.Error(), TelegramMainKeyboard(defaultTTL))
 			return
-		}
-		modeNote := "Canlı Cloudflare Quick Tunnel"
-		if st.Simulated {
-			modeNote = "Simülasyon Modu (cloudflared binary kurulu değil)"
 		}
 		ttlDesc := "Kapatılana kadar açık (Süresiz)"
 		if st.TTLMinutes > 0 {
@@ -514,8 +538,31 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		if portLockOn && portsCSV != "" {
 			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", portsCSV)
 		}
-		msg := fmt.Sprintf("🔓 <b>Tünel ve Yönetim Portları Açıldı!</b>\n👤 <b>Açan:</b> %s%s\n\n🔗 <b>Cloudflare Tünel Linki:</b>\n%s\n\n⏱️ <b>Süre:</b> %s\n📡 <b>Mod:</b> %s",
-			actor, portLine, st.AccessURL, ttlDesc, modeNote)
+
+		directBase := h.DirectPanelURL(ctx, localPanelURL)
+		directBlock := ""
+		if directBase != "" {
+			directBlock = fmt.Sprintf("\n\n🔗 <b>Anında Direkt Panel Linki (0 sn):</b>\n%s/?gate=%s", strings.TrimRight(directBase, "/"), st.GateToken)
+		}
+
+		tunnelBlock := ""
+		if st.DNSReady || st.Simulated {
+			tunnelBlock = fmt.Sprintf("\n\n🌐 <b>Cloudflare Tünel Linki:</b>\n%s", st.AccessURL)
+		} else {
+			tunnelBlock = "\n\n⏳ <b>Cloudflare Tüneli:</b> DNS yayılımı bekleniyor (1–3 dk); hazır olduğunda çalışan link ayrı mesajla gelecek."
+			targetsCopy := append([]string(nil), broadcastTargets...)
+			h.NotifyWhenQuickTunnelReady(st.PublicURL, func(readySt EphemeralTunnelState) {
+				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer nCancel()
+				readyMsg := fmt.Sprintf("✅ <b>Cloudflare Tüneli Hazır! (DNS Doğrulandı)</b>\n\n🌐 <b>Tünel Linki:</b>\n%s", readySt.AccessURL)
+				_ = sendTelegramBroadcast(nCtx, token, targetsCopy, readyMsg, [][]map[string]string{
+					{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}},
+				})
+			})
+		}
+
+		msg := fmt.Sprintf("🔓 <b>Tünel ve Yönetim Portları Açıldı!</b>\n👤 <b>Açan:</b> %s%s%s%s\n\n⏱️ <b>Süre:</b> %s",
+			actor, portLine, directBlock, tunnelBlock, ttlDesc)
 		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, msg, [][]map[string]string{
 			{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}},
 		})

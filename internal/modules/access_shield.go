@@ -67,6 +67,7 @@ type EphemeralTunnelState struct {
 	ExpiresAt     string `json:"expires_at,omitempty"`
 	TTLMinutes    int    `json:"ttl_minutes"`
 	Simulated     bool   `json:"simulated"`
+	DNSReady      bool   `json:"dns_ready"`
 	LastError     string `json:"last_error,omitempty"`
 }
 
@@ -553,14 +554,14 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		return EphemeralTunnelState{}, ctx.Err()
 	}
 
-	// Wait briefly for the edge connection to register AND authoritative Cloudflare DNS to publish the A record,
-	// avoiding premature 60-second NXDOMAIN negative caching on user/ISP resolvers.
+	// Wait briefly for the edge connection to register, then perform a fast authoritative DNS probe
+	// (slow trycloudflare.com propagation of 1-3 min is monitored asynchronously via NotifyWhenQuickTunnelReady).
 	select {
 	case <-regCh:
-	case <-time.After(6 * time.Second):
+	case <-time.After(5 * time.Second):
 	case <-ctx.Done():
 	}
-	waitForQuickTunnelDNS(ctx, publicURL, 12*time.Second)
+	dnsReady := isQuickTunnelDNSReady(ctx, publicURL)
 
 	st := EphemeralTunnelState{
 		Active:        true,
@@ -572,6 +573,7 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		ExpiresAt:     expiresAtStr,
 		TTLMinutes:    ttlMin,
 		Simulated:     false,
+		DNSReady:      dnsReady,
 	}
 	var timer *time.Timer
 	if ttlMin > 0 {
@@ -633,43 +635,116 @@ func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
 	return closed
 }
 
-// waitForQuickTunnelDNS queries Cloudflare's authoritative trycloudflare.com nameserver directly
-// so we confirm the A record is live without poisoning any local/ISP recursive DNS cache with NXDOMAIN.
-func waitForQuickTunnelDNS(ctx context.Context, publicURL string, maxWait time.Duration) {
+// DirectPanelURL resolves the immediately reachable Panel URL: saved HTTPS Panel Domain first,
+// otherwise the host's primary non-loopback IPv4 with the scheme & port of localPanelURL (e.g. https://104.233.5.146:8443).
+func (h *HostingService) DirectPanelURL(ctx context.Context, localPanelURL string) string {
+	if h != nil && h.store != nil {
+		var dom string
+		_ = h.store.Reader.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'panel.domain'`).Scan(&dom)
+		dom = strings.TrimSpace(dom)
+		if dom != "" {
+			return "https://" + dom
+		}
+	}
+	scheme := "https"
+	port := "8443"
+	raw := strings.TrimSpace(localPanelURL)
+	if strings.HasPrefix(strings.ToLower(raw), "http://") {
+		scheme = "http"
+		raw = raw[len("http://"):]
+	} else if strings.HasPrefix(strings.ToLower(raw), "https://") {
+		scheme = "https"
+		raw = raw[len("https://"):]
+	}
+	if idx := strings.IndexByte(raw, '/'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	if _, p, err := net.SplitHostPort(raw); err == nil && p != "" {
+		port = p
+	}
+	ip := detectPrimaryHostIPv4()
+	if ip == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s://%s:%s", scheme, ip, port)
+}
+
+func detectPrimaryHostIPv4() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP != nil {
+				if ip4 := ipNet.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
+					return ip4.String()
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// isQuickTunnelDNSReady queries Cloudflare's authoritative trycloudflare.com nameserver once
+// without touching local/ISP recursive resolvers (preventing 60s NXDOMAIN negative cache poisoning).
+func isQuickTunnelDNSReady(ctx context.Context, publicURL string) bool {
 	host := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(publicURL), "https://"), "http://")
 	if idx := strings.IndexByte(host, '/'); idx >= 0 {
 		host = host[:idx]
 	}
 	if !strings.HasSuffix(host, ".trycloudflare.com") {
-		return
+		return true
 	}
 	authResolver := &net.Resolver{
 		PreferGo: true,
-		Dial: func(dCtx context.Context, network, _ string) (net.Conn, error) {
+		Dial: func(dCtx context.Context, _, _ string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 2 * time.Second}
 			return d.DialContext(dCtx, "udp", "kevin.ns.cloudflare.com:53")
 		},
 	}
-	deadline := time.Now().Add(maxWait)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return
-		}
-		qCtx, qCancel := context.WithTimeout(ctx, 2*time.Second)
-		addrs, err := authResolver.LookupHost(qCtx, host)
-		qCancel()
-		if err == nil && len(addrs) > 0 {
-			// Give edge DNS propagation 1.5s grace before handing link to user
-			select {
-			case <-time.After(1500 * time.Millisecond):
-			case <-ctx.Done():
+	qCtx, qCancel := context.WithTimeout(ctx, 2*time.Second)
+	addrs, err := authResolver.LookupHost(qCtx, host)
+	qCancel()
+	return err == nil && len(addrs) > 0
+}
+
+// NotifyWhenQuickTunnelReady monitors Cloudflare authoritative DNS in the background (up to 4 min)
+// and invokes onReady the moment the trycloudflare.com A record is live for this active tunnel session.
+func (h *HostingService) NotifyWhenQuickTunnelReady(publicURL string, onReady func(EphemeralTunnelState)) {
+	go func() {
+		deadline := time.Now().Add(4 * time.Minute)
+		for time.Now().Before(deadline) {
+			ephemeralMu.Lock()
+			stillSame := ephemeralProc != nil && ephemeralProc.state.Active && ephemeralProc.state.PublicURL == publicURL
+			ephemeralMu.Unlock()
+			if !stillSame {
+				return
 			}
-			return
+			if isQuickTunnelDNSReady(context.Background(), publicURL) {
+				// Short grace period so recursive edge caches also pick up the newly published A record
+				time.Sleep(2 * time.Second)
+				ephemeralMu.Lock()
+				if ephemeralProc == nil || !ephemeralProc.state.Active || ephemeralProc.state.PublicURL != publicURL {
+					ephemeralMu.Unlock()
+					return
+				}
+				ephemeralProc.state.DNSReady = true
+				st := ephemeralProc.state
+				ephemeralMu.Unlock()
+				if onReady != nil {
+					onReady(st)
+				}
+				return
+			}
+			time.Sleep(3 * time.Second)
 		}
-		select {
-		case <-time.After(1 * time.Second):
-		case <-ctx.Done():
-			return
-		}
-	}
+	}()
 }
