@@ -503,6 +503,9 @@ skip-name-resolve
 					"static_files_path": filepath.ToSlash(filepath.Join(compDir, "static")),
 					"bindings":          []map[string]any{{"port": 8082, "address": "127.0.0.1"}},
 				},
+				"smtp": map[string]any{
+					"templates_path": filepath.ToSlash(filepath.Join(compDir, "templates")),
+				},
 				"data_provider": map[string]any{
 					"driver":               "sqlite",
 					"name":                 filepath.ToSlash(filepath.Join(sftpData, "sftpgo.db")),
