@@ -157,6 +157,9 @@ func FindBinaryInTree(baseDir string, candidates ...string) string {
 			}
 			return nil
 		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
 		if !want[strings.ToLower(info.Name())] {
 			return nil
 		}
@@ -413,7 +416,15 @@ skip-name-resolve
 			return res, err
 		}
 		cfgPath := filepath.Join(cfgDir, "stalwart.json")
-		adminPass, err := componentPassword(ctx, rootDir, "mail.admin.stalwart", cfgPath)
+		// Preserve existing vault credentials on upgrade from legacy stalwart.toml
+		markerPath := cfgPath
+		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+			legacyToml := filepath.Join(cfgDir, "stalwart.toml")
+			if _, lErr := os.Stat(legacyToml); lErr == nil {
+				markerPath = legacyToml
+			}
+		}
+		adminPass, err := componentPassword(ctx, rootDir, "mail.admin.stalwart", markerPath)
 		if err != nil {
 			return res, err
 		}
@@ -459,8 +470,11 @@ skip-name-resolve
 				ExecPath:    bin,
 				Args:        []string{"--config", cfgPath},
 				WorkDir:     stData,
-				Category:    "mail",
-				Port:        587,
+				Env: map[string]string{
+					"STALWART_RECOVERY_ADMIN": "admin:" + adminPass,
+				},
+				Category: "mail",
+				Port:     587,
 			}); err != nil {
 				return res, fmt.Errorf("register TulparOS-Stalwart: %w", err)
 			}
@@ -516,7 +530,7 @@ skip-name-resolve
 				DisplayName: "TulparOS SFTP Server (SFTPGo)",
 				Description: "TulparOS isolated chroot SFTP service",
 				ExecPath:    bin,
-				Args:        []string{"serve", "--config-file", cfgPath},
+				Args:        []string{"serve", "--config-dir", sftpData, "--config-file", cfgPath},
 				WorkDir:     compDir,
 				Env: map[string]string{
 					"SFTPGO_DEFAULT_ADMIN_USERNAME": "admin",

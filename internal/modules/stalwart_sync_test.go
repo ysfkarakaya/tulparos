@@ -113,3 +113,70 @@ func TestStalwartMailboxAndDKIMSync(t *testing.T) {
 		}
 	}
 }
+
+func TestStalwartV1JMAPManagementSync(t *testing.T) {
+	var mu sync.Mutex
+	var jmapMethods []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/jmap" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			MethodCalls [][]json.RawMessage `json:"methodCalls"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var method string
+		if len(req.MethodCalls) > 0 && len(req.MethodCalls[0]) > 0 {
+			_ = json.Unmarshal(req.MethodCalls[0][0], &method)
+		}
+		mu.Lock()
+		jmapMethods = append(jmapMethods, method)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "x:Domain/query":
+			_, _ = w.Write([]byte(`{"methodResponses":[["x:Domain/query",{"ids":[]},"q1"]]}`))
+		case "x:Domain/set":
+			_, _ = w.Write([]byte(`{"methodResponses":[["x:Domain/set",{"created":{"d1":{"id":"dom-1"}}},"c1"]]}`))
+		case "x:Account/query":
+			_, _ = w.Write([]byte(`{"methodResponses":[["x:Account/query",{"ids":["acc-1"]},"q1"]]}`))
+		case "x:Account/set":
+			_, _ = w.Write([]byte(`{"methodResponses":[["x:Account/set",{"created":{"a1":{"id":"acc-1"}},"updated":{"acc-1":null},"destroyed":["acc-1"]},"c2"]]}`))
+		case "x:DkimSignature/set":
+			_, _ = w.Write([]byte(`{"methodResponses":[["x:DkimSignature/set",{"created":{"k1":{"id":"dk-1"}}},"dk1"]]}`))
+		default:
+			_, _ = w.Write([]byte(`{"methodResponses":[["ok",{},"0"]]}`))
+		}
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "tulpar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	vault, err := secrets.OpenOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TULPAR_STALWART_URL", ts.URL)
+	t.Setenv("TULPAR_STALWART_PASS", "StalwartSecret#2026")
+	svc := NewHostingService(store, vault, filepath.Join(dir, "backups"))
+	svc.SetSandboxMode(false)
+
+	ctx := context.Background()
+	if ok, err := svc.syncStalwartCreateMailbox(ctx, "jmap.test", "hello@jmap.test", "Pass#2026", 512); !ok || err != nil {
+		t.Fatalf("JMAP create failed: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.syncStalwartUpdateMailbox(ctx, "hello@jmap.test", "NewPass#2026", 1024); !ok || err != nil {
+		t.Fatalf("JMAP update failed: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.syncStalwartDeleteMailbox(ctx, "hello@jmap.test"); !ok || err != nil {
+		t.Fatalf("JMAP delete failed: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.SyncDKIMToStalwart(ctx, "jmap.test", "tulpar", "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----"); !ok || err != nil {
+		t.Fatalf("JMAP DKIM failed: ok=%v err=%v", ok, err)
+	}
+}

@@ -241,11 +241,13 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
     break_glass_ips: [],
   });
   const [detectedPorts, setDetectedPorts] = useState('21,22,2022,8443,25416');
+  const [pairingCode, setPairingCode] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [magicLink, setMagicLink] = useState<string>('');
   const [yourIP, setYourIP] = useState('127.0.0.1');
   const [busy, setBusy] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (runtimeOnly = false) => {
     try {
       const res = await api<{
         shield: ShieldConfig;
@@ -254,19 +256,31 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
         detected_lock_ports?: string;
         your_ip: string;
       }>('/api/v1/security/shield');
-      setCfg(res.shield);
+      setLoadFailed(false);
+      if (!runtimeOnly) {
+        setCfg(res.shield);
+      }
       setEphemeral(res.ephemeral || { active: false });
       if (res.port_lock) setPortLock(res.port_lock);
       if (res.detected_lock_ports) setDetectedPorts(res.detected_lock_ports);
       if (res.your_ip) setYourIP(res.your_ip);
     } catch {
-      // ignore
+      if (!runtimeOnly) setLoadFailed(true);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  // Auto-poll live Safe-Mode / Port-Lock / Tunnel runtime status without overwriting unsaved form edits
+  useEffect(() => {
+    if (!portLock.safe_mode_pending && !ephemeral.active) return;
+    const id = window.setInterval(() => {
+      void load(true);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [portLock.safe_mode_pending, ephemeral.active, load]);
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -312,6 +326,10 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
   };
 
   const appendMyBreakGlassIP = () => {
+    if (yourIP === '127.0.0.1' || yourIP === '::1') {
+      onToast('Mevcut IP yerel (127.0.0.1 / SSH tüneli); dış statik IP adresini manuel yazmalısın.');
+      return;
+    }
     const existing = cfg.break_glass_ips_csv
       .split(',')
       .map((s) => s.trim())
@@ -352,14 +370,14 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                   const full = res.magic_url.startsWith('http') ? res.magic_url : `${window.location.origin}${res.magic_url}`;
                   setMagicLink(full);
                   void navigator.clipboard?.writeText(full);
-                  onToast('Tek kullanımlık 2 dakikalık Magic Login linki üretildi ve kopyalandı!');
+                  onToast('Tek kullanımlık 5 dakikalık Magic Login linki üretildi ve kopyalandı!');
                 })
               }
             >
               {busy === 'magic-link' ? <Loader2 size={12} className="t-spin" /> : <KeyRound size={12} />}
-              <span>Tek Kullanımlık Giriş Linki (2 dk)</span>
+              <span>Tek Kullanımlık Giriş Linki (5 dk)</span>
             </button>
-            {ephemeral.active ? (
+            {ephemeral.active || (portLock.enabled && !portLock.ports_locked && !portLock.safe_mode_pending) ? (
               <button
                 type="button"
                 className="btn btn-danger-ghost"
@@ -423,9 +441,30 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                 <strong>Safe Mode Onayı Bekleniyor:</strong> Telegram botuna gönderilen onay butonuna 5 dk içinde basmazsan port kilidi otomatik geri alınır.
               </span>
             </span>
-            <button type="button" className="btn" onClick={() => void load()}>
+            <button type="button" className="btn" onClick={() => void load(true)}>
               <RefreshCw size={12} /> Durumu Yenile
             </button>
+          </div>
+        )}
+
+        {portLock.last_error && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '9px 13px',
+              borderRadius: 9,
+              border: '1px solid rgba(239,68,68,0.45)',
+              background: 'rgba(239,68,68,0.1)',
+              fontSize: 12,
+              color: '#fca5a5',
+            }}
+          >
+            <ShieldAlert size={14} color="#ef4444" />
+            <span>
+              <strong>Firewall / Port Kilidi Hatası:</strong> <code className="mono">{portLock.last_error}</code>
+            </span>
           </div>
         )}
 
@@ -659,39 +698,53 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
 
           <div className="form-grid-2">
             <label className="field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <FieldLabel label="Yetkili Telegram Chat ID'leri (virgülle çoklu)" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <FieldLabel label="Yetkili Özel Telegram Chat ID'leri (virgülle çoklu)" />
                 <button
                   type="button"
                   className="link-btn mono"
                   disabled={busy !== null || (!cfg.has_telegram_token && !tgToken)}
                   onClick={() =>
                     void run('detect-chat', async () => {
-                      const res = await api<{ chat_id: string; sender: string; shield?: ShieldConfig }>('/api/v1/security/telegram/detect-chat-id', {
-                        method: 'POST',
-                        body: JSON.stringify({ bot_token: tgToken }),
-                      });
-                      if (res.shield) {
-                        setCfg(res.shield);
-                      } else {
-                        setCfg((p) => ({ ...p, telegram_chat_id: res.chat_id, telegram_enabled: true }));
+                      if (!pairingCode) {
+                        const codeRes = await api<{ code: string }>('/api/v1/security/telegram/pairing-code', { method: 'POST' });
+                        setPairingCode(codeRes.code);
+                        void navigator.clipboard?.writeText(`/start ${codeRes.code}`);
+                        onToast(`Eşleştirme kodu üretildi ve kopyalandı! Telegram botuna özelden "/start ${codeRes.code}" yazıp tekrar bu butona bas.`);
+                        return;
                       }
+                      const res = await api<{ chat_id: string; sender: string; paired?: boolean }>('/api/v1/security/telegram/detect-chat-id', {
+                        method: 'POST',
+                        body: JSON.stringify({ bot_token: tgToken, pairing_code: pairingCode }),
+                      });
+                      const existing = cfg.telegram_chat_id
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      if (!existing.includes(res.chat_id)) existing.push(res.chat_id);
+                      setCfg((p) => ({ ...p, telegram_chat_id: existing.join(', '), telegram_enabled: true }));
+                      setPairingCode('');
                       setTgToken('');
-                      onToast(`Chat ID yakalandı ve yetkili listesine eklendi: ${res.chat_id} (${res.sender})`);
+                      onToast(`Özel sohbet doğrulandı ve eklendi: ${res.chat_id} (${res.sender})`);
                     })
                   }
-                  title="Önce Telegram'da botuna /start yaz, sonra bu butona bas"
+                  title="Güvenli eşleştirme kodu üretir; yabancı kişilerin bota mesaj atarak admin olmasını engeller"
                 >
                   {busy === 'detect-chat' ? <Loader2 size={11} className="t-spin" /> : <Radar size={11} />}
-                  <span>Chat ID Yakala</span>
+                  <span>{pairingCode ? `Kodu Doğrula (${pairingCode})` : 'Güvenli Eşleştir'}</span>
                 </button>
               </div>
               <input
                 className="input mono"
-                placeholder="123456789, 987654321"
+                placeholder="Pozitif kullanıcı ID'leri: 123456789, 987654321"
                 value={cfg.telegram_chat_id}
                 onChange={(e) => setCfg((p) => ({ ...p, telegram_chat_id: e.target.value }))}
               />
+              {pairingCode && (
+                <div style={{ fontSize: 11, color: '#f59e0b', marginTop: 4 }}>
+                  Telegram botuna özelden <code>/start {pairingCode}</code> yaz, sonra yukarıdaki <strong>Kodu Doğrula</strong> butonuna bas.
+                </div>
+              )}
             </label>
             <div className="field">
               <FieldLabel label="Tünel Açık Kalma Süresi" />
@@ -809,7 +862,7 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
               {busy === 'test-tg' ? <Loader2 size={12} className="t-spin" /> : <Send size={12} />}
               <span>Telegram Test &amp; Menü Gönder</span>
             </button>
-            <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void saveAll()}>
+            <button type="button" className="btn btn-primary" disabled={busy !== null || loadFailed} onClick={() => void saveAll()}>
               {busy === 'save' ? <Loader2 size={12} className="t-spin" /> : <Save size={12} />}
               <span>Tüm Güvenlik Ayarlarını Kaydet</span>
             </button>

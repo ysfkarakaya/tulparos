@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net"
 	"os"
 	"path/filepath"
@@ -37,16 +38,22 @@ type PortLockRuntimeState struct {
 }
 
 var (
-	portLockMu         sync.Mutex
-	portLockState      PortLockRuntimeState
-	safeModeTimer      *time.Timer
-	safeModeExpiresAt  time.Time
-	lastAppliedPorts   []int
-	lastAppliedBGIPs   []string
+	// portLockOpMu serializes ALL firewall lock/unlock/confirm/rollback transitions so concurrent
+	// Telegram/UI/TTL calls can never race on UFW rule indices or lastApplied slices.
+	portLockOpMu      sync.Mutex
+	portLockMu        sync.Mutex
+	portLockState     PortLockRuntimeState
+	safeModeTimer     *time.Timer
+	safeModeExpiresAt time.Time
+	safeModeNonce     string
+	lastAppliedPorts  []int
+	lastAppliedBGIPs  []string
 )
 
 // ResetPortLockRuntime clears in-memory runtime timers/state (used in unit tests).
 func ResetPortLockRuntime() {
+	portLockOpMu.Lock()
+	defer portLockOpMu.Unlock()
 	portLockMu.Lock()
 	defer portLockMu.Unlock()
 	if safeModeTimer != nil {
@@ -54,6 +61,7 @@ func ResetPortLockRuntime() {
 		safeModeTimer = nil
 	}
 	safeModeExpiresAt = time.Time{}
+	safeModeNonce = ""
 	portLockState = PortLockRuntimeState{}
 	lastAppliedPorts = nil
 	lastAppliedBGIPs = nil
@@ -92,7 +100,8 @@ func FormatPortListCSV(ports []int) string {
 	return strings.Join(parts, ",")
 }
 
-// ParseAuthorizedChatIDs parses comma/semicolon/whitespace separated numeric Telegram Chat IDs.
+// ParseAuthorizedChatIDs parses comma/semicolon/whitespace separated POSITIVE numeric Telegram private user IDs.
+// Negative group/channel IDs are intentionally rejected so group members cannot escalate to admin.
 func ParseAuthorizedChatIDs(csv string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -103,25 +112,28 @@ func ParseAuthorizedChatIDs(csv string) []string {
 		if tok == "" {
 			continue
 		}
-		if _, err := strconv.ParseInt(tok, 10, 64); err != nil {
+		id, err := strconv.ParseInt(tok, 10, 64)
+		if err != nil || id <= 0 {
 			continue
 		}
-		if !seen[tok] {
-			seen[tok] = true
-			out = append(out, tok)
+		norm := strconv.FormatInt(id, 10)
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
 		}
 	}
 	return out
 }
 
-// IsAuthorizedChatID returns true if chatID is present in the comma-separated allowlist.
+// IsAuthorizedChatID returns true if chatID is a positive private user ID present in the allowlist.
 func IsAuthorizedChatID(chatID, csv string) bool {
-	chatID = strings.TrimSpace(chatID)
-	if chatID == "" {
+	id, err := strconv.ParseInt(strings.TrimSpace(chatID), 10, 64)
+	if err != nil || id <= 0 {
 		return false
 	}
-	for _, id := range ParseAuthorizedChatIDs(csv) {
-		if id == chatID {
+	norm := strconv.FormatInt(id, 10)
+	for _, allowed := range ParseAuthorizedChatIDs(csv) {
+		if allowed == norm {
 			return true
 		}
 	}
@@ -243,32 +255,38 @@ func (h *HostingService) GetPortLockState(ctx context.Context) PortLockRuntimeSt
 }
 
 // ClearPortLockRulesViaAdapter removes all TulparOS-PortLock-* rules from the OS firewall.
-func ClearPortLockRulesViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports []int, bgCount int) {
+// On Linux UFW this performs ONE single prefix pass instead of O(ports * bgCount) subprocesses.
+func ClearPortLockRulesViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports []int, bgCount int) error {
 	if adapter == nil {
-		return
+		return nil
 	}
-	// On Linux UFW, removing by prefix deletes every rule whose comment contains "TulparOS-PortLock-".
-	_ = adapter.RemoveFirewallRule(ctx, "TulparOS-PortLock-")
-	// For Windows netsh & SandboxAdapter (exact-name deletion), remove each rule explicitly.
-	if bgCount < 16 {
-		bgCount = 16
+	if adapter.Mode() == "linux" {
+		return adapter.RemoveFirewallRule(ctx, "TulparOS-PortLock-")
+	}
+	// Windows netsh and SandboxAdapter require exact rule names.
+	if bgCount < 8 {
+		bgCount = 8
 	}
 	for _, p := range ports {
 		_ = adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Deny-%d", p))
+		_ = adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-DenyV6-%d", p))
 		_ = adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Open-%d", p))
 		for i := 0; i < bgCount; i++ {
 			_ = adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-BG-%d-%d", p, i))
 		}
 	}
+	return nil
 }
 
 // UnlockPortsViaAdapter removes all port-lock deny rules and explicitly opens each port in the OS firewall.
-// Used by both Telegram unlock and `tulpar unlock` emergency CLI recovery.
+// Used by both Telegram unlock, Safe-Mode rollback, and `tulpar unlock` emergency CLI recovery.
 func UnlockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports []int) error {
 	if adapter == nil {
 		return nil
 	}
-	ClearPortLockRulesViaAdapter(ctx, adapter, ports, 32)
+	if err := ClearPortLockRulesViaAdapter(ctx, adapter, ports, 16); err != nil {
+		return err
+	}
 	var firstErr error
 	for _, p := range ports {
 		err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
@@ -286,7 +304,9 @@ func UnlockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, por
 	return firstErr
 }
 
-// LockPortsViaAdapter closes all given ports externally while keeping Break-Glass IPs allowed above the deny rules.
+// LockPortsViaAdapter closes all given ports externally while keeping Break-Glass IPs allowed.
+// On Linux UFW: prepends DENY then prepends Break-Glass ALLOW above it (both IPv4 & IPv6).
+// On Windows Defender Firewall: computes IPv4 complement ranges for the Block rule because explicit Block beats Allow.
 func LockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports []int, breakGlassIPs []string) error {
 	if adapter == nil {
 		return nil
@@ -294,20 +314,58 @@ func LockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports
 	if err := adapter.EnsureFirewallEnabled(ctx); err != nil {
 		return err
 	}
-	ClearPortLockRulesViaAdapter(ctx, adapter, ports, len(breakGlassIPs)+8)
+	if err := ClearPortLockRulesViaAdapter(ctx, adapter, ports, len(breakGlassIPs)+8); err != nil {
+		return err
+	}
+
+	isWindows := adapter.Mode() == "windows"
+	winComplement := ""
+	if isWindows && len(breakGlassIPs) > 0 {
+		winComplement = osadapter.ComputeIPv4ComplementRanges(breakGlassIPs)
+	}
 
 	for _, p := range ports {
-		// Insert DENY first at position 1, then insert Break-Glass ALLOW rules at position 1
-		// so Break-Glass IPs always evaluate BEFORE the DENY rule in UFW.
-		if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
-			Name:      fmt.Sprintf("TulparOS-PortLock-Deny-%d", p),
-			Port:      p,
-			Protocol:  "tcp",
-			Action:    "deny",
-			InsertTop: true,
-			Enabled:   true,
-		}); err != nil {
-			return err
+		if isWindows && winComplement != "" {
+			// Windows Firewall: block only the complement of Break-Glass IPv4 ranges, plus IPv6 ::/0 if no IPv6 BG IP,
+			// so Break-Glass Allow rules are NEVER overridden by a global Block rule.
+			if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+				Name:     fmt.Sprintf("TulparOS-PortLock-Deny-%d", p),
+				Port:     p,
+				Protocol: "tcp",
+				Action:   "deny",
+				SourceIP: winComplement,
+				Enabled:  true,
+			}); err != nil {
+				return err
+			}
+			hasIPv6BG := false
+			for _, ip := range breakGlassIPs {
+				if strings.Contains(ip, ":") {
+					hasIPv6BG = true
+					break
+				}
+			}
+			if !hasIPv6BG {
+				_ = adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+					Name:     fmt.Sprintf("TulparOS-PortLock-DenyV6-%d", p),
+					Port:     p,
+					Protocol: "tcp",
+					Action:   "deny",
+					SourceIP: "::/0",
+					Enabled:  true,
+				})
+			}
+		} else {
+			if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+				Name:      fmt.Sprintf("TulparOS-PortLock-Deny-%d", p),
+				Port:      p,
+				Protocol:  "tcp",
+				Action:    "deny",
+				InsertTop: true,
+				Enabled:   true,
+			}); err != nil {
+				return err
+			}
 		}
 		for i, ip := range breakGlassIPs {
 			if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
@@ -328,6 +386,12 @@ func LockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports
 
 // LockManagedPorts locks the configured management ports externally (preserving Break-Glass IPs).
 func (h *HostingService) LockManagedPorts(ctx context.Context) error {
+	portLockOpMu.Lock()
+	defer portLockOpMu.Unlock()
+	return h.lockManagedPortsLocked(ctx)
+}
+
+func (h *HostingService) lockManagedPortsLocked(ctx context.Context) error {
 	cfg, err := h.GetAccessShieldConfig(ctx)
 	if err != nil || cfg == nil {
 		return err
@@ -340,11 +404,14 @@ func (h *HostingService) LockManagedPorts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	portLockMu.Lock()
 	prevPorts := append([]int(nil), lastAppliedPorts...)
+	prevBGCount := len(lastAppliedBGIPs)
 	portLockMu.Unlock()
-	if len(prevPorts) > 0 {
-		ClearPortLockRulesViaAdapter(ctx, h.adapter, prevPorts, len(lastAppliedBGIPs)+8)
+
+	if len(prevPorts) > 0 && h.adapter != nil && h.adapter.Mode() != "linux" {
+		_ = ClearPortLockRulesViaAdapter(ctx, h.adapter, prevPorts, prevBGCount+4)
 	}
 
 	if err := LockPortsViaAdapter(ctx, h.adapter, ports, bgIPs); err != nil {
@@ -366,6 +433,12 @@ func (h *HostingService) LockManagedPorts(ctx context.Context) error {
 
 // UnlockManagedPorts temporarily opens the configured management ports in the OS firewall.
 func (h *HostingService) UnlockManagedPorts(ctx context.Context, unlockedBy string) error {
+	portLockOpMu.Lock()
+	defer portLockOpMu.Unlock()
+	return h.unlockManagedPortsLocked(ctx, unlockedBy)
+}
+
+func (h *HostingService) unlockManagedPortsLocked(ctx context.Context, unlockedBy string) error {
 	cfg, _ := h.GetAccessShieldConfig(ctx)
 	var ports []int
 	if cfg != nil {
@@ -386,11 +459,23 @@ func (h *HostingService) UnlockManagedPorts(ctx context.Context, unlockedBy stri
 	}
 	portLockMu.Unlock()
 
-	if err := UnlockPortsViaAdapter(ctx, h.adapter, ports); err != nil {
+	var unlockErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		unlockErr = UnlockPortsViaAdapter(ctx, h.adapter, ports)
+		if unlockErr == nil {
+			break
+		}
+		select {
+		case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+		case <-ctx.Done():
+			break
+		}
+	}
+	if unlockErr != nil {
 		portLockMu.Lock()
-		portLockState.LastError = err.Error()
+		portLockState.LastError = unlockErr.Error()
 		portLockMu.Unlock()
-		return err
+		return unlockErr
 	}
 	portLockMu.Lock()
 	portLockState.PortsLocked = false
@@ -401,14 +486,14 @@ func (h *HostingService) UnlockManagedPorts(ctx context.Context, unlockedBy stri
 	return nil
 }
 
-// StartPortLockSafeMode locks the ports and starts the 5-minute dead-man's switch confirmation timer.
-// If no authorized Telegram operator confirms before timeout, RollbackPortLock automatically re-opens all ports.
-func (h *HostingService) StartPortLockSafeMode(ctx context.Context) error {
-	if err := h.LockManagedPorts(ctx); err != nil {
-		return err
-	}
+// StartPortLockSafeMode arms the 5-minute dead-man's switch timer BEFORE applying any firewall DENY rules,
+// uses an independent context immune to browser disconnects, and immediately rolls back on any partial failure.
+func (h *HostingService) StartPortLockSafeMode(_ context.Context) error {
+	portLockOpMu.Lock()
+	opCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 
-	cfg, _ := h.GetAccessShieldConfig(ctx)
+	cfg, _ := h.GetAccessShieldConfig(opCtx)
 	portsCSV := ""
 	bgCSV := ""
 	if cfg != nil {
@@ -420,19 +505,30 @@ func (h *HostingService) StartPortLockSafeMode(ctx context.Context) error {
 	if dur <= 0 {
 		dur = 5 * time.Minute
 	}
+	nonce := randHex(10)
 	exp := time.Now().UTC().Add(dur)
 
+	// 1. Arm rollback timer FIRST before mutating any firewall rules so a partial lock can never strand SSH!
 	portLockMu.Lock()
 	if safeModeTimer != nil {
 		safeModeTimer.Stop()
 	}
+	safeModeNonce = nonce
 	safeModeExpiresAt = exp
 	safeModeTimer = time.AfterFunc(dur, func() {
-		rCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = h.RollbackPortLock(rCtx, "5 dakika içinde Telegram onayı alınmadı (Safe Mode otomatik geri alma)")
+		rCtx, rCancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer rCancel()
+		_ = h.RollbackPortLock(rCtx, nonce, "5 dakika içinde Telegram onayı alınmadı (Safe Mode otomatik geri alma)")
 	})
 	portLockMu.Unlock()
+
+	// 2. Apply firewall lock; on any failure immediately unlock & cancel Safe-Mode!
+	if err := h.lockManagedPortsLocked(opCtx); err != nil {
+		portLockOpMu.Unlock()
+		_ = h.RollbackPortLock(context.Background(), nonce, "Firewall kilit uygulanamadı: "+err.Error())
+		return err
+	}
+	portLockOpMu.Unlock()
 
 	bgNote := "Yok"
 	if strings.TrimSpace(bgCSV) != "" {
@@ -443,79 +539,132 @@ func (h *HostingService) StartPortLockSafeMode(ctx context.Context) error {
 			"🔒 <b>Kapatılan Portlar:</b> <code>%s</code>\n"+
 			"🛟 <b>Her Zaman Açık Kurtarma IP'leri:</b> <code>%s</code>\n\n"+
 			"⏳ <b>5 dakika içinde onaylamazsan portlar otomatik geri açılacak!</b>",
-		portsCSV, bgNote,
+		html.EscapeString(portsCSV), html.EscapeString(bgNote),
 	)
 	kb := [][]map[string]string{
-		{{"text": "✅ Port Kilidini Onayla (Kalıcı Yap)", "callback_data": "portlock:confirm"}},
-		{{"text": "↩️ İptal Et & Portları Geri Aç", "callback_data": "portlock:rollback"}},
+		{{"text": "✅ Port Kilidini Onayla (Kalıcı Yap)", "callback_data": "portlock:confirm:" + nonce}},
+		{{"text": "↩️ İptal Et & Portları Geri Aç", "callback_data": "portlock:rollback:" + nonce}},
 	}
-	if err := h.SendTelegramMessage(ctx, msg, kb); err != nil {
-		// Could not even reach Telegram right now — roll back immediately instead of waiting 5 minutes!
-		_ = h.RollbackPortLock(ctx, "Telegram onay mesajı gönderilemedi: "+err.Error())
+	if err := h.SendTelegramMessage(opCtx, msg, kb); err != nil {
+		_ = h.RollbackPortLock(context.Background(), nonce, "Telegram onay mesajı gönderilemedi: "+err.Error())
 		return fmt.Errorf("Telegram onay mesajı gönderilemedi, port kilidi güvenlik amacıyla geri alındı: %w", err)
 	}
 	return nil
 }
 
-// ConfirmPortLockSafeMode cancels the 5-minute rollback timer and marks Port-Lock as permanently confirmed.
-func (h *HostingService) ConfirmPortLockSafeMode(ctx context.Context, confirmedBy string) error {
+// ConfirmPortLockSafeMode verifies the activation nonce, atomically confirms Port-Lock in DB,
+// and only then cancels the 5-minute rollback timer.
+func (h *HostingService) ConfirmPortLockSafeMode(ctx context.Context, nonce, confirmedBy string) error {
+	portLockOpMu.Lock()
+	defer portLockOpMu.Unlock()
+
+	portLockMu.Lock()
+	curNonce := safeModeNonce
+	pending := !safeModeExpiresAt.IsZero() && time.Now().UTC().Before(safeModeExpiresAt)
+	portLockMu.Unlock()
+
+	if !pending || curNonce == "" {
+		return errors.New("onay bekleyen aktif bir Safe Mode oturumu bulunamadı")
+	}
+	if nonce != "" && nonce != curNonce {
+		return errors.New("bu onay butonu eski bir oturuma ait ve geçersiz")
+	}
+
+	res, err := h.store.Writer.ExecContext(ctx, `
+		UPDATE panel_access_shield SET port_lock_confirmed = 1,
+		       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		WHERE id = 1 AND port_lock_enabled = 1 AND port_lock_confirmed = 0
+	`)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return errors.New("port kilidi zaten onaylanmış veya geri alınmış")
+	}
+
 	portLockMu.Lock()
 	if safeModeTimer != nil {
 		safeModeTimer.Stop()
 		safeModeTimer = nil
 	}
 	safeModeExpiresAt = time.Time{}
+	safeModeNonce = ""
 	portLockMu.Unlock()
 
-	_, err := h.store.Writer.ExecContext(ctx, `
-		UPDATE panel_access_shield SET port_lock_confirmed = 1,
-		       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-		WHERE id = 1
-	`)
-	if err != nil {
-		return err
-	}
 	_, _ = h.reloadAccessShieldConfig(ctx)
 	_ = confirmedBy
 	return nil
 }
 
-// RollbackPortLock disables Port-Lock mode and immediately re-opens all locked ports in the OS firewall.
-func (h *HostingService) RollbackPortLock(ctx context.Context, reason string) error {
+// RollbackPortLock unlocks OS firewall ports FIRST (with retries), then disables Port-Lock in DB.
+// If nonce != "", rejects stale buttons or calls when Port-Lock is not pending/active.
+func (h *HostingService) RollbackPortLock(ctx context.Context, nonce, reason string) error {
+	portLockOpMu.Lock()
+	defer portLockOpMu.Unlock()
+
+	cfg, _ := h.GetAccessShieldConfig(ctx)
+	portLockMu.Lock()
+	curNonce := safeModeNonce
+	pending := !safeModeExpiresAt.IsZero() && time.Now().UTC().Before(safeModeExpiresAt)
+	portLockMu.Unlock()
+
+	if nonce != "" && curNonce != "" && nonce != curNonce {
+		return errors.New("bu iptal butonu eski bir oturuma ait ve geçersiz")
+	}
+	if nonce == "" && !pending && (cfg == nil || !cfg.PortLockEnabled) {
+		return errors.New("iptal edilecek aktif bir port kilidi yok")
+	}
+
 	portLockMu.Lock()
 	if safeModeTimer != nil {
 		safeModeTimer.Stop()
 		safeModeTimer = nil
 	}
 	safeModeExpiresAt = time.Time{}
+	safeModeNonce = ""
 	portLockMu.Unlock()
 
-	cfg, _ := h.GetAccessShieldConfig(ctx)
 	portsCSV := ""
 	if cfg != nil {
 		portsCSV = cfg.PortLockPortsCSV
 	}
 
-	_, err := h.store.Writer.ExecContext(ctx, `
+	// 1. Unlock firewall FIRST using an independent 45s context so DB errors can never leave SSH locked!
+	fwCtx, fwCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer fwCancel()
+	unlockErr := h.unlockManagedPortsLocked(fwCtx, "rollback")
+
+	// 2. Persist disabled state in DB
+	_, dbErr := h.store.Writer.ExecContext(fwCtx, `
 		UPDATE panel_access_shield SET port_lock_enabled = 0, port_lock_confirmed = 0,
 		       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = 1
 	`)
-	if err != nil {
-		return err
+	if dbErr == nil {
+		_, _ = h.reloadAccessShieldConfig(fwCtx)
 	}
-	_, _ = h.reloadAccessShieldConfig(ctx)
-	unlockErr := h.UnlockManagedPorts(ctx, "rollback")
 
 	if reason != "" {
 		nCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		_ = h.SendTelegramMessage(nCtx,
-			fmt.Sprintf("↩️ <b>Port Kilidi Geri Alındı</b>\n🔓 <b>Açılan Portlar:</b> <code>%s</code>\n📝 <b>Sebep:</b> %s", portsCSV, reason),
-			nil,
-		)
+		if unlockErr != nil {
+			_ = h.SendTelegramMessage(nCtx,
+				fmt.Sprintf("⚠️ <b>Port Kilidi Geri Alma Hatası!</b>\nFirewall portları açılamadı: <code>%s</code>\nKonsoldan <code>tulpar unlock</code> çalıştırın.", html.EscapeString(unlockErr.Error())),
+				nil,
+			)
+		} else {
+			_ = h.SendTelegramMessage(nCtx,
+				fmt.Sprintf("↩️ <b>Port Kilidi Geri Alındı</b>\n🔓 <b>Açılan Portlar:</b> <code>%s</code>\n📝 <b>Sebep:</b> %s",
+					html.EscapeString(portsCSV), html.EscapeString(reason)),
+				nil,
+			)
+		}
 	}
-	return unlockErr
+	if unlockErr != nil {
+		return unlockErr
+	}
+	return dbErr
 }
 
 // EnforcePortLockOnStartup ensures fail-closed behavior after a reboot when confirmed,
@@ -526,19 +675,20 @@ func (h *HostingService) EnforcePortLockOnStartup(ctx context.Context) {
 		return
 	}
 	if !cfg.PortLockConfirmed {
-		_ = h.RollbackPortLock(ctx, "Sunucu onaylanmamış Safe Mode sırasında yeniden başladı")
+		_ = h.RollbackPortLock(ctx, "", "Sunucu onaylanmamış Safe Mode sırasında yeniden başladı")
 		return
 	}
 	_ = h.LockManagedPorts(ctx)
 }
 
-// ValidatePortLockActivation checks prerequisites before enabling Port-Lock Mode.
-func ValidatePortLockActivation(telegramEnabled bool, hasToken bool, chatIDCSV, portsCSV string) error {
+// ValidatePortLockActivation checks prerequisites and rejects dangerous misconfigurations
+// (missing Telegram, non-private Chat IDs, wildcard Break-Glass 0.0.0.0/0, or locking web ports 80/443).
+func ValidatePortLockActivation(telegramEnabled bool, hasToken bool, chatIDCSV, portsCSV, breakGlassCSV string) error {
 	if !telegramEnabled || !hasToken {
 		return errors.New("Port Kilidi açılmadan önce Telegram Uzaktan Erişim Kalkanı aktif edilmeli ve Bot Token kaydedilmelidir")
 	}
 	if len(ParseAuthorizedChatIDs(chatIDCSV)) == 0 {
-		return errors.New("Port Kilidi için en az bir geçerli yetkili Telegram Chat ID tanımlanmalıdır")
+		return errors.New("Port Kilidi için en az bir geçerli pozitif özel Telegram kullanıcı Chat ID tanımlanmalıdır (grup ID kabul edilmez)")
 	}
 	ports, err := ParsePortListCSV(portsCSV)
 	if err != nil {
@@ -546,6 +696,20 @@ func ValidatePortLockActivation(telegramEnabled bool, hasToken bool, chatIDCSV, 
 	}
 	if len(ports) == 0 {
 		return errors.New("Kilitlenecek en az bir TCP port belirtilmelidir (örn. 8443,21,22,2022,25416)")
+	}
+	for _, p := range ports {
+		if p == 80 || p == 443 {
+			return fmt.Errorf("Web portları (%d) Port Kilidi listesine eklenemez; yalnızca yönetim portlarını (8443, 21, 22, 2022, 25416 vb.) kilitleyin", p)
+		}
+	}
+	bgIPs, err := ParseIPListCSV(breakGlassCSV)
+	if err != nil {
+		return err
+	}
+	for _, ip := range bgIPs {
+		if ip == "0.0.0.0/0" || ip == "::/0" {
+			return errors.New("Break-Glass IP listesinde 0.0.0.0/0 veya ::/0 kullanılamaz (tüm dünyaya açık bırakır)")
+		}
 	}
 	return nil
 }

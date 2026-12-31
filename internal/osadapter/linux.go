@@ -161,11 +161,20 @@ func deleteUFWGlobalPortRules(ctx context.Context, port int, proto string) {
 
 func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) error {
 	if _, err := exec.LookPath("ufw"); err != nil {
-		return nil // ufw not installed on host; skip gracefully
+		if rule.InsertTop {
+			return fmt.Errorf("ufw is not installed on host")
+		}
+		return nil // ufw not installed on host; skip gracefully for standard installer rules
+	}
+	if rule.Port < 1 || rule.Port > 65535 {
+		return fmt.Errorf("invalid port: %d", rule.Port)
 	}
 	proto := strings.ToLower(rule.Protocol)
 	if proto == "" {
 		proto = "tcp"
+	}
+	if proto != "tcp" && proto != "udp" {
+		return fmt.Errorf("invalid protocol: %q", proto)
 	}
 	action := "allow"
 	if strings.EqualFold(rule.Action, "deny") {
@@ -179,7 +188,9 @@ func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	}
 	var args []string
 	if rule.InsertTop {
-		args = append(args, "insert", "1")
+		// Use `ufw prepend` so IPv4 and IPv6 rules each go to the top of their respective family table
+		// without failing on empty tables or falling back to appending below DENY rules.
+		args = append(args, "prepend")
 	}
 	args = append(args, action)
 	if srcIP != "" {
@@ -192,13 +203,6 @@ func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	args = append(args, "comment", rule.Name)
 	cmd := exec.CommandContext(ctx, "ufw", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		if rule.InsertTop && strings.Contains(strings.ToLower(string(out)), "invalid position") {
-			fallback := append([]string{}, args[2:]...)
-			if out2, err2 := exec.CommandContext(ctx, "ufw", fallback...).CombinedOutput(); err2 != nil {
-				return fmt.Errorf("ufw %s %d/%s: %w (%s)", action, rule.Port, proto, err2, strings.TrimSpace(string(out2)))
-			}
-			return nil
-		}
 		return fmt.Errorf("ufw %s %d/%s: %w (%s)", action, rule.Port, proto, err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -206,7 +210,7 @@ func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 
 func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
 	if _, err := exec.LookPath("ufw"); err != nil {
-		return nil
+		return fmt.Errorf("ufw is not installed on host; cannot enforce port lock")
 	}
 	out, err := exec.CommandContext(ctx, "ufw", "status").Output()
 	if err == nil && strings.Contains(strings.ToLower(string(out)), "status: active") {
@@ -224,13 +228,16 @@ func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
 }
 
 func (l *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("firewall rule name is required")
+	}
 	if _, err := exec.LookPath("ufw"); err != nil {
 		return nil
 	}
-	// Find rule numbers tagged with comment=<name> in reverse order.
+	// Find rule numbers tagged with comment=<name> in reverse order in a single UFW listing pass.
 	out, err := exec.CommandContext(ctx, "ufw", "status", "numbered").Output()
 	if err != nil {
-		return nil
+		return err
 	}
 	var nums []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -242,10 +249,13 @@ func (l *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) err
 			}
 		}
 	}
+	var firstErr error
 	for i := len(nums) - 1; i >= 0; i-- {
-		_ = exec.CommandContext(ctx, "ufw", "--force", "delete", nums[i]).Run()
+		if delOut, delErr := exec.CommandContext(ctx, "ufw", "--force", "delete", nums[i]).CombinedOutput(); delErr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("ufw delete %s: %w (%s)", nums[i], delErr, strings.TrimSpace(string(delOut)))
+		}
 	}
-	return nil
+	return firstErr
 }
 
 func (l *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, error) {

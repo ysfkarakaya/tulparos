@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -1184,12 +1185,14 @@ func (h *HostingService) TestAlertChannel(ctx context.Context, id string) (strin
 
 // NotifyAlertChannels dispatches an operational alert to all enabled alert channels and unified Telegram Remote Guard.
 func (h *HostingService) NotifyAlertChannels(ctx context.Context, title, message string) {
-	if token, chatID, enabled, _, ttl := h.loadTelegramCreds(ctx); enabled && token != "" && chatID != "" {
-		go func() {
-			tCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			_ = sendTelegramRaw(tCtx, token, chatID, fmt.Sprintf("🔔 <b>%s</b>\n%s", title, message), TelegramMainKeyboard(ttl))
-		}()
+	if token, chatIDCSV, enabled, _, ttl := h.loadTelegramCreds(ctx); enabled && token != "" {
+		if targets := ParseAuthorizedChatIDs(chatIDCSV); len(targets) > 0 {
+			go func() {
+				tCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				_ = sendTelegramBroadcast(tCtx, token, targets, fmt.Sprintf("🔔 <b>%s</b>\n%s", html.EscapeString(title), html.EscapeString(message)), TelegramMainKeyboard(ttl))
+			}()
+		}
 	}
 	rows, err := h.store.Reader.QueryContext(ctx, `
 		SELECT a.id, a.provider, a.target, a.secret_enc, COALESCE(u.role, '')

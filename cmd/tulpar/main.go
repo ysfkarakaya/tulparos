@@ -83,12 +83,18 @@ func newUnlockCmd() *cobra.Command {
 			cfg := config.DefaultConfig()
 			if dataDir != "" {
 				cfg.DataDir = dataDir
-			} else if _, err := os.Stat(cfg.DBPath()); os.IsNotExist(err) {
-				// Auto-detect default installed data dir (e.g. /opt/tulparos/data) when invoked from console
+			} else {
+				// Prefer the installed production data dir (e.g. /opt/tulparos/data) BEFORE falling back to .dev-data
 				nativeData := filepath.Join(osadapter.NewNative().DefaultRootDir(), "data")
 				if _, sErr := os.Stat(filepath.Join(nativeData, "tulpar.db")); sErr == nil {
 					cfg.DataDir = nativeData
+				} else if _, dErr := os.Stat(cfg.DBPath()); os.IsNotExist(dErr) {
+					return fmt.Errorf("tulpar.db bulunamadı (%s veya %s) — --data-dir ile veritabanı dizinini belirtin",
+						filepath.Join(nativeData, "tulpar.db"), cfg.DBPath())
 				}
+			}
+			if _, err := os.Stat(cfg.DBPath()); os.IsNotExist(err) {
+				return fmt.Errorf("tulpar.db bulunamadı: %s", cfg.DBPath())
 			}
 			store, err := db.Open(cfg.DBPath())
 			if err != nil {
@@ -103,6 +109,11 @@ func newUnlockCmd() *cobra.Command {
 			}
 			ports, _ := modules.ParsePortListCSV(savedPortsCSV + "," + modules.DetectDefaultLockPorts(8443))
 
+			// Unlock OS firewall FIRST so SSH/panel access is restored even if DB write fails
+			if fwErr := modules.UnlockPortsViaAdapter(cmd.Context(), osadapter.NewNative(), ports); fwErr != nil {
+				return fmt.Errorf("firewall port unlock failed: %w", fwErr)
+			}
+
 			_, err = store.Writer.ExecContext(cmd.Context(), `
 				UPDATE panel_access_shield SET
 					stealth_enabled = 0, ip_whitelist_enabled = 0, country_whitelist_csv = '', tunnel_only_mode = 0,
@@ -113,10 +124,7 @@ func newUnlockCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if fwErr := modules.UnlockPortsViaAdapter(cmd.Context(), osadapter.NewNative(), ports); fwErr != nil {
-				fmt.Fprintf(os.Stderr, "warning: firewall port unlock reported: %v\n", fwErr)
-			}
-			fmt.Printf("TulparOS Access Shield & Port Lock unlocked cleanly! Opened TCP ports: %s\n", modules.FormatPortListCSV(ports))
+			fmt.Printf("TulparOS Access Shield & Port Lock unlocked cleanly (DB: %s)! Opened TCP ports: %s\n", cfg.DBPath(), modules.FormatPortListCSV(ports))
 			return nil
 		},
 	}

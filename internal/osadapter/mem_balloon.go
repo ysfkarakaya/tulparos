@@ -10,9 +10,10 @@ import (
 
 // HypervisorMemoryInfo breaks down guest application RAM vs hypervisor-reclaimed balloon RAM.
 type HypervisorMemoryInfo struct {
-	AppBytes     uint64
-	BalloonBytes uint64
-	BalloonSrc   string
+	AppBytes         uint64
+	BalloonBytes     uint64
+	BalloonSrc       string
+	BalloonEstimated bool
 }
 
 // DetectHypervisorMemory inspects Linux /sys/kernel/debug/vmmemctl, /proc/meminfo, and /proc/modules
@@ -33,24 +34,31 @@ func parseLinuxHypervisorMemory(vmmemctl, meminfo, modules string, pageSize, fal
 	}
 	var info HypervisorMemoryInfo
 
-	// 1. Exact VMware ESXi/vSphere balloon count from /sys/kernel/debug/vmmemctl ("current : <pages>")
+	// 1. Exact VMware ESXi/vSphere balloon count from /sys/kernel/debug/vmmemctl ("current : <pages>").
+	// Track vmwareAuthoritative so an explicit "current : 0" is respected and NEVER overridden by heuristics!
+	vmwareAuthoritative := false
 	if vmmemctl != "" {
 		sc := bufio.NewScanner(strings.NewReader(vmmemctl))
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if strings.HasPrefix(line, "current") && strings.Contains(line, ":") {
 				parts := strings.SplitN(line, ":", 2)
-				if pages, err := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64); err == nil && pages > 0 {
-					info.BalloonBytes = pages * pageSize
-					info.BalloonSrc = "VMware Balloon"
+				if pages, err := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64); err == nil {
+					vmwareAuthoritative = true
+					if pages > 0 {
+						info.BalloonBytes = pages * pageSize
+						info.BalloonSrc = "VMware Balloon"
+					}
 				}
 				break
 			}
 		}
 	}
 
-	// 2. Parse /proc/meminfo for actual guest application pages (AnonPages) and unaccounted balloon fallback
+	// 2. Parse /proc/meminfo for actual guest application pages, explicit kernel Balloon: counter, and HugePages
 	vals := map[string]uint64{}
+	var hugeTotalPages uint64
+	var hugePageSize uint64 = 2048 * 1024
 	if meminfo != "" {
 		sc := bufio.NewScanner(strings.NewReader(meminfo))
 		for sc.Scan() {
@@ -59,28 +67,49 @@ func parseLinuxHypervisorMemory(vmmemctl, meminfo, modules string, pageSize, fal
 				continue
 			}
 			key := strings.TrimSuffix(fields[0], ":")
-			if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
-				vals[key] = kb * 1024
+			v, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil {
+				continue
+			}
+			switch key {
+			case "HugePages_Total":
+				hugeTotalPages = v
+			case "Hugepagesize":
+				hugePageSize = v * 1024
+			default:
+				vals[key] = v * 1024
 			}
 		}
 	}
 
 	if anon := vals["AnonPages"]; anon > 0 {
-		info.AppBytes = anon
+		info.AppBytes = anon + vals["Shmem"]
 	}
 
-	// Fallback for KVM/Proxmox virtio_balloon, Hyper-V hv_balloon, Xen, or VMware without debugfs mounted
-	if info.BalloonBytes == 0 && vals["MemTotal"] > 0 {
+	// 2b. Prefer explicit kernel /proc/meminfo "Balloon:" field if exposed
+	if !vmwareAuthoritative && info.BalloonBytes == 0 {
+		if b, ok := vals["Balloon"]; ok {
+			if b > 0 {
+				info.BalloonBytes = b
+				info.BalloonSrc = "Kernel Balloon"
+			}
+			vmwareAuthoritative = true
+		}
+	}
+
+	// 3. Fallback heuristic ONLY when no authoritative source reported and a balloon module is loaded
+	if !vmwareAuthoritative && info.BalloonBytes == 0 && vals["MemTotal"] > 0 {
+		hugeBytes := hugeTotalPages * hugePageSize
 		accounted := vals["MemFree"] + vals["Buffers"] + vals["Cached"] + vals["Slab"] +
-			vals["AnonPages"] + vals["KernelStack"] + vals["PageTables"] + vals["Percpu"]
+			vals["AnonPages"] + vals["KernelStack"] + vals["PageTables"] + vals["Percpu"] +
+			vals["Unevictable"] + hugeBytes
 		if vals["MemTotal"] > accounted {
 			unaccounted := vals["MemTotal"] - accounted
-			// Only attribute unaccounted kernel memory to hypervisor ballooning when a balloon module is loaded
-			// and unaccounted pages exceed 256 MB + 10% of total memory.
 			if unaccounted >= 256*1024*1024 && unaccounted*10 >= vals["MemTotal"] {
 				if src := detectBalloonModuleName(modules); src != "" {
 					info.BalloonBytes = unaccounted
-					info.BalloonSrc = src
+					info.BalloonSrc = src + " (tahmini)"
+					info.BalloonEstimated = true
 				}
 			}
 		}

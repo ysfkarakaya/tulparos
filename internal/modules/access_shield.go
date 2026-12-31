@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"net"
 	"os/exec"
 	"regexp"
@@ -75,11 +77,15 @@ var (
 	quickTunnelURLRe = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 	shieldMu         sync.RWMutex
 	cachedShield     *AccessShieldConfig
+	cachedShieldAt   time.Time
+	ephemeralOpMu    sync.Mutex
 	ephemeralMu      sync.Mutex
 	ephemeralProc    *ephemeralSession
+	ephemeralGenSeq  uint64
 )
 
 type ephemeralSession struct {
+	gen    uint64
 	state  EphemeralTunnelState
 	cancel context.CancelFunc
 	timer  *time.Timer
@@ -101,10 +107,10 @@ func NormalizeStealthPath(raw string) string {
 	return "/" + s
 }
 
-// GetAccessShieldConfig loads panel access shield settings (cached in memory for sub-microsecond middleware checks).
+// GetAccessShieldConfig loads panel access shield settings (short 5s TTL cache so external `tulpar unlock` takes effect promptly).
 func (h *HostingService) GetAccessShieldConfig(ctx context.Context) (*AccessShieldConfig, error) {
 	shieldMu.RLock()
-	if cachedShield != nil {
+	if cachedShield != nil && time.Since(cachedShieldAt) < 5*time.Second {
 		cp := *cachedShield
 		shieldMu.RUnlock()
 		return &cp, nil
@@ -133,12 +139,15 @@ func (h *HostingService) reloadAccessShieldConfig(ctx context.Context) (*AccessS
 		&plConf, &cfg.UpdatedAt,
 	)
 	if err != nil {
-		return &AccessShieldConfig{
-			StealthDropMode:     "404",
-			EphemeralTTLMin:     0,
-			TelegramNotifyLogin: true,
-			PortLockPortsCSV:    DetectDefaultLockPorts(8443),
-		}, nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return &AccessShieldConfig{
+				StealthDropMode:     "404",
+				EphemeralTTLMin:     0,
+				TelegramNotifyLogin: true,
+				PortLockPortsCSV:    DetectDefaultLockPorts(8443),
+			}, nil
+		}
+		return nil, err
 	}
 	cfg.StealthEnabled = stEn == 1
 	cfg.IPWhitelistEnabled = ipEn == 1
@@ -161,6 +170,7 @@ func (h *HostingService) reloadAccessShieldConfig(ctx context.Context) (*AccessS
 	shieldMu.Lock()
 	cp := cfg
 	cachedShield = &cp
+	cachedShieldAt = time.Now()
 	shieldMu.Unlock()
 	return &cfg, nil
 }
@@ -249,8 +259,9 @@ func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessS
 	}
 
 	// Pre-flight validation before allowing Port-Lock Mode!
+	cleanBreakGlassCSV := strings.Join(cleanBreakGlassIPs, ", ")
 	if upd.PortLockEnabled {
-		if err := ValidatePortLockActivation(upd.TelegramEnabled, strings.TrimSpace(tokEnc) != "", cleanChatIDs, cleanPortsCSV); err != nil {
+		if err := ValidatePortLockActivation(upd.TelegramEnabled, strings.TrimSpace(tokEnc) != "", cleanChatIDs, cleanPortsCSV, cleanBreakGlassCSV); err != nil {
 			return nil, err
 		}
 	}
@@ -258,10 +269,11 @@ func (h *HostingService) SaveAccessShieldConfig(ctx context.Context, upd AccessS
 	// Determine whether Port-Lock Safe-Mode (5-min Telegram confirmation) must trigger
 	needSafeMode := false
 	keepConfirmed := false
+	tokenChanged := strings.TrimSpace(upd.TelegramBotToken) != ""
 	if upd.PortLockEnabled {
 		if prevCfg == nil || !prevCfg.PortLockEnabled || !prevCfg.PortLockConfirmed {
 			needSafeMode = true
-		} else if prevCfg.PortLockPortsCSV != cleanPortsCSV || prevCfg.BreakGlassIPsCSV != strings.Join(cleanBreakGlassIPs, ", ") || prevCfg.TelegramChatID != cleanChatIDs {
+		} else if tokenChanged || prevCfg.PortLockPortsCSV != cleanPortsCSV || prevCfg.BreakGlassIPsCSV != cleanBreakGlassCSV || prevCfg.TelegramChatID != cleanChatIDs {
 			needSafeMode = true
 		} else {
 			keepConfirmed = true
@@ -342,6 +354,7 @@ func (h *HostingService) ResetAccessShield(ctx context.Context) error {
 func InvalidateAccessShieldCache() {
 	shieldMu.Lock()
 	cachedShield = nil
+	cachedShieldAt = time.Time{}
 	shieldMu.Unlock()
 }
 
@@ -427,6 +440,9 @@ func GetEphemeralTunnelState() EphemeralTunnelState {
 // OpenEphemeralPanelTunnel starts a knock-to-open Cloudflare Quick Tunnel to the panel's local port
 // with optional TTL shutdown (ttlMin == 0 keeps it open until manually closed) and synchronized port unlock when Port-Lock is enabled.
 func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPanelURL string, ttlMin int, triggerSource string) (EphemeralTunnelState, error) {
+	ephemeralOpMu.Lock()
+	defer ephemeralOpMu.Unlock()
+
 	if ttlMin < 0 {
 		ttlMin = 0
 	}
@@ -450,6 +466,13 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 			return EphemeralTunnelState{}, fmt.Errorf("unlock managed ports: %w", err)
 		}
 	}
+	relockOnFail := func() {
+		if cfg != nil && cfg.PortLockEnabled {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer rCancel()
+			_ = h.LockManagedPorts(rCtx)
+		}
+	}
 
 	gateToken := randHex(16)
 	now := time.Now().UTC()
@@ -458,20 +481,27 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 		expiresAtStr = now.Add(time.Duration(ttlMin) * time.Minute).Format(time.RFC3339)
 	}
 
-	// Locate or download cloudflared binary in TulparOS isolated bin directory
+	// Never touch host PATH or spawn real cloudflared binaries in sandbox mode!
 	binPath := ""
-	if h.cfRunner != nil {
+	isSandbox := h.sandbox || h.cfRunner == nil || h.cfRunner.Info().GlobalSandbox
+	if !isSandbox {
 		if p, ok := h.cfRunner.FindBinary(); ok {
 			binPath = p
-		} else if !h.cfRunner.Info().GlobalSandbox {
-			if p, dlErr := h.cfRunner.DownloadBinary(ctx); dlErr == nil {
-				binPath = p
-			}
+		} else if p, dlErr := h.cfRunner.DownloadBinary(ctx); dlErr == nil {
+			binPath = p
+		} else {
+			relockOnFail()
+			return EphemeralTunnelState{}, fmt.Errorf("cloudflared kurulamadı: %w", dlErr)
 		}
 	}
 
-	// If no cloudflared binary available (e.g. unit tests or sandbox without binary), open honest simulated ephemeral session
-	if binPath == "" {
+	ephemeralMu.Lock()
+	ephemeralGenSeq++
+	myGen := ephemeralGenSeq
+	ephemeralMu.Unlock()
+
+	// Sandbox simulation session (unit tests & --sandbox dev mode only)
+	if isSandbox || binPath == "" {
 		simURL := fmt.Sprintf("https://tulpar-ephemeral-%s.trycloudflare.com", randHex(4))
 		st := EphemeralTunnelState{
 			Active:        true,
@@ -483,15 +513,16 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 			ExpiresAt:     expiresAtStr,
 			TTLMinutes:    ttlMin,
 			Simulated:     true,
+			DNSReady:      true,
 		}
 		var timer *time.Timer
 		if ttlMin > 0 {
 			timer = time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
-				h.CloseEphemeralPanelTunnel("TTL expired")
+				h.closeEphemeralIfGen(myGen, "TTL expired")
 			})
 		}
 		ephemeralMu.Lock()
-		ephemeralProc = &ephemeralSession{state: st, timer: timer}
+		ephemeralProc = &ephemeralSession{gen: myGen, state: st, timer: timer}
 		ephemeralMu.Unlock()
 		return st, nil
 	}
@@ -507,10 +538,12 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
+		relockOnFail()
 		return EphemeralTunnelState{}, fmt.Errorf("cloudflared stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
 		cancel()
+		relockOnFail()
 		return EphemeralTunnelState{}, fmt.Errorf("start quick tunnel: %w", err)
 	}
 
@@ -541,16 +574,12 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	case <-time.After(22 * time.Second):
 		cancel()
 		_ = cmd.Wait()
-		if cfg != nil && cfg.PortLockEnabled {
-			_ = h.LockManagedPorts(context.Background())
-		}
+		relockOnFail()
 		return EphemeralTunnelState{}, errors.New("timed out waiting for Cloudflare Quick Tunnel URL")
 	case <-ctx.Done():
 		cancel()
 		_ = cmd.Wait()
-		if cfg != nil && cfg.PortLockEnabled {
-			_ = h.LockManagedPorts(context.Background())
-		}
+		relockOnFail()
 		return EphemeralTunnelState{}, ctx.Err()
 	}
 
@@ -578,27 +607,55 @@ func (h *HostingService) OpenEphemeralPanelTunnel(ctx context.Context, localPane
 	var timer *time.Timer
 	if ttlMin > 0 {
 		timer = time.AfterFunc(time.Duration(ttlMin)*time.Minute, func() {
-			h.CloseEphemeralPanelTunnel("TTL expired")
+			h.closeEphemeralIfGen(myGen, "TTL expired")
 		})
 	}
 
 	ephemeralMu.Lock()
-	ephemeralProc = &ephemeralSession{state: st, cancel: cancel, timer: timer, cmd: cmd}
+	ephemeralProc = &ephemeralSession{gen: myGen, state: st, cancel: cancel, timer: timer, cmd: cmd}
 	ephemeralMu.Unlock()
 
-	go func(c *exec.Cmd) {
-		_ = c.Wait()
+	go func(c *exec.Cmd, g uint64) {
+		waitErr := c.Wait()
 		ephemeralMu.Lock()
-		if ephemeralProc != nil && ephemeralProc.cmd == c {
+		stillCurrent := ephemeralProc != nil && ephemeralProc.gen == g && ephemeralProc.cmd == c
+		if stillCurrent {
 			if ephemeralProc.timer != nil {
 				ephemeralProc.timer.Stop()
 			}
 			ephemeralProc = nil
 		}
 		ephemeralMu.Unlock()
-	}(cmd)
+		if stillCurrent {
+			// cloudflared exited unexpectedly while session was active -> fail-closed by re-locking ports & revoking magic tokens!
+			RevokeAllMagicLoginTokens()
+			rCtx, rCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer rCancel()
+			if curCfg, _ := h.GetAccessShieldConfig(rCtx); curCfg != nil && curCfg.PortLockEnabled {
+				_ = h.LockManagedPorts(rCtx)
+				errNote := "beklenmedik çıkış"
+				if waitErr != nil {
+					errNote = waitErr.Error()
+				}
+				_ = h.SendTelegramMessage(rCtx,
+					fmt.Sprintf("⚠️ <b>Cloudflare Tüneli Beklenmedik Şekilde Kapandı</b>\n🔒 Güvenlik gereği yönetim portları (<code>%s</code>) tekrar kilitlendi.\n📝 Detay: <code>%s</code>",
+						html.EscapeString(curCfg.PortLockPortsCSV), html.EscapeString(errNote)),
+					TelegramMainKeyboard(curCfg.EphemeralTTLMin),
+				)
+			}
+		}
+	}(cmd, myGen)
 
 	return st, nil
+}
+
+func (h *HostingService) closeEphemeralIfGen(gen uint64, reason string) {
+	ephemeralMu.Lock()
+	matches := ephemeralProc != nil && ephemeralProc.gen == gen
+	ephemeralMu.Unlock()
+	if matches {
+		h.CloseEphemeralPanelTunnel(reason)
+	}
 }
 
 func (h *HostingService) closeEphemeralProcOnly() bool {
@@ -618,11 +675,15 @@ func (h *HostingService) closeEphemeralProcOnly() bool {
 	return true
 }
 
-// CloseEphemeralPanelTunnel immediately kills the temporary panel tunnel process, invalidates its gate token,
+// CloseEphemeralPanelTunnel immediately kills the temporary panel tunnel process, invalidates its gate & magic tokens,
 // and re-locks managed firewall ports when Port-Lock Mode is enabled.
 func (h *HostingService) CloseEphemeralPanelTunnel(reason string) bool {
+	ephemeralOpMu.Lock()
+	defer ephemeralOpMu.Unlock()
+
 	closed := h.closeEphemeralProcOnly()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	RevokeAllMagicLoginTokens()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	cfg, _ := h.GetAccessShieldConfig(ctx)
 	if cfg != nil && cfg.PortLockEnabled {
@@ -674,9 +735,19 @@ func detectPrimaryHostIPv4() string {
 	if err != nil {
 		return ""
 	}
+	skipPrefixes := []string{"docker", "br-", "veth", "virbr", "cni", "flannel", "kube", "tailscale", "wg"}
+	var fallback string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
+		}
+		lname := strings.ToLower(iface.Name)
+		isVirtual := false
+		for _, pfx := range skipPrefixes {
+			if strings.HasPrefix(lname, pfx) {
+				isVirtual = true
+				break
+			}
 		}
 		addrs, err := iface.Addrs()
 		if err != nil {
@@ -684,13 +755,18 @@ func detectPrimaryHostIPv4() string {
 		}
 		for _, addr := range addrs {
 			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP != nil {
-				if ip4 := ipNet.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
-					return ip4.String()
+				if ip4 := ipNet.IP.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() {
+					if !isVirtual && !ip4.IsPrivate() {
+						return ip4.String()
+					}
+					if fallback == "" && !isVirtual {
+						fallback = ip4.String()
+					}
 				}
 			}
 		}
 	}
-	return ""
+	return fallback
 }
 
 // isQuickTunnelDNSReady queries Cloudflare's authoritative trycloudflare.com nameserver once

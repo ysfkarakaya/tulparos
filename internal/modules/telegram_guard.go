@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -16,10 +17,12 @@ import (
 // TelegramAPIBaseURL can be overridden in unit tests.
 var TelegramAPIBaseURL = "https://api.telegram.org"
 
-// Single-use, short-lived (2 minute) cryptographic Magic Login tokens.
+// Single-use, short-lived (5 minute) cryptographic Magic Login tokens & Chat ID pairing codes.
 var (
-	magicMu     sync.Mutex
-	magicTokens = map[string]time.Time{}
+	magicMu      sync.Mutex
+	magicTokens  = map[string]time.Time{}
+	pairingMu    sync.Mutex
+	pairingCodes = map[string]time.Time{}
 )
 
 // CreateMagicLoginToken generates a single-use 5-minute admin auto-login token.
@@ -53,9 +56,60 @@ func ConsumeMagicLoginToken(tok string) bool {
 	return time.Now().UTC().Before(exp)
 }
 
+// RevokeAllMagicLoginTokens invalidates every pending Magic Login token (called on tunnel close & session revoke).
+func RevokeAllMagicLoginTokens() {
+	magicMu.Lock()
+	magicTokens = map[string]time.Time{}
+	magicMu.Unlock()
+}
+
+// CreateTelegramPairingCode creates a 5-minute single-use code (e.g. TULPAR-9A3F1C) so only the operator
+// who sends `/start <CODE>` from a private chat can pair their Telegram Chat ID.
+func CreateTelegramPairingCode() string {
+	code := "TULPAR-" + strings.ToUpper(randHex(4))
+	pairingMu.Lock()
+	now := time.Now().UTC()
+	for k, exp := range pairingCodes {
+		if now.After(exp) {
+			delete(pairingCodes, k)
+		}
+	}
+	pairingCodes[code] = now.Add(5 * time.Minute)
+	pairingMu.Unlock()
+	return code
+}
+
+func consumeTelegramPairingCode(code string) bool {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		return false
+	}
+	pairingMu.Lock()
+	defer pairingMu.Unlock()
+	exp, ok := pairingCodes[code]
+	if !ok {
+		return false
+	}
+	delete(pairingCodes, code)
+	return time.Now().UTC().Before(exp)
+}
+
+func maskTelegramError(err error, token string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "<redacted>")
+	}
+	return errors.New(msg)
+}
+
 // DetectTelegramChatID polls Telegram getUpdates once using the supplied (or stored) bot token
-// to automatically detect the operator's Chat ID after they send /start to their bot!
-func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken string) (chatID, senderName string, err error) {
+// to detect a private chat ID. Requires a valid pairing code match (when supplied) and strictly
+// rejects group/channel chats. Returns the detected ID and sender for explicit operator confirmation
+// instead of silently granting permanent admin access to arbitrary strangers.
+func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken, pairingCode string) (chatID, senderName string, err error) {
 	token := strings.TrimSpace(suppliedToken)
 	if token == "" {
 		token, _, _, _, _ = h.loadTelegramCreds(ctx)
@@ -65,12 +119,12 @@ func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, TelegramAPIBaseURL+"/bot"+token+"/getUpdates?limit=25", nil)
 	if err != nil {
-		return "", "", err
+		return "", "", maskTelegramError(err, token)
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("telegram bağlantısı kurulamadı: %w", err)
+		return "", "", fmt.Errorf("telegram bağlantısı kurulamadı: %w", maskTelegramError(err, token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var data struct {
@@ -78,11 +132,19 @@ func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken
 		Description string `json:"description"`
 		Result      []struct {
 			Message *struct {
+				Date int64  `json:"date"`
+				Text string `json:"text"`
 				Chat struct {
 					ID        int64  `json:"id"`
+					Type      string `json:"type"`
 					Username  string `json:"username"`
 					FirstName string `json:"first_name"`
 				} `json:"chat"`
+				From *struct {
+					ID        int64  `json:"id"`
+					Username  string `json:"username"`
+					FirstName string `json:"first_name"`
+				} `json:"from"`
 			} `json:"message"`
 		} `json:"result"`
 	}
@@ -92,53 +154,79 @@ func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken
 	if !data.OK {
 		return "", "", fmt.Errorf("telegram hatası: %s", data.Description)
 	}
+
+	wantCode := strings.ToUpper(strings.TrimSpace(pairingCode))
 	for i := len(data.Result) - 1; i >= 0; i-- {
-		if m := data.Result[i].Message; m != nil && m.Chat.ID != 0 {
-			chatID = fmt.Sprintf("%d", m.Chat.ID)
-			senderName = strings.TrimSpace(m.Chat.FirstName)
-			if m.Chat.Username != "" {
-				senderName += " (@" + m.Chat.Username + ")"
-			}
-			break
+		m := data.Result[i].Message
+		if m == nil || m.Chat.ID <= 0 {
+			continue
 		}
+		// Require private 1:1 chat (allow empty chat.type only for minimal legacy unit test fixtures where id > 0)
+		if m.Chat.Type != "" && !strings.EqualFold(m.Chat.Type, "private") {
+			continue
+		}
+		if m.From != nil && m.From.ID != 0 && m.From.ID != m.Chat.ID {
+			continue
+		}
+		if wantCode != "" {
+			if !strings.Contains(strings.ToUpper(m.Text), wantCode) {
+				continue
+			}
+			if !consumeTelegramPairingCode(wantCode) {
+				return "", "", errors.New("eşleştirme kodunun süresi dolmuş veya zaten kullanılmış — yeni kod üretip bota /start <KOD> yazın")
+			}
+		}
+		chatID = fmt.Sprintf("%d", m.Chat.ID)
+		senderName = strings.TrimSpace(m.Chat.FirstName)
+		if m.Chat.Username != "" {
+			senderName += " (@" + m.Chat.Username + ")"
+		}
+		break
 	}
 	if chatID == "" {
-		return "", "", errors.New("henüz mesaj bulunamadı — önce Telegram'da botuna /start yazıp tekrar dene")
-	}
-
-	// Persist detected Chat ID (appending to existing authorized list instead of overwriting other admins)
-	_, existingChatCSV, _, _, _ := h.loadTelegramCreds(ctx)
-	existingIDs := ParseAuthorizedChatIDs(existingChatCSV)
-	already := false
-	for _, id := range existingIDs {
-		if id == chatID {
-			already = true
-			break
+		if wantCode != "" {
+			return "", "", fmt.Errorf("eşleştirme kodu (%s) içeren özel sohbet mesajı bulunamadı — Telegram'da botuna `/start %s` yazıp tekrar dene", wantCode, wantCode)
 		}
+		return "", "", errors.New("özel sohbet mesajı bulunamadı — önce Telegram'da botuna özelden /start yazıp tekrar dene")
 	}
-	if !already {
-		existingIDs = append(existingIDs, chatID)
-	}
-	mergedChatCSV := strings.Join(existingIDs, ", ")
 
-	if suppliedToken != "" {
-		tokEnc := token
-		if h.vault != nil {
-			if enc, eErr := h.vault.Encrypt(token); eErr == nil {
-				tokEnc = enc
+	// Only auto-persist when paired with an active one-time pairing code (or when suppliedToken is encrypted safely via Vault).
+	if wantCode != "" {
+		_, existingChatCSV, _, _, _ := h.loadTelegramCreds(ctx)
+		existingIDs := ParseAuthorizedChatIDs(existingChatCSV)
+		already := false
+		for _, id := range existingIDs {
+			if id == chatID {
+				already = true
+				break
 			}
 		}
-		_, _ = h.store.Writer.ExecContext(ctx, `
-			UPDATE panel_access_shield SET telegram_bot_token_enc = ?, telegram_chat_id = ?, telegram_enabled = 1,
-			       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1
-		`, tokEnc, mergedChatCSV)
-	} else {
-		_, _ = h.store.Writer.ExecContext(ctx, `
-			UPDATE panel_access_shield SET telegram_chat_id = ?, telegram_enabled = 1,
-			       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1
-		`, mergedChatCSV)
+		if !already {
+			existingIDs = append(existingIDs, chatID)
+		}
+		mergedChatCSV := strings.Join(existingIDs, ", ")
+
+		if suppliedToken != "" {
+			tokEnc := token
+			if h.vault != nil {
+				enc, eErr := h.vault.Encrypt(token)
+				if eErr != nil {
+					return "", "", fmt.Errorf("bot token şifrelenemedi: %w", eErr)
+				}
+				tokEnc = enc
+			}
+			_, _ = h.store.Writer.ExecContext(ctx, `
+				UPDATE panel_access_shield SET telegram_bot_token_enc = ?, telegram_chat_id = ?, telegram_enabled = 1,
+				       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1
+			`, tokEnc, mergedChatCSV)
+		} else {
+			_, _ = h.store.Writer.ExecContext(ctx, `
+				UPDATE panel_access_shield SET telegram_chat_id = ?, telegram_enabled = 1,
+				       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1
+			`, mergedChatCSV)
+		}
+		_, _ = h.reloadAccessShieldConfig(ctx)
 	}
-	_, _ = h.reloadAccessShieldConfig(ctx)
 	return chatID, strings.TrimSpace(senderName), nil
 }
 
@@ -164,12 +252,12 @@ func (h *HostingService) loadTelegramCreds(ctx context.Context) (token, chatID s
 	return token, strings.TrimSpace(chatID), en == 1, notif == 1, ttl
 }
 
-// SendTelegramMessage broadcasts a message with optional inline keyboard buttons to all authorized Telegram Chat IDs.
+// SendTelegramMessage broadcasts a message with optional inline keyboard buttons to all authorized private Telegram Chat IDs.
 func (h *HostingService) SendTelegramMessage(ctx context.Context, text string, inlineKeyboard [][]map[string]string) error {
 	token, chatIDCSV, _, _, _ := h.loadTelegramCreds(ctx)
 	chatIDs := ParseAuthorizedChatIDs(chatIDCSV)
 	if token == "" || len(chatIDs) == 0 {
-		return errors.New("Telegram Bot Token and at least one authorized Chat ID are required")
+		return errors.New("Telegram Bot Token and at least one authorized private Chat ID are required")
 	}
 	return sendTelegramBroadcast(ctx, token, chatIDs, text, inlineKeyboard)
 }
@@ -206,13 +294,13 @@ func sendTelegramRaw(ctx context.Context, token, chatID, text string, inlineKeyb
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TelegramAPIBaseURL+"/bot"+token+"/sendMessage", bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return maskTelegramError(err, token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return maskTelegramError(err, token)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -259,13 +347,13 @@ func TelegramMainKeyboard(ttl int) [][]map[string]string {
 	}
 }
 
-// TestTelegramGuard sends a live verification message + interactive control menu to all authorized Telegram chats.
+// TestTelegramGuard sends a live verification message + interactive control menu to all authorized private Telegram chats.
 func (h *HostingService) TestTelegramGuard(ctx context.Context) error {
 	_, _, _, _, ttl := h.loadTelegramCreds(ctx)
 	cfg, _ := h.GetAccessShieldConfig(ctx)
 	lockInfo := "Kapalı"
 	if cfg != nil && cfg.PortLockEnabled {
-		lockInfo = fmt.Sprintf("Aktif (Portlar: <code>%s</code>)", cfg.PortLockPortsCSV)
+		lockInfo = fmt.Sprintf("Aktif (Portlar: <code>%s</code>)", html.EscapeString(cfg.PortLockPortsCSV))
 	}
 	msg := fmt.Sprintf("🛡️ <b>TulparOS Uzaktan Erişim Kalkanı Aktif!</b>\n🔒 <b>Port Kilidi:</b> %s\n\nAşağıdaki butonlarla tek tıkla Cloudflare Tüneli ve yönetim portlarını açıp kapatabilirsin.", lockInfo)
 	return h.SendTelegramMessage(ctx, msg, TelegramMainKeyboard(ttl))
@@ -278,26 +366,31 @@ func (h *HostingService) NotifyTelegramLoginEvent(ctx context.Context, success b
 	if !enabled || !notify || token == "" || len(chatIDs) == 0 {
 		return
 	}
+	safeUser := html.EscapeString(username)
+	safeIP := html.EscapeString(ip)
+	safeReason := html.EscapeString(reason)
 	go func() {
 		nCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		var msg string
 		if success {
 			msg = fmt.Sprintf("✅ <b>TulparOS Panel Girişi</b>\nKullanıcı: <code>%s</code>\nIP: <code>%s</code>\nZaman: %s",
-				username, ip, time.Now().Format("15:04:05"))
+				safeUser, safeIP, time.Now().Format("15:04:05"))
 		} else {
 			msg = fmt.Sprintf("🚨 <b>TulparOS Başarısız Giriş</b>\nDeneme: <code>%s</code>\nIP: <code>%s</code>\nSebep: %s",
-				username, ip, reason)
+				safeUser, safeIP, safeReason)
 		}
 		_ = sendTelegramBroadcast(nCtx, token, chatIDs, msg, TelegramMainKeyboard(ttl))
 	}()
 }
 
-// StartTelegramGuardLoop polls Telegram Bot API for operator commands (/start, /ac, /kapat, /durum, /onayla, /iptal)
-// and inline keyboard button clicks from any authorized Chat ID when telegram_enabled is active.
+// StartTelegramGuardLoop polls Telegram Bot API for private-chat operator commands (/start, /ac, /kapat, /durum, /onayla, /iptal)
+// and inline keyboard button clicks from authorized private user IDs when telegram_enabled is active.
 func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelURL string) {
 	go func() {
 		var offset int64
+		var lastToken string
+		backoff := 2 * time.Second
 		client := &http.Client{Timeout: 30 * time.Second}
 		for {
 			select {
@@ -315,11 +408,15 @@ func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelU
 					continue
 				}
 			}
+			if token != lastToken {
+				offset = 0
+				lastToken = token
+			}
 
 			reqURL := fmt.Sprintf("%s/bot%s/getUpdates?timeout=20&offset=%d", TelegramAPIBaseURL, token, offset)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 			if err != nil {
-				time.Sleep(5 * time.Second)
+				time.Sleep(backoff)
 				continue
 			}
 			resp, err := client.Do(req)
@@ -327,17 +424,27 @@ func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelU
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(5 * time.Second):
+				case <-time.After(backoff):
+					if backoff < 30*time.Second {
+						backoff *= 2
+					}
 					continue
 				}
 			}
 			var upd struct {
-				OK     bool `json:"ok"`
+				OK          bool   `json:"ok"`
+				ErrorCode   int    `json:"error_code"`
+				Description string `json:"description"`
+				Parameters  *struct {
+					RetryAfter int `json:"retry_after"`
+				} `json:"parameters"`
 				Result []struct {
 					UpdateID int64 `json:"update_id"`
 					Message  *struct {
+						Date int64 `json:"date"`
 						Chat struct {
 							ID        int64  `json:"id"`
+							Type      string `json:"type"`
 							Username  string `json:"username"`
 							FirstName string `json:"first_name"`
 						} `json:"chat"`
@@ -357,8 +464,10 @@ func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelU
 							FirstName string `json:"first_name"`
 						} `json:"from"`
 						Message *struct {
+							Date int64 `json:"date"`
 							Chat struct {
-								ID int64 `json:"id"`
+								ID   int64  `json:"id"`
+								Type string `json:"type"`
 							} `json:"chat"`
 						} `json:"message"`
 					} `json:"callback_query"`
@@ -367,31 +476,57 @@ func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelU
 			_ = json.NewDecoder(resp.Body).Decode(&upd)
 			_ = resp.Body.Close()
 
+			if resp.StatusCode >= 400 || !upd.OK {
+				wait := backoff
+				if upd.Parameters != nil && upd.Parameters.RetryAfter > 0 {
+					wait = time.Duration(upd.Parameters.RetryAfter) * time.Second
+				}
+				if backoff < 30*time.Second {
+					backoff *= 2
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+					continue
+				}
+			}
+			backoff = 2 * time.Second
+
 			for _, u := range upd.Result {
 				if u.UpdateID >= offset {
 					offset = u.UpdateID + 1
 				}
 				if u.Message != nil {
-					senderChat := fmt.Sprintf("%d", u.Message.Chat.ID)
-					fromID := senderChat
-					actor := formatTelegramActor(u.Message.Chat.FirstName, u.Message.Chat.Username, senderChat)
-					if u.Message.From != nil && u.Message.From.ID != 0 {
-						fromID = fmt.Sprintf("%d", u.Message.From.ID)
-						actor = formatTelegramActor(u.Message.From.FirstName, u.Message.From.Username, fromID)
+					// Ignore stale commands queued >5m ago while TulparOS was offline
+					if u.Message.Date > 0 && time.Since(time.Unix(u.Message.Date, 0)) > 5*time.Minute {
+						continue
 					}
-					if IsAuthorizedChatID(senderChat, chatIDCSV) || IsAuthorizedChatID(fromID, chatIDCSV) {
-						h.ProcessTelegramCommand(ctx, token, senderChat, authChatIDs, actor, localPanelURL, ttl, strings.TrimSpace(u.Message.Text), "")
+					// Strictly enforce private 1:1 admin chat: chat.type == "private", positive chat.id == from.id
+					if !strings.EqualFold(u.Message.Chat.Type, "private") || u.Message.Chat.ID <= 0 {
+						continue
+					}
+					if u.Message.From == nil || u.Message.From.ID <= 0 || u.Message.From.ID != u.Message.Chat.ID {
+						continue
+					}
+					userID := fmt.Sprintf("%d", u.Message.From.ID)
+					actor := formatTelegramActor(u.Message.From.FirstName, u.Message.From.Username, userID)
+					if IsAuthorizedChatID(userID, chatIDCSV) {
+						h.ProcessTelegramCommand(ctx, token, userID, authChatIDs, actor, localPanelURL, ttl, strings.TrimSpace(u.Message.Text), "")
 					}
 				}
 				if u.CallbackQuery != nil {
-					fromID := fmt.Sprintf("%d", u.CallbackQuery.From.ID)
-					replyChat := fromID
-					if u.CallbackQuery.Message != nil && u.CallbackQuery.Message.Chat.ID != 0 {
-						replyChat = fmt.Sprintf("%d", u.CallbackQuery.Message.Chat.ID)
+					// Strictly enforce private 1:1 admin chat for button callbacks
+					if u.CallbackQuery.From.ID <= 0 || u.CallbackQuery.Message == nil {
+						continue
 					}
-					actor := formatTelegramActor(u.CallbackQuery.From.FirstName, u.CallbackQuery.From.Username, fromID)
-					if IsAuthorizedChatID(replyChat, chatIDCSV) || IsAuthorizedChatID(fromID, chatIDCSV) {
-						h.ProcessTelegramCommand(ctx, token, replyChat, authChatIDs, actor, localPanelURL, ttl, u.CallbackQuery.Data, u.CallbackQuery.ID)
+					if !strings.EqualFold(u.CallbackQuery.Message.Chat.Type, "private") || u.CallbackQuery.Message.Chat.ID != u.CallbackQuery.From.ID {
+						continue
+					}
+					userID := fmt.Sprintf("%d", u.CallbackQuery.From.ID)
+					actor := formatTelegramActor(u.CallbackQuery.From.FirstName, u.CallbackQuery.From.Username, userID)
+					if IsAuthorizedChatID(userID, chatIDCSV) {
+						h.ProcessTelegramCommand(ctx, token, userID, authChatIDs, actor, localPanelURL, ttl, u.CallbackQuery.Data, u.CallbackQuery.ID)
 					}
 				}
 			}
@@ -413,7 +548,7 @@ func formatTelegramActor(firstName, username, id string) string {
 	return "ID:" + id
 }
 
-// ProcessTelegramCommand executes an authorized Telegram operator command or inline button callback.
+// ProcessTelegramCommand executes an authorized private-chat Telegram operator command or inline button callback.
 func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, replyChatID string, allAuthorizedChatIDs []string, actor, localPanelURL string, defaultTTL int, cmd, callbackID string) {
 	lower := strings.ToLower(strings.TrimSpace(cmd))
 	broadcastTargets := allAuthorizedChatIDs
@@ -426,27 +561,42 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 	if cfg != nil {
 		portsCSV = cfg.PortLockPortsCSV
 	}
+	safeActor := html.EscapeString(actor)
+	safePorts := html.EscapeString(portsCSV)
 
 	switch {
-	case lower == "/start" || lower == "/menu":
+	case lower == "/start" || lower == "/menu" || strings.HasPrefix(lower, "/start "):
 		answerTelegramCallback(ctx, token, callbackID, "Menü açıldı")
 		_ = sendTelegramRaw(ctx, token, replyChatID,
 			"🛡️ <b>TulparOS Uzaktan Erişim Kalkanı</b>\nBir buton seçerek Cloudflare Tünelini ve kilitli yönetim portlarını yönetebilirsin:",
 			TelegramMainKeyboard(defaultTTL))
 
-	case lower == "/onayla" || lower == "portlock:confirm":
-		answerTelegramCallback(ctx, token, callbackID, "Port kilidi onaylandı")
-		if err := h.ConfirmPortLockSafeMode(ctx, actor); err != nil {
-			_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Onay kaydedilemedi: "+err.Error(), TelegramMainKeyboard(defaultTTL))
+	case lower == "/onayla" || lower == "portlock:confirm" || strings.HasPrefix(lower, "portlock:confirm:"):
+		nonce := ""
+		if strings.HasPrefix(lower, "portlock:confirm:") {
+			nonce = strings.TrimPrefix(strings.TrimSpace(cmd), "portlock:confirm:")
+		}
+		if err := h.ConfirmPortLockSafeMode(ctx, nonce, actor); err != nil {
+			answerTelegramCallback(ctx, token, callbackID, "Onay geçersiz")
+			_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Onay kaydedilemedi: "+html.EscapeString(err.Error()), TelegramMainKeyboard(defaultTTL))
 			return
 		}
+		answerTelegramCallback(ctx, token, callbackID, "Port kilidi onaylandı")
 		msg := fmt.Sprintf("🛡️ <b>Port Kilidi Kalıcı Olarak Onaylandı!</b>\n👤 <b>Onaylayan:</b> %s\n🔒 <b>Kilitli Portlar:</b> <code>%s</code>\n\nArtık bu portlar dışarıya kapalı. İstediğin zaman aşağıdaki butonla hem portları hem Cloudflare tünelini açabilirsin.",
-			actor, portsCSV)
+			safeActor, safePorts)
 		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, msg, TelegramMainKeyboard(defaultTTL))
 
-	case lower == "/iptal" || lower == "portlock:rollback":
+	case lower == "/iptal" || lower == "portlock:rollback" || strings.HasPrefix(lower, "portlock:rollback:"):
+		nonce := ""
+		if strings.HasPrefix(lower, "portlock:rollback:") {
+			nonce = strings.TrimPrefix(strings.TrimSpace(cmd), "portlock:rollback:")
+		}
+		if err := h.RollbackPortLock(ctx, nonce, "Telegram üzerinden "+actor+" tarafından iptal edildi"); err != nil {
+			answerTelegramCallback(ctx, token, callbackID, "İptal geçersiz")
+			_ = sendTelegramRaw(ctx, token, replyChatID, "ℹ️ "+html.EscapeString(err.Error()), TelegramMainKeyboard(defaultTTL))
+			return
+		}
 		answerTelegramCallback(ctx, token, callbackID, "Port kilidi iptal edildi")
-		_ = h.RollbackPortLock(ctx, "Telegram üzerinden "+actor+" tarafından iptal edildi")
 
 	case lower == "/giris" || lower == "/magic" || strings.HasPrefix(lower, "ephemeral:magic"):
 		ttl := defaultTTL
@@ -457,7 +607,7 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 			var err error
 			st, err = h.OpenEphemeralPanelTunnel(ctx, localPanelURL, ttl, "telegram-magic:"+actor)
 			if err != nil {
-				_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Erişim açılamadı: "+err.Error(), TelegramMainKeyboard(defaultTTL))
+				_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Erişim açılamadı: "+html.EscapeString(err.Error()), TelegramMainKeyboard(defaultTTL))
 				return
 			}
 		} else if portLockOn {
@@ -469,15 +619,17 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		}
 		portLine := ""
 		if portLockOn && portsCSV != "" {
-			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", portsCSV)
+			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", safePorts)
 		}
 
+		// Security: send Magic Login credentials ONLY to the requesting operator (never broadcast admin login tokens to other admins),
+		// and NEVER emit a Magic Login token over plaintext HTTP!
 		directBase := h.DirectPanelURL(ctx, localPanelURL)
 		directBlock := ""
-		if directBase != "" {
+		if strings.HasPrefix(strings.ToLower(directBase), "https://") {
 			directTok := CreateMagicLoginToken()
 			directMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(directBase, "/"), directTok, st.GateToken)
-			directBlock = fmt.Sprintf("\n\n⚡ <b>Anında Direkt Giriş (0 sn / Tek Kullanım):</b>\n%s", directMagic)
+			directBlock = fmt.Sprintf("\n\n⚡ <b>Anında Direkt Giriş (0 sn / 5 dk / Tek Kullanım):</b>\n%s", directMagic)
 		}
 
 		tunnelBlock := ""
@@ -487,34 +639,49 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 			tunnelBlock = fmt.Sprintf("\n\n🌐 <b>Cloudflare Tünel Otomatik Giriş:</b>\n%s", cfMagic)
 		} else {
 			tunnelBlock = "\n\n⏳ <b>Cloudflare Tüneli:</b> DNS yayılımı bekleniyor (1–3 dk); hazır olduğu saniye çalışan tünel linki ayrı mesajla gelecek."
-			targetsCopy := append([]string(nil), broadcastTargets...)
+			reqChat := replyChatID
 			h.NotifyWhenQuickTunnelReady(st.PublicURL, func(readySt EphemeralTunnelState) {
-				cfTok := CreateMagicLoginToken()
-				cfMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(readySt.PublicURL, "/"), cfTok, readySt.GateToken)
 				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer nCancel()
+				// Re-verify requesting operator is STILL authorized before delivering delayed Magic Login token!
+				curTok, curChatCSV, curEn, _, _ := h.loadTelegramCreds(nCtx)
+				if !curEn || curTok == "" || !IsAuthorizedChatID(reqChat, curChatCSV) {
+					return
+				}
+				cfTok := CreateMagicLoginToken()
+				cfMagic := fmt.Sprintf("%s/api/v1/auth/magic?token=%s&gate=%s", strings.TrimRight(readySt.PublicURL, "/"), cfTok, readySt.GateToken)
 				readyMsg := fmt.Sprintf("✅ <b>Cloudflare Tüneli Hazır! (DNS Doğrulandı)</b>\n\n⚡ <b>Tek Tıkla Otomatik Giriş (5 dk / Tek Kullanım):</b>\n%s\n\n🌐 <b>Tünel URL:</b>\n%s",
 					cfMagic, readySt.AccessURL)
-				_ = sendTelegramBroadcast(nCtx, token, targetsCopy, readyMsg, [][]map[string]string{
+				_ = sendTelegramRaw(nCtx, curTok, reqChat, readyMsg, [][]map[string]string{
 					{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}, {"text": "🚪 Oturumları Kapat", "callback_data": "sessions:revoke_all"}},
 				})
 			})
 		}
 
-		msg := fmt.Sprintf("⚡ <b>Erişim Açıldı!</b>\n👤 <b>Açan:</b> %s%s%s%s\n\n⏱️ <b>Süre:</b> %s",
-			actor, portLine, directBlock, tunnelBlock, ttlDesc)
-		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, msg, [][]map[string]string{
+		reqMsg := fmt.Sprintf("⚡ <b>Erişim Açıldı!</b>\n👤 <b>Açan:</b> %s%s%s%s\n\n⏱️ <b>Süre:</b> %s",
+			safeActor, portLine, directBlock, tunnelBlock, ttlDesc)
+		_ = sendTelegramRaw(ctx, token, replyChatID, reqMsg, [][]map[string]string{
 			{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}, {"text": "🚪 Oturumları Kapat", "callback_data": "sessions:revoke_all"}},
 		})
+		// Notify other authorized admins WITHOUT leaking the requester's single-use magic login link
+		for _, otherID := range broadcastTargets {
+			if otherID != replyChatID {
+				_ = sendTelegramRaw(ctx, token, otherID,
+					fmt.Sprintf("ℹ️ <b>Erişim Açıldı</b>\n👤 <b>Açan:</b> %s%s\n⏱️ <b>Süre:</b> %s", safeActor, portLine, ttlDesc),
+					[][]map[string]string{{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}}},
+				)
+			}
+		}
 
 	case lower == "/oturumlari_kapat" || lower == "sessions:revoke_all":
+		RevokeAllMagicLoginTokens()
 		res, _ := h.store.Writer.ExecContext(ctx, `DELETE FROM sessions`)
 		var count int64
 		if res != nil {
 			count, _ = res.RowsAffected()
 		}
 		answerTelegramCallback(ctx, token, callbackID, "Tüm oturumlar kapatıldı")
-		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, fmt.Sprintf("🚪 <b>Tüm aktif panel oturumları sonlandırıldı</b> (%d oturum kapatıldı — %s).", count, actor), TelegramMainKeyboard(defaultTTL))
+		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, fmt.Sprintf("🚪 <b>Tüm aktif panel oturumları ve bekleyen giriş linkleri sonlandırıldı</b> (%d oturum kapatıldı — %s).", count, safeActor), TelegramMainKeyboard(defaultTTL))
 
 	case lower == "/ac" || lower == "/open" || strings.HasPrefix(lower, "ephemeral:open"):
 		ttl := defaultTTL
@@ -527,7 +694,7 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		_ = sendTelegramRaw(ctx, token, replyChatID, "⏳ Yönetim portları açılıyor ve Cloudflare Tüneli başlatılıyor...", nil)
 		st, err := h.OpenEphemeralPanelTunnel(ctx, localPanelURL, ttl, "telegram:"+actor)
 		if err != nil {
-			_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Erişim açılamadı: "+err.Error(), TelegramMainKeyboard(defaultTTL))
+			_ = sendTelegramRaw(ctx, token, replyChatID, "❌ Erişim açılamadı: "+html.EscapeString(err.Error()), TelegramMainKeyboard(defaultTTL))
 			return
 		}
 		ttlDesc := "Kapatılana kadar açık (Süresiz)"
@@ -536,7 +703,7 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		}
 		portLine := ""
 		if portLockOn && portsCSV != "" {
-			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", portsCSV)
+			portLine = fmt.Sprintf("\n🔓 <b>Açılan Portlar:</b> <code>%s</code>", safePorts)
 		}
 
 		directBase := h.DirectPanelURL(ctx, localPanelURL)
@@ -550,19 +717,23 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 			tunnelBlock = fmt.Sprintf("\n\n🌐 <b>Cloudflare Tünel Linki:</b>\n%s", st.AccessURL)
 		} else {
 			tunnelBlock = "\n\n⏳ <b>Cloudflare Tüneli:</b> DNS yayılımı bekleniyor (1–3 dk); hazır olduğunda çalışan link ayrı mesajla gelecek."
-			targetsCopy := append([]string(nil), broadcastTargets...)
 			h.NotifyWhenQuickTunnelReady(st.PublicURL, func(readySt EphemeralTunnelState) {
 				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer nCancel()
+				curTok, curChatCSV, curEn, _, _ := h.loadTelegramCreds(nCtx)
+				curTargets := ParseAuthorizedChatIDs(curChatCSV)
+				if !curEn || curTok == "" || len(curTargets) == 0 {
+					return
+				}
 				readyMsg := fmt.Sprintf("✅ <b>Cloudflare Tüneli Hazır! (DNS Doğrulandı)</b>\n\n🌐 <b>Tünel Linki:</b>\n%s", readySt.AccessURL)
-				_ = sendTelegramBroadcast(nCtx, token, targetsCopy, readyMsg, [][]map[string]string{
+				_ = sendTelegramBroadcast(nCtx, curTok, curTargets, readyMsg, [][]map[string]string{
 					{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}},
 				})
 			})
 		}
 
 		msg := fmt.Sprintf("🔓 <b>Tünel ve Yönetim Portları Açıldı!</b>\n👤 <b>Açan:</b> %s%s%s%s\n\n⏱️ <b>Süre:</b> %s",
-			actor, portLine, directBlock, tunnelBlock, ttlDesc)
+			safeActor, portLine, directBlock, tunnelBlock, ttlDesc)
 		_ = sendTelegramBroadcast(ctx, token, broadcastTargets, msg, [][]map[string]string{
 			{{"text": "🔒 Tüneli & Portları Kapat", "callback_data": "ephemeral:close"}},
 		})
@@ -573,10 +744,10 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		if closed || portLockOn {
 			portLine := ""
 			if portLockOn && portsCSV != "" {
-				portLine = fmt.Sprintf("\n🔒 <b>Tekrar Kilitlenen Portlar:</b> <code>%s</code>", portsCSV)
+				portLine = fmt.Sprintf("\n🔒 <b>Tekrar Kilitlenen Portlar:</b> <code>%s</code>", safePorts)
 			}
 			_ = sendTelegramBroadcast(ctx, token, broadcastTargets,
-				fmt.Sprintf("🔒 <b>Tünel Kapatıldı & Erişim Kilitlendi.</b>\n👤 <b>Kapatan:</b> %s%s", actor, portLine),
+				fmt.Sprintf("🔒 <b>Tünel Kapatıldı & Erişim Kilitlendi.</b>\n👤 <b>Kapatan:</b> %s%s", safeActor, portLine),
 				TelegramMainKeyboard(defaultTTL))
 		} else {
 			_ = sendTelegramRaw(ctx, token, replyChatID, "ℹ️ Şu anda aktif bir tünel veya kilitli port oturumu yok.", TelegramMainKeyboard(defaultTTL))
@@ -589,11 +760,11 @@ func (h *HostingService) ProcessTelegramCommand(ctx context.Context, token, repl
 		portStatus := "Devre dışı"
 		if pl.Enabled {
 			if pl.SafeModePending {
-				portStatus = fmt.Sprintf("⏳ Safe Mode Onayı Bekliyor (Portlar: <code>%s</code>)", portsCSV)
+				portStatus = fmt.Sprintf("⏳ Safe Mode Onayı Bekliyor (Portlar: <code>%s</code>)", safePorts)
 			} else if pl.PortsLocked {
-				portStatus = fmt.Sprintf("🔒 Kilitli (<code>%s</code>)", portsCSV)
+				portStatus = fmt.Sprintf("🔒 Kilitli (<code>%s</code>)", safePorts)
 			} else {
-				portStatus = fmt.Sprintf("🔓 Açık (<code>%s</code> — %s)", portsCSV, pl.UnlockedBy)
+				portStatus = fmt.Sprintf("🔓 Açık (<code>%s</code> — %s)", safePorts, html.EscapeString(pl.UnlockedBy))
 			}
 		}
 		if st.Active {

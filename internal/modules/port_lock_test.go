@@ -78,6 +78,17 @@ func TestTelegramPortLockSafeModeMultiAdminAndIndefiniteTunnel(t *testing.T) {
 		t.Fatal("expected error when enabling port lock without Telegram configured")
 	}
 
+	// 1b. Group (negative) Chat IDs, wildcard break-glass 0.0.0.0/0, and web ports 80/443 must be rejected
+	if len(ParseAuthorizedChatIDs("-1001234567, 111111")) != 1 {
+		t.Fatal("expected negative group chat ID to be rejected")
+	}
+	if err := ValidatePortLockActivation(true, true, "111111", "80,8443", ""); err == nil {
+		t.Fatal("expected locking web port 80 to be rejected")
+	}
+	if err := ValidatePortLockActivation(true, true, "111111", "8443", "0.0.0.0/0"); err == nil {
+		t.Fatal("expected wildcard 0.0.0.0/0 break-glass IP to be rejected")
+	}
+
 	// 2. Enabling Port-Lock with 2 authorized Chat IDs + Break-Glass IP triggers Safe-Mode
 	cfg, err := svc.SaveAccessShieldConfig(ctx, AccessShieldUpdate{
 		TelegramEnabled:  true,
@@ -139,7 +150,7 @@ func TestTelegramPortLockSafeModeMultiAdminAndIndefiniteTunnel(t *testing.T) {
 		t.Fatalf("expected port 25416 explicitly opened after rollback, rules=%+v", rulesAfterRollback)
 	}
 
-	// 4. Re-enable with longer window, then confirm via 2nd authorized admin on Telegram
+	// 4. Re-enable with longer window, verify stale button nonce is rejected, then confirm with valid nonce via 2nd admin
 	PortLockSafeModeDuration = 3 * time.Second
 	_, err = svc.SaveAccessShieldConfig(ctx, AccessShieldUpdate{
 		TelegramEnabled:  true,
@@ -153,7 +164,15 @@ func TestTelegramPortLockSafeModeMultiAdminAndIndefiniteTunnel(t *testing.T) {
 		t.Fatalf("re-enable port lock failed: %v", err)
 	}
 
-	svc.ProcessTelegramCommand(ctx, "99999:MOCKTOKEN", "222222", []string{"111111", "222222"}, "Admin2 (@admin2)", "https://127.0.0.1:8443", 0, "portlock:confirm", "cb-1")
+	// Stale/wrong nonce must NOT confirm
+	svc.ProcessTelegramCommand(ctx, "99999:MOCKTOKEN", "222222", []string{"111111", "222222"}, "Admin2 (@admin2)", "https://127.0.0.1:8443", 0, "portlock:confirm:wrongnonce", "cb-bad")
+	stillUnconfirmed, _ := svc.GetAccessShieldConfig(ctx)
+	if stillUnconfirmed.PortLockConfirmed {
+		t.Fatal("expected wrong nonce to be rejected")
+	}
+
+	// Confirm via /onayla (no stale nonce)
+	svc.ProcessTelegramCommand(ctx, "99999:MOCKTOKEN", "222222", []string{"111111", "222222"}, "Admin2 (@admin2)", "https://127.0.0.1:8443", 0, "/onayla", "cb-1")
 	confirmedCfg, _ := svc.GetAccessShieldConfig(ctx)
 	if !confirmedCfg.PortLockEnabled || !confirmedCfg.PortLockConfirmed {
 		t.Fatalf("expected confirmed port lock, got %+v", confirmedCfg)

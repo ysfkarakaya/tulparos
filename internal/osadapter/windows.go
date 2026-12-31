@@ -300,12 +300,23 @@ func (w *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	return nil
 }
 
-func (w *NativeAdapter) EnsureFirewallEnabled(_ context.Context) error {
+func (w *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "netsh", "advfirewall", "show", "allprofiles", "state").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("check Windows Firewall state: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if !strings.Contains(strings.ToUpper(string(out)), "ON") {
+		return fmt.Errorf("Windows Defender Firewall is disabled on all profiles; enable it before activating Port Lock")
+	}
 	return nil
 }
 
 func (w *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error {
-	cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+name)
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.EqualFold(trimmed, "all") {
+		return fmt.Errorf("refusing to remove reserved or empty firewall rule name: %q", name)
+	}
+	cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+trimmed)
 	_ = cmd.Run() // Idempotent: ignore if already absent
 	return nil
 }

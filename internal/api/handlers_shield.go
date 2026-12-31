@@ -393,7 +393,22 @@ func (s *Server) handleTestTelegramGuard(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
 }
 
-// handleDetectTelegramChatID auto-detects the operator's Telegram Chat ID after they send /start to their bot.
+// handleCreateTelegramPairingCode generates a 5-minute single-use pairing code so only the operator
+// who sends `/start <CODE>` from a private Telegram chat can pair their Chat ID.
+func (s *Server) handleCreateTelegramPairingCode(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if ac.User.Role != core.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
+		return
+	}
+	code := modules.CreateTelegramPairingCode()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":        code,
+		"expires_sec": 300,
+	})
+}
+
+// handleDetectTelegramChatID auto-detects the operator's private Telegram Chat ID after they send `/start <CODE>` to their bot.
 func (s *Server) handleDetectTelegramChatID(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	if ac.User.Role != core.RoleAdmin {
@@ -403,13 +418,14 @@ func (s *Server) handleDetectTelegramChatID(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		BotToken         string `json:"bot_token"`
 		TelegramBotToken string `json:"telegram_bot_token"`
+		PairingCode      string `json:"pairing_code"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	tok := strings.TrimSpace(req.BotToken)
 	if tok == "" {
 		tok = strings.TrimSpace(req.TelegramBotToken)
 	}
-	chatID, sender, err := s.hostingSvc.DetectTelegramChatID(r.Context(), tok)
+	chatID, sender, err := s.hostingSvc.DetectTelegramChatID(r.Context(), tok, req.PairingCode)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -419,11 +435,12 @@ func (s *Server) handleDetectTelegramChatID(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{
 		"chat_id": chatID,
 		"sender":  sender,
+		"paired":  strings.TrimSpace(req.PairingCode) != "",
 		"shield":  cfg,
 	})
 }
 
-// handleCreateMagicLink generates a single-use 2-minute passwordless Admin login URL (optionally bound to active ephemeral tunnel).
+// handleCreateMagicLink generates a single-use 5-minute passwordless Admin login URL (optionally bound to active ephemeral tunnel).
 func (s *Server) handleCreateMagicLink(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	if ac.User.Role != core.RoleAdmin {
@@ -441,16 +458,26 @@ func (s *Server) handleCreateMagicLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	magicURL := fmt.Sprintf("%s/api/v1/auth/magic?token=%s%s", base, tok, gateQuery)
-	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.magic_link_created", "2m-single-use", r.RemoteAddr, "")
+	s.coreSvc.RecordAudit(r.Context(), ac.User.Username, impName(ac), "security.magic_link_created", "5m-single-use", r.RemoteAddr, "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"magic_url":   magicURL,
-		"expires_sec": 120,
+		"expires_sec": 300,
 	})
 }
 
-// handleMagicLogin consumes a single-use 2-minute Magic Login token, issues gate + Admin session cookies, and redirects to "/".
+// handleMagicLogin consumes a single-use 5-minute Magic Login token, verifies gate requirements first,
+// issues gate + Admin session cookies, and redirects to "/".
 func (s *Server) handleMagicLogin(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	qGate := strings.TrimSpace(r.URL.Query().Get("gate"))
+	cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context())
+	// When Tunnel-Only Mode is active, verify a valid ephemeral gate token BEFORE consuming magic token or creating a session.
+	if cfg != nil && cfg.TunnelOnlyMode {
+		if qGate == "" || !modules.VerifyEphemeralGateToken(qGate) {
+			dropOrHideRequest(w, cfg.StealthDropMode)
+			return
+		}
+	}
 	if !modules.ConsumeMagicLoginToken(tok) {
 		dropOrHideRequest(w, "404")
 		return
@@ -462,12 +489,12 @@ func (s *Server) handleMagicLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Also grant stealth/ephemeral gate cookie so redirected "/" loads immediately even under Stealth Path / IP Whitelist!
-	if qGate := strings.TrimSpace(r.URL.Query().Get("gate")); qGate != "" && modules.VerifyEphemeralGateToken(qGate) {
+	if qGate != "" && modules.VerifyEphemeralGateToken(qGate) {
 		http.SetCookie(w, &http.Cookie{
 			Name: stealthGateCookieName, Value: "ephemeral:" + qGate, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isRequestHTTPS(r), MaxAge: 3600 * 4,
 		})
-	} else if cfg, _ := s.hostingSvc.GetAccessShieldConfig(r.Context()); cfg != nil && cfg.StealthEnabled && cfg.StealthPath != "" {
+	} else if cfg != nil && cfg.StealthEnabled && cfg.StealthPath != "" {
 		http.SetCookie(w, &http.Cookie{
 			Name: stealthGateCookieName, Value: s.hostingSvc.ComputeGateSignature(cfg.StealthPath), Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isRequestHTTPS(r), MaxAge: 3600 * 12,

@@ -419,16 +419,66 @@ func (s *Server) handleAddFirewall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
 		return
 	}
-	var rule osadapter.FirewallRule
-	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+	var req struct {
+		Name     string `json:"name"`
+		Port     int    `json:"port"`
+		Protocol string `json:"protocol"`
+		Action   string `json:"action"`
+		SourceIP string `json:"source_ip"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid firewall rule"})
 		return
 	}
-	if rule.Name == "" || rule.Port <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "rule name and port are required"})
+	name := strings.TrimSpace(req.Name)
+	if name == "" || strings.EqualFold(name, "all") || len(name) > 64 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid firewall rule name"})
 		return
 	}
-	rule.Enabled = true
+	for _, ch := range name {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.') {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "rule name may only contain letters, digits, '-', '_', '.'"})
+			return
+		}
+	}
+	if !strings.HasPrefix(name, "TulparOS-") {
+		name = "TulparOS-" + name
+	}
+	if req.Port < 1 || req.Port > 65535 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "port must be between 1 and 65535"})
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	if proto == "" {
+		proto = "tcp"
+	}
+	if proto != "tcp" && proto != "udp" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "protocol must be tcp or udp"})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "allow"
+	}
+	if action != "allow" && action != "deny" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be allow or deny"})
+		return
+	}
+	srcIP := strings.TrimSpace(req.SourceIP)
+	if srcIP != "" {
+		if _, err := modules.ParseIPListCSV(srcIP); err != nil || strings.Contains(srcIP, ",") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "source_ip must be a single valid IP or CIDR"})
+			return
+		}
+	}
+	rule := osadapter.FirewallRule{
+		Name:     name,
+		Port:     req.Port,
+		Protocol: proto,
+		Action:   action,
+		SourceIP: srcIP,
+		Enabled:  true,
+	}
 	if err := s.adapter.AddFirewallRule(r.Context(), rule); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -443,7 +493,11 @@ func (s *Server) handleDeleteFirewall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin role required"})
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if !strings.HasPrefix(name, "TulparOS-") || strings.EqualFold(name, "all") || strings.ContainsAny(name, " \t\r\n") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only TulparOS-* firewall rules may be deleted via API"})
+		return
+	}
 	if err := s.adapter.RemoveFirewallRule(r.Context(), name); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

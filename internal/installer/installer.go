@@ -314,6 +314,19 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		report.ServicesRemoved = append(report.ServicesRemoved, svcName)
 	}
 
+	// 2.5 Zero-Trace Port-Lock safety cleanup: remove any dynamic Telegram Port-Lock DENY rules
+	// BEFORE removing TulparOS binaries/services so uninstall never leaves SSH locked out!
+	_ = m.adapter.RemoveFirewallRule(ctx, "TulparOS-PortLock-")
+	_ = m.adapter.RemoveFirewallRule(ctx, "TulparOS-Hosting-Base")
+	for _, p := range []int{21, 22, 2022, 8443, 25416} {
+		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Deny-%d", p))
+		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-DenyV6-%d", p))
+		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Open-%d", p))
+		for i := 0; i < 8; i++ {
+			_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-BG-%d-%d", p, i))
+		}
+	}
+
 	// 3. Remove firewall rules in reverse order.
 	for i := len(manifest.FirewallRules) - 1; i >= 0; i-- {
 		fwName := manifest.FirewallRules[i]
