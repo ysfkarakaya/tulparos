@@ -116,7 +116,7 @@ func TestStalwartMailboxAndDKIMSync(t *testing.T) {
 
 func TestStalwartV1JMAPManagementSync(t *testing.T) {
 	var mu sync.Mutex
-	var jmapMethods []string
+	var gotAcctLocalPart, gotAcctDomainID, gotDkimType, gotDkimKeyType string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/jmap" {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -126,28 +126,73 @@ func TestStalwartV1JMAPManagementSync(t *testing.T) {
 			MethodCalls [][]json.RawMessage `json:"methodCalls"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		var method string
-		if len(req.MethodCalls) > 0 && len(req.MethodCalls[0]) > 0 {
-			_ = json.Unmarshal(req.MethodCalls[0][0], &method)
-		}
-		mu.Lock()
-		jmapMethods = append(jmapMethods, method)
-		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch method {
-		case "x:Domain/query":
-			_, _ = w.Write([]byte(`{"methodResponses":[["x:Domain/query",{"ids":[]},"q1"]]}`))
-		case "x:Domain/set":
-			_, _ = w.Write([]byte(`{"methodResponses":[["x:Domain/set",{"created":{"d1":{"id":"dom-1"}}},"c1"]]}`))
-		case "x:Account/query":
-			_, _ = w.Write([]byte(`{"methodResponses":[["x:Account/query",{"ids":["acc-1"]},"q1"]]}`))
-		case "x:Account/set":
-			_, _ = w.Write([]byte(`{"methodResponses":[["x:Account/set",{"created":{"a1":{"id":"acc-1"}},"updated":{"acc-1":null},"destroyed":["acc-1"]},"c2"]]}`))
-		case "x:DkimSignature/set":
-			_, _ = w.Write([]byte(`{"methodResponses":[["x:DkimSignature/set",{"created":{"k1":{"id":"dk-1"}}},"dk1"]]}`))
-		default:
-			_, _ = w.Write([]byte(`{"methodResponses":[["ok",{},"0"]]}`))
+		var responses []any
+		for _, mc := range req.MethodCalls {
+			if len(mc) < 3 {
+				continue
+			}
+			var method, callID string
+			_ = json.Unmarshal(mc[0], &method)
+			_ = json.Unmarshal(mc[2], &callID)
+			switch method {
+			case "x:Domain/query":
+				responses = append(responses, []any{"x:Domain/query", map[string]any{"ids": []string{"dom-1"}}, callID})
+			case "x:NetworkListener/get":
+				responses = append(responses, []any{"x:NetworkListener/get", map[string]any{"list": []any{}}, callID})
+			case "x:Account/get":
+				responses = append(responses, []any{"x:Account/get", map[string]any{
+					"list": []map[string]any{{"id": "acc-1", "name": "hello", "domainId": "dom-1"}},
+				}, callID})
+			case "x:Account/set":
+				var args struct {
+					Create map[string]struct {
+						Name        string         `json:"name"`
+						DomainID    string         `json:"domainId"`
+						Credentials map[string]any `json:"credentials"`
+					} `json:"create"`
+				}
+				_ = json.Unmarshal(mc[1], &args)
+				if a, ok := args.Create["a1"]; ok {
+					mu.Lock()
+					gotAcctLocalPart = a.Name
+					gotAcctDomainID = a.DomainID
+					mu.Unlock()
+					if _, ok0 := a.Credentials["0"]; !ok0 {
+						responses = append(responses, []any{"x:Account/set", map[string]any{"notCreated": map[string]any{"a1": "missing credentials.0"}}, callID})
+						continue
+					}
+				}
+				responses = append(responses, []any{"x:Account/set", map[string]any{
+					"created": map[string]any{"a1": map[string]any{"id": "acc-1"}},
+					"updated": map[string]any{"acc-1": nil},
+					"destroyed": []string{"acc-1"},
+				}, callID})
+			case "x:DkimSignature/set":
+				var args struct {
+					Create map[string]struct {
+						Type       string `json:"@type"`
+						DomainID   string `json:"domainId"`
+						PrivateKey struct {
+							Type string `json:"@type"`
+						} `json:"privateKey"`
+					} `json:"create"`
+				}
+				_ = json.Unmarshal(mc[1], &args)
+				if k, ok := args.Create["k1"]; ok {
+					mu.Lock()
+					gotDkimType = k.Type
+					gotDkimKeyType = k.PrivateKey.Type
+					mu.Unlock()
+				}
+				responses = append(responses, []any{"x:DkimSignature/set", map[string]any{
+					"created": map[string]any{"k1": map[string]any{"id": "dk-1"}},
+				}, callID})
+			default:
+				responses = append(responses, []any{method, map[string]any{}, callID})
+			}
 		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"methodResponses": responses})
 	}))
 	defer ts.Close()
 
@@ -170,6 +215,9 @@ func TestStalwartV1JMAPManagementSync(t *testing.T) {
 	if ok, err := svc.syncStalwartCreateMailbox(ctx, "jmap.test", "hello@jmap.test", "Pass#2026", 512); !ok || err != nil {
 		t.Fatalf("JMAP create failed: ok=%v err=%v", ok, err)
 	}
+	if gotAcctLocalPart != "hello" || gotAcctDomainID != "dom-1" {
+		t.Fatalf("expected localPart=hello domainId=dom-1, got name=%q domainId=%q", gotAcctLocalPart, gotAcctDomainID)
+	}
 	if ok, err := svc.syncStalwartUpdateMailbox(ctx, "hello@jmap.test", "NewPass#2026", 1024); !ok || err != nil {
 		t.Fatalf("JMAP update failed: ok=%v err=%v", ok, err)
 	}
@@ -178,5 +226,8 @@ func TestStalwartV1JMAPManagementSync(t *testing.T) {
 	}
 	if ok, err := svc.SyncDKIMToStalwart(ctx, "jmap.test", "tulpar", "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----"); !ok || err != nil {
 		t.Fatalf("JMAP DKIM failed: ok=%v err=%v", ok, err)
+	}
+	if gotDkimType != "Dkim1RsaSha256" || gotDkimKeyType != "Text" {
+		t.Fatalf("expected DKIM @type=Dkim1RsaSha256 privateKey.@type=Text, got %q / %q", gotDkimType, gotDkimKeyType)
 	}
 }

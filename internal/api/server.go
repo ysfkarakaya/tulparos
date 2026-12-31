@@ -182,6 +182,8 @@ func NewServer(
 		}
 		// Auto-warm PHP FastCGI pools (or SiteRouter for FrankenPHP) on boot so rebooted servers serve PHP immediately
 		go s.warmActivePHPRuntimes(bgCtx)
+		// Reconcile Stalwart v1.x listeners on boot (free :443 for Caddy, keep :8080 loopback-only)
+		go s.hostingSvc.EnsureStalwartListenersOnStartup(bgCtx)
 	}
 	go s.watchdog.Start(bgCtx)
 	go s.retryDomainCleanup(bgCtx)

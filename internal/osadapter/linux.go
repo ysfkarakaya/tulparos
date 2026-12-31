@@ -208,6 +208,37 @@ func (l *NativeAdapter) AddFirewallRule(ctx context.Context, rule FirewallRule) 
 	return nil
 }
 
+func detectSSHDListenPortsLinux() []int {
+	files := []string{"/etc/ssh/sshd_config"}
+	if extra, err := filepath.Glob("/etc/ssh/sshd_config.d/*.conf"); err == nil {
+		files = append(files, extra...)
+	}
+	seen := map[int]bool{22: true}
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && strings.EqualFold(fields[0], "Port") {
+				if p, err := strconv.Atoi(fields[1]); err == nil && p >= 1 && p <= 65535 {
+					seen[p] = true
+				}
+			}
+		}
+	}
+	var out []int
+	for p := range seen {
+		out = append(out, p)
+	}
+	return out
+}
+
 func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
 	if _, err := exec.LookPath("ufw"); err != nil {
 		return fmt.Errorf("ufw is not installed on host; cannot enforce port lock")
@@ -218,6 +249,11 @@ func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
 	}
 	_ = exec.CommandContext(ctx, "ufw", "default", "deny", "incoming").Run()
 	_ = exec.CommandContext(ctx, "ufw", "default", "allow", "outgoing").Run()
+	// Always preserve detected SSH ports + hosting ports BEFORE enabling UFW so a custom sshd port
+	// not present in the lock list can NEVER be accidentally locked out!
+	for _, sshPort := range detectSSHDListenPortsLinux() {
+		_ = exec.CommandContext(ctx, "ufw", "allow", fmt.Sprintf("%d/tcp", sshPort), "comment", "TulparOS-SSH-Safe").Run()
+	}
 	for _, spec := range []string{"80/tcp", "443/tcp", "25/tcp", "465/tcp", "587/tcp", "993/tcp", "53/tcp", "53/udp"} {
 		_ = exec.CommandContext(ctx, "ufw", "allow", spec, "comment", "TulparOS-Hosting-Base").Run()
 	}
@@ -228,20 +264,35 @@ func (l *NativeAdapter) EnsureFirewallEnabled(ctx context.Context) error {
 }
 
 func (l *NativeAdapter) RemoveFirewallRule(ctx context.Context, name string) error {
-	if strings.TrimSpace(name) == "" {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
 		return fmt.Errorf("firewall rule name is required")
 	}
 	if _, err := exec.LookPath("ufw"); err != nil {
 		return nil
 	}
 	// Find rule numbers tagged with comment=<name> in reverse order in a single UFW listing pass.
+	// Prefix mode (trailing "-") matches all rules in a group (e.g. "TulparOS-PortLock-");
+	// otherwise match the exact comment token so "TulparOS-80" never deletes "TulparOS-8080".
+	prefixMode := strings.HasSuffix(trimmed, "-")
 	out, err := exec.CommandContext(ctx, "ufw", "status", "numbered").Output()
 	if err != nil {
 		return err
 	}
 	var nums []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, name) {
+		hashIdx := strings.Index(line, "#")
+		if hashIdx < 0 {
+			continue
+		}
+		comment := strings.TrimSpace(line[hashIdx+1:])
+		matched := false
+		if prefixMode {
+			matched = strings.HasPrefix(comment, trimmed)
+		} else {
+			matched = comment == trimmed
+		}
+		if matched {
 			start := strings.Index(line, "[")
 			end := strings.Index(line, "]")
 			if start >= 0 && end > start {
@@ -281,9 +332,13 @@ func (l *NativeAdapter) ListFirewallRules(ctx context.Context) ([]FirewallRule, 
 		if len(portPart) > 1 {
 			proto = portPart[1]
 		}
+		action := "allow"
+		if strings.Contains(line, "DENY") || strings.Contains(line, "REJECT") {
+			action = "deny"
+		}
 		idx := strings.Index(line, "TulparOS-")
 		name := strings.Fields(line[idx:])[0]
-		rules = append(rules, FirewallRule{Name: name, Port: p, Protocol: proto, Action: "allow", Enabled: true})
+		rules = append(rules, FirewallRule{Name: name, Port: p, Protocol: proto, Action: action, Enabled: true})
 	}
 	return rules, nil
 }

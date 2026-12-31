@@ -99,7 +99,10 @@ func parseLinuxHypervisorMemory(vmmemctl, meminfo, modules string, pageSize, fal
 
 	// 3. Fallback heuristic ONLY when no authoritative source reported and a balloon module is loaded
 	if !vmwareAuthoritative && info.BalloonBytes == 0 && vals["MemTotal"] > 0 {
-		hugeBytes := hugeTotalPages * hugePageSize
+		hugeBytes := vals["Hugetlb"]
+		if hugeBytes == 0 {
+			hugeBytes = hugeTotalPages * hugePageSize
+		}
 		accounted := vals["MemFree"] + vals["Buffers"] + vals["Cached"] + vals["Slab"] +
 			vals["AnonPages"] + vals["KernelStack"] + vals["PageTables"] + vals["Percpu"] +
 			vals["Unevictable"] + hugeBytes

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -314,16 +315,29 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		report.ServicesRemoved = append(report.ServicesRemoved, svcName)
 	}
 
-	// 2.5 Zero-Trace Port-Lock safety cleanup: remove any dynamic Telegram Port-Lock DENY rules
-	// BEFORE removing TulparOS binaries/services so uninstall never leaves SSH locked out!
+	// 2.5 Zero-Trace Port-Lock safety cleanup: discover & remove ALL dynamic TulparOS-PortLock-* rules
+	// (including custom ports!) and preserve SSH access on Linux before deleting TulparOS binaries/services!
+	hadPortLock := false
+	if existingRules, lErr := m.adapter.ListFirewallRules(ctx); lErr == nil {
+		for _, r := range existingRules {
+			if strings.HasPrefix(r.Name, "TulparOS-PortLock-") {
+				hadPortLock = true
+				_ = m.adapter.RemoveFirewallRule(ctx, r.Name)
+			}
+		}
+	}
 	_ = m.adapter.RemoveFirewallRule(ctx, "TulparOS-PortLock-")
 	_ = m.adapter.RemoveFirewallRule(ctx, "TulparOS-Hosting-Base")
-	for _, p := range []int{21, 22, 2022, 8443, 25416} {
-		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Deny-%d", p))
-		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-DenyV6-%d", p))
-		_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-Open-%d", p))
-		for i := 0; i < 8; i++ {
-			_ = m.adapter.RemoveFirewallRule(ctx, fmt.Sprintf("TulparOS-PortLock-BG-%d-%d", p, i))
+	if hadPortLock && m.adapter.Mode() == "linux" {
+		// Ensure SSH remains reachable if UFW was enabled by Port-Lock and original SSH rule was replaced
+		for _, sshPort := range detectUninstallSSHPorts() {
+			_ = m.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+				Name:     fmt.Sprintf("SSH-Preserved-%d", sshPort),
+				Port:     sshPort,
+				Protocol: "tcp",
+				Action:   "allow",
+				Enabled:  true,
+			})
 		}
 	}
 
@@ -362,6 +376,39 @@ func (m *Manager) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		}
 	}
 	return nil, fmt.Errorf("remove root directory %s: %w", absRoot, removeErr)
+}
+
+func detectUninstallSSHPorts() []int {
+	seen := map[int]bool{22: true}
+	if runtime.GOOS == "linux" {
+		files := []string{"/etc/ssh/sshd_config"}
+		if extra, err := filepath.Glob("/etc/ssh/sshd_config.d/*.conf"); err == nil {
+			files = append(files, extra...)
+		}
+		for _, path := range files {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && strings.EqualFold(fields[0], "Port") {
+					if p, err := strconv.Atoi(fields[1]); err == nil && p >= 1 && p <= 65535 {
+						seen[p] = true
+					}
+				}
+			}
+		}
+	}
+	var out []int
+	for p := range seen {
+		out = append(out, p)
+	}
+	return out
 }
 
 // Update performs an atomic, SHA-256 verified, Rename-Swap binary update with DB backup and automatic rollback.

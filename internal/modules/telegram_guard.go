@@ -17,12 +17,19 @@ import (
 // TelegramAPIBaseURL can be overridden in unit tests.
 var TelegramAPIBaseURL = "https://api.telegram.org"
 
+type pairedChatMatch struct {
+	ChatID     string
+	SenderName string
+	MatchedAt  time.Time
+}
+
 // Single-use, short-lived (5 minute) cryptographic Magic Login tokens & Chat ID pairing codes.
 var (
 	magicMu      sync.Mutex
 	magicTokens  = map[string]time.Time{}
 	pairingMu    sync.Mutex
 	pairingCodes = map[string]time.Time{}
+	pairedInbox  = map[string]pairedChatMatch{}
 )
 
 // CreateMagicLoginToken generates a single-use 5-minute admin auto-login token.
@@ -91,7 +98,56 @@ func consumeTelegramPairingCode(code string) bool {
 		return false
 	}
 	delete(pairingCodes, code)
+	delete(pairedInbox, code)
 	return time.Now().UTC().Before(exp)
+}
+
+// recordPairingFromPolling captures `/start <CODE>` sent by a new (not-yet-authorized) private user
+// when the background Telegram polling loop is already running so 2nd/3rd admin pairing never loses updates!
+func recordPairingFromPolling(text, chatID, senderName string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(text))
+	if upper == "" {
+		return false
+	}
+	pairingMu.Lock()
+	defer pairingMu.Unlock()
+	now := time.Now().UTC()
+	for code, exp := range pairingCodes {
+		if now.After(exp) {
+			delete(pairingCodes, code)
+			delete(pairedInbox, code)
+			continue
+		}
+		if strings.Contains(upper, code) {
+			pairedInbox[code] = pairedChatMatch{
+				ChatID:     chatID,
+				SenderName: senderName,
+				MatchedAt:  now,
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func takePairedFromInbox(code string) (pairedChatMatch, bool) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		return pairedChatMatch{}, false
+	}
+	pairingMu.Lock()
+	defer pairingMu.Unlock()
+	m, ok := pairedInbox[code]
+	if !ok {
+		return pairedChatMatch{}, false
+	}
+	exp, hasCode := pairingCodes[code]
+	delete(pairedInbox, code)
+	delete(pairingCodes, code)
+	if !hasCode || time.Now().UTC().After(exp) {
+		return pairedChatMatch{}, false
+	}
+	return m, true
 }
 
 func maskTelegramError(err error, token string) error {
@@ -117,71 +173,83 @@ func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken
 	if token == "" {
 		return "", "", errors.New("Telegram Bot Token girin (@BotFather'dan alınan token)")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, TelegramAPIBaseURL+"/bot"+token+"/getUpdates?limit=25", nil)
-	if err != nil {
-		return "", "", maskTelegramError(err, token)
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("telegram bağlantısı kurulamadı: %w", maskTelegramError(err, token))
-	}
-	defer func() { _ = resp.Body.Close() }()
-	var data struct {
-		OK          bool   `json:"ok"`
-		Description string `json:"description"`
-		Result      []struct {
-			Message *struct {
-				Date int64  `json:"date"`
-				Text string `json:"text"`
-				Chat struct {
-					ID        int64  `json:"id"`
-					Type      string `json:"type"`
-					Username  string `json:"username"`
-					FirstName string `json:"first_name"`
-				} `json:"chat"`
-				From *struct {
-					ID        int64  `json:"id"`
-					Username  string `json:"username"`
-					FirstName string `json:"first_name"`
-				} `json:"from"`
-			} `json:"message"`
-		} `json:"result"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", "", err
-	}
-	if !data.OK {
-		return "", "", fmt.Errorf("telegram hatası: %s", data.Description)
+	wantCode := strings.ToUpper(strings.TrimSpace(pairingCode))
+	// Fast path: if the background Telegram guard loop already consumed `/start <CODE>` from a 2nd/3rd admin,
+	// read it from pairedInbox without conflicting on Telegram getUpdates!
+	if wantCode != "" {
+		if m, ok := takePairedFromInbox(wantCode); ok {
+			chatID = m.ChatID
+			senderName = m.SenderName
+			goto persistPaired
+		}
 	}
 
-	wantCode := strings.ToUpper(strings.TrimSpace(pairingCode))
-	for i := len(data.Result) - 1; i >= 0; i-- {
-		m := data.Result[i].Message
-		if m == nil || m.Chat.ID <= 0 {
-			continue
+	{
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, TelegramAPIBaseURL+"/bot"+token+"/getUpdates?limit=25", nil)
+		if err != nil {
+			return "", "", maskTelegramError(err, token)
 		}
-		// Require private 1:1 chat (allow empty chat.type only for minimal legacy unit test fixtures where id > 0)
-		if m.Chat.Type != "" && !strings.EqualFold(m.Chat.Type, "private") {
-			continue
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", "", fmt.Errorf("telegram bağlantısı kurulamadı: %w", maskTelegramError(err, token))
 		}
-		if m.From != nil && m.From.ID != 0 && m.From.ID != m.Chat.ID {
-			continue
+		defer func() { _ = resp.Body.Close() }()
+		var data struct {
+			OK          bool   `json:"ok"`
+			Description string `json:"description"`
+			Result      []struct {
+				Message *struct {
+					Date int64  `json:"date"`
+					Text string `json:"text"`
+					Chat struct {
+						ID        int64  `json:"id"`
+						Type      string `json:"type"`
+						Username  string `json:"username"`
+						FirstName string `json:"first_name"`
+					} `json:"chat"`
+					From *struct {
+						ID        int64  `json:"id"`
+						Username  string `json:"username"`
+						FirstName string `json:"first_name"`
+					} `json:"from"`
+				} `json:"message"`
+			} `json:"result"`
 		}
-		if wantCode != "" {
-			if !strings.Contains(strings.ToUpper(m.Text), wantCode) {
+		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+			return "", "", err
+		}
+		if !data.OK {
+			return "", "", fmt.Errorf("telegram hatası: %s", data.Description)
+		}
+
+		for i := len(data.Result) - 1; i >= 0; i-- {
+			m := data.Result[i].Message
+			if m == nil || m.Chat.ID <= 0 {
 				continue
 			}
-			if !consumeTelegramPairingCode(wantCode) {
-				return "", "", errors.New("eşleştirme kodunun süresi dolmuş veya zaten kullanılmış — yeni kod üretip bota /start <KOD> yazın")
+			// Require private 1:1 chat (allow empty chat.type only for minimal legacy unit test fixtures where id > 0)
+			if m.Chat.Type != "" && !strings.EqualFold(m.Chat.Type, "private") {
+				continue
 			}
+			if m.From != nil && m.From.ID != 0 && m.From.ID != m.Chat.ID {
+				continue
+			}
+			if wantCode != "" {
+				if !strings.Contains(strings.ToUpper(m.Text), wantCode) {
+					continue
+				}
+				if !consumeTelegramPairingCode(wantCode) {
+					return "", "", errors.New("eşleştirme kodunun süresi dolmuş veya zaten kullanılmış — yeni kod üretip bota /start <KOD> yazın")
+				}
+			}
+			chatID = fmt.Sprintf("%d", m.Chat.ID)
+			senderName = strings.TrimSpace(m.Chat.FirstName)
+			if m.Chat.Username != "" {
+				senderName += " (@" + m.Chat.Username + ")"
+			}
+			break
 		}
-		chatID = fmt.Sprintf("%d", m.Chat.ID)
-		senderName = strings.TrimSpace(m.Chat.FirstName)
-		if m.Chat.Username != "" {
-			senderName += " (@" + m.Chat.Username + ")"
-		}
-		break
 	}
 	if chatID == "" {
 		if wantCode != "" {
@@ -190,6 +258,7 @@ func (h *HostingService) DetectTelegramChatID(ctx context.Context, suppliedToken
 		return "", "", errors.New("özel sohbet mesajı bulunamadı — önce Telegram'da botuna özelden /start yazıp tekrar dene")
 	}
 
+persistPaired:
 	// Only auto-persist when paired with an active one-time pairing code (or when suppliedToken is encrypted safely via Vault).
 	if wantCode != "" {
 		_, existingChatCSV, _, _, _ := h.loadTelegramCreds(ctx)
@@ -511,6 +580,11 @@ func (h *HostingService) StartTelegramGuardLoop(ctx context.Context, localPanelU
 					}
 					userID := fmt.Sprintf("%d", u.Message.From.ID)
 					actor := formatTelegramActor(u.Message.From.FirstName, u.Message.From.Username, userID)
+					// Capture valid pairing codes from private chats even before user is in chatIDCSV (supports 2nd/3rd admin pairing!)
+					if recordPairingFromPolling(u.Message.Text, userID, actor) {
+						_ = sendTelegramRaw(ctx, token, userID, "✅ Eşleştirme kodu alındı! Şimdi paneldeki <b>Kodu Doğrula</b> butonuna basarak yetkili listesine eklenebilirsin.", nil)
+						continue
+					}
 					if IsAuthorizedChatID(userID, chatIDCSV) {
 						h.ProcessTelegramCommand(ctx, token, userID, authChatIDs, actor, localPanelURL, ttl, strings.TrimSpace(u.Message.Text), "")
 					}

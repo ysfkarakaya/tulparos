@@ -198,4 +198,59 @@ func TestTelegramPortLockSafeModeMultiAdminAndIndefiniteTunnel(t *testing.T) {
 	if !plAfterClose.PortsLocked {
 		t.Fatalf("expected ports re-locked after Telegram close, got %+v", plAfterClose)
 	}
+
+	// 7. Round 2 security regressions:
+	// 7a. Any /0 CIDR (even with non-zero host bits) must be rejected
+	if err := ValidatePortLockActivation(true, true, "111111", "8443", "10.0.0.0/0"); err == nil {
+		t.Fatal("expected /0 IPv4 CIDR to be rejected")
+	}
+	if err := ValidatePortLockActivation(true, true, "111111", "8443", "2001:db8::/0"); err == nil {
+		t.Fatal("expected /0 IPv6 CIDR to be rejected")
+	}
+
+	// 7b. Stale rollback callback nonce must NOT disable an already-confirmed Port-Lock
+	svc.ProcessTelegramCommand(ctx, "99999:MOCKTOKEN", "111111", []string{"111111", "222222"}, "Admin1 (@admin1)", "https://127.0.0.1:8443", 0, "portlock:rollback:stale-nonce-123", "cb-stale-rb")
+	stillEnabled, _ := svc.GetAccessShieldConfig(ctx)
+	if !stillEnabled.PortLockEnabled {
+		t.Fatal("expected stale rollback callback nonce to be rejected after confirmation")
+	}
+
+	// 7c. Shrinking PortLockPortsCSV must re-open the removed port (25416)
+	_, err = svc.SaveAccessShieldConfig(ctx, AccessShieldUpdate{
+		TelegramEnabled:  true,
+		TelegramChatID:   "111111, 222222",
+		EphemeralTTLMin:  0,
+		PortLockEnabled:  true,
+		PortLockPortsCSV: "8443, 21, 22",
+		BreakGlassIPsCSV: "198.51.100.10",
+	})
+	if err != nil {
+		t.Fatalf("shrink port lock list failed: %v", err)
+	}
+	rulesAfterShrink, _ := adapter.ListFirewallRules(ctx)
+	reopenedRemoved := false
+	for _, r := range rulesAfterShrink {
+		if r.Name == "TulparOS-PortLock-Deny-25416" {
+			t.Fatal("expected removed port 25416 deny rule to be removed on list shrink")
+		}
+		if r.Name == "TulparOS-PortLock-Open-25416" && r.Action == "allow" {
+			reopenedRemoved = true
+		}
+	}
+	if !reopenedRemoved {
+		t.Fatalf("expected removed port 25416 to be explicitly reopened on list shrink, rules=%+v", rulesAfterShrink)
+	}
+
+	// 7d. Background polling inbox captures pairing /start code from unauthorized 2nd/3rd admin
+	code := CreateTelegramPairingCode()
+	if !recordPairingFromPolling("/start "+code, "333333", "Admin3 (@admin3user)") {
+		t.Fatalf("expected recordPairingFromPolling to match active pairing code %s", code)
+	}
+	paired, ok := takePairedFromInbox(code)
+	if !ok || paired.ChatID != "333333" || paired.SenderName != "Admin3 (@admin3user)" {
+		t.Fatalf("expected paired admin from polling inbox, got ok=%v paired=%+v", ok, paired)
+	}
+	if _, again := takePairedFromInbox(code); again {
+		t.Fatal("expected paired inbox entry to be consumed once")
+	}
 }

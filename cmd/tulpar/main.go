@@ -76,9 +76,10 @@ func newVersionCmd() *cobra.Command {
 
 func newUnlockCmd() *cobra.Command {
 	var dataDir string
+	var forceUnlockPorts bool
 	cmd := &cobra.Command{
 		Use:   "unlock",
-		Short: "Emergency recovery: disable Panel Access Shield & re-open all Telegram-locked firewall ports",
+		Short: "Emergency recovery: disable Panel Access Shield & re-open Telegram-locked firewall ports",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := config.DefaultConfig()
 			if dataDir != "" {
@@ -102,18 +103,12 @@ func newUnlockCmd() *cobra.Command {
 			}
 			defer func() { _ = store.Close() }()
 
+			var portLockEnabled int
 			var savedPortsCSV string
-			_ = store.Reader.QueryRowContext(cmd.Context(), `SELECT port_lock_ports_csv FROM panel_access_shield WHERE id = 1`).Scan(&savedPortsCSV)
-			if strings.TrimSpace(savedPortsCSV) == "" {
-				savedPortsCSV = modules.DetectDefaultLockPorts(8443)
-			}
-			ports, _ := modules.ParsePortListCSV(savedPortsCSV + "," + modules.DetectDefaultLockPorts(8443))
+			_ = store.Reader.QueryRowContext(cmd.Context(), `SELECT port_lock_enabled, port_lock_ports_csv FROM panel_access_shield WHERE id = 1`).Scan(&portLockEnabled, &savedPortsCSV)
 
-			// Unlock OS firewall FIRST so SSH/panel access is restored even if DB write fails
-			if fwErr := modules.UnlockPortsViaAdapter(cmd.Context(), osadapter.NewNative(), ports); fwErr != nil {
-				return fmt.Errorf("firewall port unlock failed: %w", fwErr)
-			}
-
+			// Always unlock DB shield gates (Stealth, IP Whitelist, Country, Tunnel-Only, Port-Lock) first so
+			// UFW-less hosts or dev sandboxes can ALWAYS recover panel login even without OS firewall access!
 			_, err = store.Writer.ExecContext(cmd.Context(), `
 				UPDATE panel_access_shield SET
 					stealth_enabled = 0, ip_whitelist_enabled = 0, country_whitelist_csv = '', tunnel_only_mode = 0,
@@ -124,11 +119,24 @@ func newUnlockCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("TulparOS Access Shield & Port Lock unlocked cleanly (DB: %s)! Opened TCP ports: %s\n", cfg.DBPath(), modules.FormatPortListCSV(ports))
+
+			if portLockEnabled == 1 || forceUnlockPorts {
+				if strings.TrimSpace(savedPortsCSV) == "" {
+					savedPortsCSV = modules.DetectDefaultLockPorts(8443)
+				}
+				ports, _ := modules.ParsePortListCSV(savedPortsCSV)
+				if fwErr := modules.UnlockPortsViaAdapter(cmd.Context(), osadapter.NewNative(), ports); fwErr != nil {
+					return fmt.Errorf("panel shield DB unlocked, but OS firewall port unlock failed: %w", fwErr)
+				}
+				fmt.Printf("TulparOS Access Shield & Port Lock unlocked cleanly (DB: %s)! Opened TCP ports: %s\n", cfg.DBPath(), modules.FormatPortListCSV(ports))
+				return nil
+			}
+			fmt.Printf("TulparOS Access Shield unlocked cleanly (DB: %s; Port-Lock was inactive so host firewall was untouched).\n", cfg.DBPath())
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&dataDir, "data-dir", "", "Path to TulparOS data directory")
+	cmd.Flags().BoolVar(&forceUnlockPorts, "unlock-ports", false, "Also force-unlock configured Port-Lock TCP ports in OS firewall")
 	return cmd
 }
 

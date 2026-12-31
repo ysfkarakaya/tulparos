@@ -540,6 +540,7 @@ func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request)
 	if req.IncludeCurrent {
 		keep = ""
 	}
+	modules.RevokeAllMagicLoginTokens()
 	n, err := s.coreSvc.RevokeAllSessions(r.Context(), &ac.User, keep)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

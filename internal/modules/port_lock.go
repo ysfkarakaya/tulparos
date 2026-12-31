@@ -346,14 +346,16 @@ func LockPortsViaAdapter(ctx context.Context, adapter osadapter.OSAdapter, ports
 				}
 			}
 			if !hasIPv6BG {
-				_ = adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+				if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
 					Name:     fmt.Sprintf("TulparOS-PortLock-DenyV6-%d", p),
 					Port:     p,
 					Protocol: "tcp",
 					Action:   "deny",
 					SourceIP: "::/0",
 					Enabled:  true,
-				})
+				}); err != nil {
+					return err
+				}
 			}
 		} else {
 			if err := adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
@@ -396,6 +398,11 @@ func (h *HostingService) lockManagedPortsLocked(ctx context.Context) error {
 	if err != nil || cfg == nil {
 		return err
 	}
+	// Re-check PortLockEnabled under portLockOpMu so a timed-out tunnel open can NEVER re-lock
+	// ports after Safe-Mode already rolled back or admin disabled Port-Lock!
+	if !cfg.PortLockEnabled {
+		return nil
+	}
 	ports, err := ParsePortListCSV(cfg.PortLockPortsCSV)
 	if err != nil {
 		return err
@@ -410,6 +417,19 @@ func (h *HostingService) lockManagedPortsLocked(ctx context.Context) error {
 	prevBGCount := len(lastAppliedBGIPs)
 	portLockMu.Unlock()
 
+	// If any port was REMOVED from the lock list (e.g. [22, 8443] -> [8443]), explicitly re-open
+	// the removed port so it is never stranded closed when its original allow rule was cleared.
+	curSet := map[int]bool{}
+	for _, p := range ports {
+		curSet[p] = true
+	}
+	var removedPorts []int
+	for _, p := range prevPorts {
+		if !curSet[p] {
+			removedPorts = append(removedPorts, p)
+		}
+	}
+
 	if len(prevPorts) > 0 && h.adapter != nil && h.adapter.Mode() != "linux" {
 		_ = ClearPortLockRulesViaAdapter(ctx, h.adapter, prevPorts, prevBGCount+4)
 	}
@@ -419,6 +439,16 @@ func (h *HostingService) lockManagedPortsLocked(ctx context.Context) error {
 		portLockState.LastError = err.Error()
 		portLockMu.Unlock()
 		return err
+	}
+	for _, rp := range removedPorts {
+		_ = h.adapter.AddFirewallRule(ctx, osadapter.FirewallRule{
+			Name:      fmt.Sprintf("TulparOS-PortLock-Open-%d", rp),
+			Port:      rp,
+			Protocol:  "tcp",
+			Action:    "allow",
+			InsertTop: true,
+			Enabled:   true,
+		})
 	}
 	portLockMu.Lock()
 	portLockState.PortsLocked = true
@@ -609,7 +639,7 @@ func (h *HostingService) RollbackPortLock(ctx context.Context, nonce, reason str
 	pending := !safeModeExpiresAt.IsZero() && time.Now().UTC().Before(safeModeExpiresAt)
 	portLockMu.Unlock()
 
-	if nonce != "" && curNonce != "" && nonce != curNonce {
+	if nonce != "" && nonce != curNonce {
 		return errors.New("bu iptal butonu eski bir oturuma ait ve geçersiz")
 	}
 	if nonce == "" && !pending && (cfg == nil || !cfg.PortLockEnabled) {
@@ -635,14 +665,17 @@ func (h *HostingService) RollbackPortLock(ctx context.Context, nonce, reason str
 	defer fwCancel()
 	unlockErr := h.unlockManagedPortsLocked(fwCtx, "rollback")
 
-	// 2. Persist disabled state in DB
-	_, dbErr := h.store.Writer.ExecContext(fwCtx, `
-		UPDATE panel_access_shield SET port_lock_enabled = 0, port_lock_confirmed = 0,
-		       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-		WHERE id = 1
-	`)
-	if dbErr == nil {
-		_, _ = h.reloadAccessShieldConfig(fwCtx)
+	// 2. Only persist disabled state in DB if firewall unlock actually succeeded (never claim disabled while DENY remains!)
+	var dbErr error
+	if unlockErr == nil {
+		_, dbErr = h.store.Writer.ExecContext(fwCtx, `
+			UPDATE panel_access_shield SET port_lock_enabled = 0, port_lock_confirmed = 0,
+			       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+			WHERE id = 1
+		`)
+		if dbErr == nil {
+			_, _ = h.reloadAccessShieldConfig(fwCtx)
+		}
 	}
 
 	if reason != "" {
@@ -707,8 +740,12 @@ func ValidatePortLockActivation(telegramEnabled bool, hasToken bool, chatIDCSV, 
 		return err
 	}
 	for _, ip := range bgIPs {
-		if ip == "0.0.0.0/0" || ip == "::/0" {
-			return errors.New("Break-Glass IP listesinde 0.0.0.0/0 veya ::/0 kullanılamaz (tüm dünyaya açık bırakır)")
+		if strings.Contains(ip, "/") {
+			if _, ipNet, pErr := net.ParseCIDR(ip); pErr == nil {
+				if ones, _ := ipNet.Mask.Size(); ones == 0 {
+					return errors.New("Break-Glass IP listesinde /0 (tüm internet) aralığı kullanılamaz")
+				}
+			}
 		}
 	}
 	return nil

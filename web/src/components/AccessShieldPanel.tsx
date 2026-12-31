@@ -259,6 +259,13 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
       setLoadFailed(false);
       if (!runtimeOnly) {
         setCfg(res.shield);
+      } else if (res.shield) {
+        // Sync server-driven Safe-Mode confirmation / automatic rollback state without clobbering user's unsaved draft fields
+        setCfg((p) => ({
+          ...p,
+          port_lock_confirmed: res.shield.port_lock_confirmed,
+          port_lock_enabled: portLock.safe_mode_pending && !res.shield.port_lock_enabled ? false : p.port_lock_enabled,
+        }));
       }
       setEphemeral(res.ephemeral || { active: false });
       if (res.port_lock) setPortLock(res.port_lock);
@@ -530,7 +537,7 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
               <span className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {magicLink}
               </span>
-              <span className="badge mono">1x · 2 dk</span>
+              <span className="badge mono">1x · 5 dk</span>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <button type="button" className="btn" onClick={() => copy(magicLink)}>
@@ -741,8 +748,13 @@ export function AccessShieldPanel({ onToast }: { onToast: (msg: string) => void 
                 onChange={(e) => setCfg((p) => ({ ...p, telegram_chat_id: e.target.value }))}
               />
               {pairingCode && (
-                <div style={{ fontSize: 11, color: '#f59e0b', marginTop: 4 }}>
-                  Telegram botuna özelden <code>/start {pairingCode}</code> yaz, sonra yukarıdaki <strong>Kodu Doğrula</strong> butonuna bas.
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: '#f59e0b', marginTop: 4 }}>
+                  <span>
+                    Telegram botuna özelden <code>/start {pairingCode}</code> yaz, sonra <strong>Kodu Doğrula</strong> butonuna bas.
+                  </span>
+                  <button type="button" className="link-btn mono" onClick={() => setPairingCode('')}>
+                    Sıfırla
+                  </button>
                 </div>
               )}
             </label>
